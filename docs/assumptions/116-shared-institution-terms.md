@@ -117,4 +117,3 @@ course setup, and collect per-meeting-type day and time patterns.
 - Both move editors send the date the instructor typed to the shared zone resolver, so a time that fits two zones keeps the typed date's slot. The daily driver opens in the zone of the meeting's saved slot. Placement counts one occupied date for a meeting: the saved slot's date, else the first fitting pattern's, so the other matching day stays offered.
 - When the pinned calendar and a slot's own data give different swap weekdays for one date, the pinned swap wins in the calendar and its label, as it does on the server.
 - A standalone Add exception creates a slot. It does not change a type's recurring placement eligibility.
-
