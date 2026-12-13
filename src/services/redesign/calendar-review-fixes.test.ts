@@ -10,6 +10,8 @@ function fixture() {
     academicCalendarVersion: { findUnique: async () => ({ id: "v" }) },
     academicCalendarEvent: { findMany: async () => [] }, academicCalendarPeriod: { findMany: async () => [] },
     termMeetingPattern: { findMany: async () => [lecture, lab].map(p => ({ ...p, startsOn: new Date(p.startsOn), endsOn: new Date(p.endsOn) })), deleteMany: vi.fn(), createMany: vi.fn() },
+    activityTypeVersion: { findUnique: async () => ({ activityType: { instructorId: "i", behaviorFamily: "meeting" } }) },
+    courseActivityTypeVersion: { findUnique: async () => ({}) },
     termCalendarException: { findMany: async () => [] },
     termActivity: { findMany: vi.fn(async () => []) },
     session: { findMany: vi.fn(async () => []) },
@@ -70,4 +72,26 @@ it("lists every blocked date with its own reference counts in preview and refusa
   ]);
   await expect(applyTermCalendar(f.db, { ...f.input, previewToken: preview.previewToken, expectedCurrentCalendarSlotCount: 3 }))
     .rejects.toMatchObject({ name: "CalendarSlotRemovalError", message: expect.stringMatching(/2027-03-01: 1 affected meetings.*2027-03-03: 2 affected meetings/) });
+});
+
+it("rejects a submitted meeting pattern whose Activity Type version the course has not enabled, but keeps stored ones", async () => {
+  const f = fixture();
+  const enabled = new Set(["lab"]);
+  f.tx.courseActivityTypeVersion = {
+    findUnique: async ({ where }: any) => (enabled.has(where.courseId_activityTypeVersionId.activityTypeVersionId) ? {} : null),
+  };
+  // Lecture is stored on the Term but not enabled; only Lab is submitted, so the preview stands.
+  await expect(previewTermCalendar(f.db, f.input)).resolves.toBeDefined();
+  f.input.meetingPatterns = [f.lecture];
+  await expect(previewTermCalendar(f.db, f.input)).rejects.toThrow(/not enabled for the Term's Course/);
+  await expect(applyTermCalendar(f.db, { ...f.input, previewToken: "x", expectedCurrentCalendarSlotCount: 3 })).rejects.toThrow(/not enabled for the Term's Course/);
+  expect(f.tx.termMeetingPattern.deleteMany).not.toHaveBeenCalled();
+});
+
+it("rejects a submitted pattern whose Activity Type is not in the meeting family", async () => {
+  const f = fixture();
+  f.tx.activityTypeVersion.findUnique = async () => ({ activityType: { instructorId: "i", behaviorFamily: "coursework" } });
+  await expect(previewTermCalendar(f.db, f.input)).rejects.toThrow(/need a meeting Activity Type/);
+  await expect(applyTermCalendar(f.db, { ...f.input, previewToken: "x", expectedCurrentCalendarSlotCount: 3 })).rejects.toThrow(/need a meeting Activity Type/);
+  expect(f.tx.termMeetingPattern.deleteMany).not.toHaveBeenCalled();
 });

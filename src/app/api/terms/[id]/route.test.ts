@@ -42,6 +42,7 @@ it("returns the owned Term's meeting patterns so its workspace can use their tim
   });
   expect(tx.termMeetingPattern.findMany).toHaveBeenCalledWith({
     where: { termId: "term" },
+    include: { activityTypeVersion: { select: { activityTypeId: true } } },
     orderBy: [{ startsOn: "asc" }, { id: "asc" }],
   });
 });

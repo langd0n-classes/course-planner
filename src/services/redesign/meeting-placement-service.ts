@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import { ConcurrencyConflictError, DomainInvariantError } from "./errors";
 import {
   planMeetingPlacement,
+  presetPatternDays,
   type DefaultMeetingTime,
   type MeetingPlacementInput,
 } from "./meeting-placement";
 import { getOwnedTermForInstructor } from "./ownership-service";
+import { loadTermTeachingDaySwaps } from "./term-swaps";
 import {
   createRevisionSnapshot,
   revisionInclude,
@@ -19,8 +21,21 @@ type Input = {
   defaultMeetingTime: DefaultMeetingTime | null;
   now?: () => Date;
 };
+
+function presetPatternId(termId: string, activityTypeVersionId: string) {
+  const bytes = createHash("sha256")
+    .update(JSON.stringify(["meeting-placement-preset", termId, activityTypeVersionId]))
+    .digest().subarray(0, 16);
+  // Custom UUID version and RFC variant bits.
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString("hex");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 async function buildPreview(tx: RedesignTx, input: Input) {
-  await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+  const ownedTerm = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+  const swaps = await loadTermTeachingDaySwaps(tx, ownedTerm);
   const [rows, slots, patterns, exceptions] = await Promise.all([
     tx.termActivity.findMany({
       where: {
@@ -33,15 +48,22 @@ async function buildPreview(tx: RedesignTx, input: Input) {
         plannedRevision: { include: revisionInclude },
         deliveredRevision: { include: revisionInclude },
         plannedActivityVersion: { include: { meetingDetail: true } },
+        activityTypeVersion: { select: { activityTypeId: true } },
       },
       orderBy: { id: "asc" },
     }),
     tx.calendarSlot.findMany({
       where: { termId: input.termId },
+      include: {
+        academicCalendarEvent: {
+          select: { eventType: true, effectiveWeekday: true },
+        },
+      },
       orderBy: [{ date: "asc" }, { id: "asc" }],
     }),
     tx.termMeetingPattern.findMany({
       where: { termId: input.termId },
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
       orderBy: [{ startsOn: "asc" }, { id: "asc" }],
     }),
     tx.termCalendarException.findMany({
@@ -54,6 +76,7 @@ async function buildPreview(tx: RedesignTx, input: Input) {
     id: string;
     adoptedLabel: string;
     activityTypeVersionId: string;
+    activityTypeVersion?: { activityTypeId: string } | null;
     ordinal: number | null;
     createdAt: Date;
     plannedRevisionId: string | null;
@@ -82,6 +105,7 @@ async function buildPreview(tx: RedesignTx, input: Input) {
       return [{
         termActivityId: row.id,
         activityTypeVersionId: row.activityTypeVersionId,
+        activityTypeId: row.activityTypeVersion?.activityTypeId ?? null,
         termLearningModuleSequence: row.termLearningModule?.sequence ?? null,
         ordinal: row.ordinal,
         createdAt: row.createdAt,
@@ -97,10 +121,36 @@ async function buildPreview(tx: RedesignTx, input: Input) {
   const plan = planMeetingPlacement({
     now: input.now,
     meetings,
-    slots: (slots as { id: string; date: Date; slotType: string }[]).map(
-      (s) => ({ ...s, date: dateOnly(s.date) }),
+    teachingDaySwaps: new Map(
+      [...swaps].map(([date, swap]) => [date, swap.effectiveWeekday]),
     ),
-    patterns,
+    slots: (
+      slots as {
+        id: string;
+        date: Date;
+        slotType: string;
+        academicCalendarEvent?: {
+          eventType: string;
+          effectiveWeekday: number | null;
+        } | null;
+      }[]
+    ).map((s) => ({
+      id: s.id,
+      slotType: s.slotType,
+      date: dateOnly(s.date),
+      // The pinned calendar decides; a slot's own swap event covers a Term without one.
+      effectiveWeekday:
+        swaps.get(dateOnly(s.date))?.effectiveWeekday ??
+        (s.academicCalendarEvent?.eventType === "teaching_day_swap"
+          ? s.academicCalendarEvent.effectiveWeekday
+          : null),
+    })),
+    patterns: (patterns as (Record<string, unknown> & { activityTypeVersion?: { activityTypeId: string } | null })[]).map(
+      ({ activityTypeVersion, ...pattern }) => ({
+        ...pattern,
+        activityTypeId: activityTypeVersion?.activityTypeId ?? null,
+      }),
+    ) as MeetingPlacementInput["patterns"],
     cancelExceptions: (
       exceptions as {
         targetDate: Date | null;
@@ -121,6 +171,8 @@ async function buildPreview(tx: RedesignTx, input: Input) {
         : [];
     }),
     defaultMeetingTime: input.defaultMeetingTime,
+    term: { startDate: ownedTerm.startDate, endDate: ownedTerm.endDate },
+    presetPatternId: (activityTypeVersionId) => presetPatternId(input.termId, activityTypeVersionId),
   });
   const labels = new Map((rows as Row[]).map((r) => [r.id, r.adoptedLabel]));
   return {
@@ -238,18 +290,34 @@ export async function applyMeetingPlacement(
           );
           const slots = await tx.calendarSlot.findMany({
             where: { termId: input.termId, slotType: "class_day" },
+            include: {
+              academicCalendarEvent: {
+                select: { eventType: true, effectiveWeekday: true },
+              },
+            },
           });
-          const weekdays = new Set(
-            slots.filter((slot: { slotType: string }) => slot.slotType === "class_day")
-              .map((slot: { date: Date }) => new Date(slot.date).getUTCDay()),
+          // A swap date follows another weekday, so that weekday is the one taught.
+          const swaps = await loadTermTeachingDaySwaps(tx, term);
+          const daysOfWeek = presetPatternDays(
+            slots
+              .filter((slot: { slotType: string }) => slot.slotType === "class_day")
+              .map((slot: { date: Date }) => dateOnly(slot.date)),
+            (date) => {
+              const slot = slots.find((s: { date: Date }) => dateOnly(s.date) === date) as
+                | { academicCalendarEvent?: { eventType: string; effectiveWeekday: number | null } | null }
+                | undefined;
+              const event = slot?.academicCalendarEvent;
+              return (
+                swaps.get(date)?.effectiveWeekday ??
+                (event?.eventType === "teaching_day_swap" ? event.effectiveWeekday : null)
+              );
+            },
           );
-          // Names and order match academic-calendar-service's DAY_INDEX.
-          const daysOfWeek = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-            .filter((_, index) => weekdays.has(index));
           for (const activityTypeVersionId of placedTypes) {
             if (existingTypes.has(activityTypeVersionId)) continue;
             await tx.termMeetingPattern.create({
               data: {
+                id: presetPatternId(input.termId, activityTypeVersionId),
                 termId: input.termId,
                 activityTypeVersionId,
                 label: null,

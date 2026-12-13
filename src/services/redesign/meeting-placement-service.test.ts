@@ -252,6 +252,7 @@ it("stores one pattern per placed type with all distinct class weekdays in calen
   expect(f.tx.termMeetingPattern.create).toHaveBeenCalledTimes(2);
   for (const activityTypeVersionId of ["type", "lab"]) {
     expect(f.tx.termMeetingPattern.create).toHaveBeenCalledWith({ data: {
+      id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
       termId: "term", activityTypeVersionId, label: null,
       daysOfWeek: ["monday", "friday"], ...input.defaultMeetingTime,
       startsOn: f.term.startDate, endsOn: f.term.endDate,

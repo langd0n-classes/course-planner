@@ -255,7 +255,6 @@ describe("TermWorkspacePage", () => {
     expect(screen.getByText("Recovery capacity")).toBeInTheDocument();
     expect(screen.getByText("Assessment-period capacity")).toBeInTheDocument();
     expect(screen.queryByText("Provenance:")).not.toBeInTheDocument();
-    expect(screen.getByText("Mode: Recovery")).toBeInTheDocument();
     expect(screen.getByText("2026-02-09")).toBeInTheDocument();
 
     const baselineRow = screen.getByText("2026-02-05", { selector: "span" }).closest("div");
@@ -274,6 +273,7 @@ describe("TermWorkspacePage", () => {
     expect(advisoryWithin.getByText("Capacity source: Instructor override")).toBeInTheDocument();
     expect(advisoryWithin.getByText("Schedule source: meeting_roles:lecture")).toBeInTheDocument();
     expect(advisoryWithin.getByText("Assessment period session with tightened instructional load.")).toBeInTheDocument();
+    expect(advisoryWithin.queryByText(/session assigned/i)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Show all" }));
     await screen.findByText("2026-02-01");
@@ -290,6 +290,20 @@ describe("TermWorkspacePage", () => {
     await screen.findByRole("button", { name: "Close term" });
   });
 
+  it("shows the activation confirmation beside the header action", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" />);
+
+    const activate = await screen.findByRole("button", { name: "Activate term" });
+    fireEvent.click(activate);
+    const heading = await screen.findByText("Activate this term?");
+    const header = activate.closest("header");
+    expect(header).not.toBeNull();
+    expect(header).toContainElement(heading);
+    expect(screen.getByRole("region", { name: "Term setup and summary" })).not.toContainElement(heading);
+  });
+
   it("restores focus to the lifecycle control when its review panel closes", async () => {
     const { backend } = buildTermWorkspaceBackend();
     setMockBackend(backend);
@@ -301,6 +315,85 @@ describe("TermWorkspacePage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     expect(screen.queryByText("Activate this term?")).not.toBeInTheDocument();
     expect(activate).toHaveFocus();
+  });
+
+  it("does not summarize planning gaps from legacy Sessions", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" />);
+    await screen.findByText("Planning gaps");
+    // The legacy Session on 2026-02-09 neither fills a class day nor adds a count.
+    expect(backend.listTermSessions).not.toHaveBeenCalled();
+    expect(screen.queryByText(/have no active session assigned/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/session\(s\)/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Unscheduled sessions")).not.toBeInTheDocument();
+    expect(screen.queryByText(/No session assigned/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Sessions", { selector: "p" })).not.toBeInTheDocument();
+    expect(screen.getByText("Meetings", { selector: "p" })).toBeInTheDocument();
+  });
+
+  it("counts planning gaps with the same expected meetings the calendar shows", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    const baseTerm = await backend.getTerm();
+    backend.getTerm = vi.fn(async () => ({
+      ...baseTerm,
+      meetingPatterns: [{
+        id: "pattern-1", termId: "term-1", activityTypeVersionId: "type", activityTypeId: "type-identity", label: "Lecture",
+        daysOfWeek: ["monday", "wednesday"], startTimeLocal: "10:00", endTimeLocal: "11:00", timeZone: "America/New_York",
+        startsOn: "2026-02-01", endsOn: "2026-02-18",
+      }],
+    }));
+    const meeting: TermActivityDto = { ...undatedMeeting, activityTypeVersionId: "type-v2", activityTypeId: "type-identity", plannedRevisionId: "dated-revision" };
+    const datedRevision: TermActivityRevisionDto = {
+      ...undatedRevision, id: "dated-revision",
+      detail: { ...undatedRevision.detail, behaviorFamily: "meeting", startsAt: "2026-02-04T15:00:00Z", endsAt: "2026-02-04T16:00:00Z", calendarSlotId: "slot-4" } as TermActivityRevisionDto["detail"],
+    };
+    backend.listTermActivitiesWithRevisions.mockResolvedValue({ termActivities: [meeting], revisionsByTermActivityId: { meeting: { planned: datedRevision, delivered: null } } });
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" />);
+
+    // Mondays and Wednesdays from 2 to 18 February: six expected meetings. A meeting of a newer version of
+    // the same type fills 4 February, so five remain.
+    expect(await screen.findByText("5 expected meeting(s) have no meeting scheduled.")).toBeInTheDocument();
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    expect(within(attention).getAllByRole("button", { name: /No lecture on/ })).toHaveLength(5);
+  });
+
+  it("shows the pinned university term and its inherited dates apart from course meeting adjustments", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    const baseTerm = await backend.getTerm();
+    backend.getTerm = vi.fn(async () => ({
+      ...baseTerm,
+      institutionTermName: "Spring 2026",
+      calendarSource: {
+        name: "Spring 2026", academicCalendarId: "calendar-1", academicCalendarName: "Registrar", academicCalendarVersionId: "version-1",
+        version: 2, academicYear: "2025-2026", instructionalStart: "2026-02-01", instructionalEnd: "2026-04-30",
+        finalsStart: "2026-05-04", finalsEnd: "2026-05-15",
+        breaks: [{ id: "b1", label: "Spring break", startsOn: "2026-03-16", endsOn: "2026-03-20" }],
+        holidays: [{ id: "h1", label: "Presidents Day", startsOn: "2026-02-16", endsOn: "2026-02-16" }],
+        swaps: [{ id: "s1", date: "2026-02-10", effectiveWeekday: 1, label: "Monday schedule" }],
+      },
+    }));
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" />);
+
+    const source = await screen.findByRole("region", { name: "University term source" });
+    expect(within(source).getByText(/Pinned to Spring 2026 from the Registrar calendar, version 2/)).toBeInTheDocument();
+    expect(within(source).getByText(/Spring 2026: 2026-02-01 to 2026-04-30/)).toBeInTheDocument();
+    expect(within(source).getByText("Finals: 2026-05-04 to 2026-05-15")).toBeInTheDocument();
+    expect(within(source).getByText(/Spring break/)).toBeInTheDocument();
+    expect(within(source).getByText(/Swap: 2026-02-10 follows the Monday schedule/)).toBeInTheDocument();
+    // Course meeting adjustments stay in their own section.
+    expect(within(source).queryByText("Calendar exceptions")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Calendar exceptions" })).toBeInTheDocument();
+  });
+
+  it("shows no university term section for a saved-dates Term", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" />);
+    await screen.findByText("Calendar timeline");
+    expect(screen.queryByRole("region", { name: "University term source" })).toBeNull();
   });
 
   it("adopts a course learning module into the term workspace", async () => {

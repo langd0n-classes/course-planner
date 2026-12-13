@@ -10,9 +10,18 @@ import type {
   CreateTermPreviewResponse,
   Id,
   InstitutionDto,
+  InstitutionTermDto,
   MeetingPatternDto,
 } from "@/lib/redesign-contract";
-import { redesignApi } from "@/lib/redesign-api-client";
+import { redesignApi, type TermCreationInput } from "@/lib/redesign-api-client";
+import { isValidTimeZone } from "@/lib/time-zone";
+import InstitutionTermPicker, { InstitutionTermSource, WEEKDAY_NAMES } from "./InstitutionTermPicker";
+import MeetingPatternFields, {
+  buildMeetingPatterns,
+  patternsComplete,
+  type MeetingPatternRows,
+  type MeetingTypeOption,
+} from "./MeetingPatternFields";
 import {
   capacityBadgeClass,
   formatCapacitySourceLabel,
@@ -23,19 +32,16 @@ import {
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri"] as const;
 
 type FormData = {
-  institutionId: Id;
-  academicCalendarId: Id;
-  code: string;
   name: string;
-  startDate: string;
-  endDate: string;
-  selectedDays: string[];
+  request: TermCreationInput;
 };
 
 type Props = {
   courseId: Id;
   institutions: InstitutionDto[];
   calendars: AcademicCalendarDto[];
+  // The instructor's meeting Activity Types; each gets its own day and time fields.
+  meetingTypes?: MeetingTypeOption[];
   onTermCreated: () => void;
   onResolveMissingInstitution?: () => void;
   onResolveMissingCalendar?: () => void;
@@ -86,6 +92,7 @@ export default function CreateTermPanel({
   courseId,
   institutions,
   calendars,
+  meetingTypes = [],
   onTermCreated,
   onResolveMissingInstitution,
   onResolveMissingCalendar,
@@ -98,6 +105,19 @@ export default function CreateTermPanel({
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [selectedDays, setSelectedDays] = useState<string[]>([]);
+  // Default: select a named institution term. Manual dates remain for courses
+  // whose institution has no shared calendar yet.
+  const [manualDates, setManualDates] = useState(false);
+  const [institutionTerms, setInstitutionTerms] = useState<InstitutionTermDto[]>([]);
+  const [selectedTermName, setSelectedTermName] = useState("");
+  const [patternRows, setPatternRows] = useState<MeetingPatternRows>({});
+  const browserTimeZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC", []);
+  // Editable. Starts from the Institution default when it has one, else the browser zone.
+  const [timeZoneEdit, setTimeZoneEdit] = useState<string | null>(null);
+  const institutionTimeZone = institutions.find((institution) => institution.id === institutionId)?.timeZone?.trim() || null;
+  const timeZone = timeZoneEdit ?? institutionTimeZone ?? browserTimeZone;
+  const timeZoneSource =
+    timeZoneEdit !== null ? "edited" : institutionTimeZone ? "institution default" : "your browser";
   const [calendarVersion, setCalendarVersion] = useState<AcademicCalendarVersionDto | null>(null);
   const [calendarPeriods, setCalendarPeriods] = useState<AcademicCalendarPeriodDto[]>([]);
   const [applyOutcome, setApplyOutcome] = useState<string | null>(null);
@@ -125,6 +145,30 @@ export default function CreateTermPanel({
   }
 
   const calendarVersionRequestRef = useRef(0);
+  const termsRequestRef = useRef(0);
+
+  async function loadInstitutionTerms(calendarId: Id, preferName?: string) {
+    const requestId = ++termsRequestRef.current;
+    setInstitutionTerms([]);
+    if (!calendarId) return;
+    try {
+      const terms = await redesignApi.listInstitutionTerms(calendarId);
+      if (requestId !== termsRequestRef.current) return;
+      setInstitutionTerms(terms);
+      setSelectedTermName((current) =>
+        terms.some((term) => term.name === (preferName ?? current)) ? (preferName ?? current) : (terms[0]?.name ?? ""),
+      );
+    } catch {
+      if (requestId === termsRequestRef.current) setInstitutionTerms([]);
+    }
+  }
+
+  useEffect(() => {
+    void loadInstitutionTerms(academicCalendarId);
+    // Terms follow the selected calendar.
+  }, [academicCalendarId]);
+
+  const selectedTerm = institutionTerms.find((term) => term.name === selectedTermName) ?? null;
 
   async function loadCalendarVersion(calendarId: Id) {
     // Generation guard: a newer selection invalidates any in-flight load, so a
@@ -148,13 +192,9 @@ export default function CreateTermPanel({
     }
   }
 
-  async function handlePreview(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setApplyOutcome(null);
-    const formData: FormData = { institutionId, academicCalendarId, code, name, startDate, endDate, selectedDays };
-    setPanelState({ phase: "form", submitting: true, error: null });
-    try {
-      const preview = await redesignApi.previewTermCreation({
+  function currentRequest(): TermCreationInput {
+    if (manualDates) {
+      return {
         courseId,
         institutionId,
         academicCalendarId,
@@ -163,7 +203,28 @@ export default function CreateTermPanel({
         startDate,
         endDate,
         meetingPattern: buildMeetingPattern(selectedDays),
-      });
+      };
+    }
+    return {
+      courseId,
+      institutionId,
+      academicCalendarId,
+      code,
+      name,
+      // Pin the version shown to the instructor, even if a newer one appears before apply.
+      institutionTerm: { name: selectedTermName, academicCalendarVersionId: selectedTerm?.academicCalendarVersionId ?? null },
+      meetingPatterns: buildMeetingPatterns(meetingTypes, patternRows, timeZone.trim()),
+    };
+  }
+
+  async function handlePreview(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setApplyOutcome(null);
+    const request = currentRequest();
+    const formData: FormData = { name, request };
+    setPanelState({ phase: "form", submitting: true, error: null });
+    try {
+      const preview = await redesignApi.previewTermCreation(request);
       setPanelState({ phase: "preview", preview, formData, applying: false, error: null });
     } catch (err) {
       setPanelState({
@@ -179,21 +240,13 @@ export default function CreateTermPanel({
     const { formData } = panelState;
     setPanelState({ ...panelState, applying: true, error: null });
     try {
-      await redesignApi.applyTermCreation({
-        courseId,
-        institutionId: formData.institutionId,
-        academicCalendarId: formData.academicCalendarId,
-        code: formData.code,
-        name: formData.name,
-        startDate: formData.startDate,
-        endDate: formData.endDate,
-        meetingPattern: buildMeetingPattern(formData.selectedDays),
-      });
+      await redesignApi.applyTermCreation(formData.request);
       setCode("");
       setName("");
       setStartDate("");
       setEndDate("");
       setSelectedDays([]);
+      setPatternRows({});
       setPanelState({ phase: "form", submitting: false, error: null });
       setApplyOutcome("Term created. Calendar slots remain planning containers until activities are adopted and scheduled separately.");
       onTermCreated();
@@ -213,11 +266,13 @@ export default function CreateTermPanel({
   const formDisabled =
     institutions.length === 0 ||
     visibleCalendars.length === 0 ||
-    selectedDays.length === 0 ||
+    (manualDates ? selectedDays.length === 0 : !selectedTerm || !patternsComplete(meetingTypes, patternRows) || !isValidTimeZone(timeZone.trim())) ||
     (panelState.phase === "form" && panelState.submitting);
   const missingInstitution = institutions.length === 0;
   const missingCalendar = visibleCalendars.length === 0;
-  const missingDays = selectedDays.length === 0;
+  const missingDays = manualDates && selectedDays.length === 0;
+  const missingTerm = !manualDates && !selectedTerm;
+  const missingPatterns = !manualDates && !patternsComplete(meetingTypes, patternRows);
 
   if (panelState.phase === "preview") {
     const { preview, applying, error } = panelState;
@@ -252,6 +307,42 @@ export default function CreateTermPanel({
             <dd className="mt-1 text-2xl font-semibold text-rose-700">{preview.conflicts.length}</dd>
           </div>
         </dl>
+
+        {preview.calendarSource ? (
+          <div className="mt-4">
+            <InstitutionTermSource term={preview.calendarSource} />
+            <div aria-label="Holidays and swaps for this offering" className="mt-3 rounded-xl border border-slate-200 p-3 text-sm">
+              <p className="font-medium text-slate-800">Holidays and swaps for this offering</p>
+              {preview.scheduleEffects && preview.scheduleEffects.length > 0 ? (
+                <ul className="mt-2 list-disc pl-4 text-xs text-slate-700">
+                  {preview.scheduleEffects.map((effect) => (
+                    <li key={effect.date}>
+                      {effect.date} ({WEEKDAY_NAMES[effect.actualWeekday]}) follows the {WEEKDAY_NAMES[effect.effectiveWeekday]} schedule:{" "}
+                      {effect.blockedBy
+                        ? `no meetings (${effect.blockedBy})`
+                        : [
+                            effect.gained.length > 0 ? `adds ${effect.gained.join(", ")}` : null,
+                            effect.skipped.length > 0 ? `skips the usual ${effect.skipped.join(", ")}` : null,
+                            effect.gained.length === 0 && effect.skipped.length === 0
+                              ? effect.meets.length > 0 ? `${effect.meets.join(", ")} as usual` : "no meetings"
+                              : null,
+                          ].filter(Boolean).join("; ")}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-1 text-xs text-slate-500">No teaching-day swaps in this term.</p>
+              )}
+              {preview.skippedMeetings && preview.skippedMeetings.length > 0 ? (
+                <ul className="mt-2 list-disc pl-4 text-xs text-slate-700">
+                  {preview.skippedMeetings.map((skipped, index) => (
+                    <li key={`${skipped.date}-${index}`}>{skipped.reason}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
 
         {preview.warnings.length > 0 ? (
           <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 p-3">
@@ -513,6 +604,24 @@ export default function CreateTermPanel({
           />
         </label>
 
+        {!manualDates && academicCalendarId ? (
+          <InstitutionTermPicker
+            academicCalendarId={academicCalendarId}
+            terms={institutionTerms}
+            selectedName={selectedTermName}
+            disabled={submitting}
+            onSelect={setSelectedTermName}
+            onCreated={(term) => {
+              setInstitutionTerms((current) =>
+                current.some((existing) => existing.name === term.name) ? current : [...current, term],
+              );
+              setSelectedTermName(term.name);
+            }}
+          />
+        ) : null}
+
+        {manualDates ? (
+        <>
         <label className="text-sm text-slate-700">
           <span className="mb-1 block font-medium">Start Date <span className="text-rose-700">(required)</span></span>
           <input
@@ -536,7 +645,19 @@ export default function CreateTermPanel({
             required
           />
         </label>
+        </>
+        ) : null}
       </div>
+
+      {!manualDates && selectedTerm ? <InstitutionTermSource term={selectedTerm} /> : null}
+
+      <button
+        type="button"
+        onClick={() => setManualDates((current) => !current)}
+        className="mt-3 text-xs text-slate-600 underline"
+      >
+        {manualDates ? "Use an institution term instead" : "Enter dates manually instead"}
+      </button>
 
       {calendarVersion ? (
         <section aria-label="Selected calendar version" className="mt-4 rounded-xl border border-sky-200 bg-sky-50 p-3">
@@ -560,6 +681,16 @@ export default function CreateTermPanel({
         </section>
       ) : null}
 
+      {!manualDates ? (
+        <fieldset className="mt-4">
+          <legend className="text-sm font-medium text-slate-700">Meeting Patterns <span className="text-rose-700">(required)</span></legend>
+          <p className="mt-1 text-xs text-slate-500">
+            Choose the days and times for each meeting type. Holidays and teaching-day swaps from the institution term apply on top.
+            One-off changes to this course&apos;s meetings are made on its Term calendar.
+          </p>
+          <MeetingPatternFields types={meetingTypes} rows={patternRows} timeZone={timeZone} onChange={setPatternRows} onTimeZoneChange={setTimeZoneEdit} timeZoneSource={timeZoneSource} />
+        </fieldset>
+      ) : (
       <fieldset className="mt-4">
         <legend className="text-sm font-medium text-slate-700">Meeting Pattern <span className="text-rose-700">(required)</span></legend>
         <p className="mt-1 text-xs text-slate-500">Select the weekdays when lecture sessions meet.</p>
@@ -587,6 +718,7 @@ export default function CreateTermPanel({
           })}
         </div>
       </fieldset>
+      )}
 
       {error ? <p className="mt-3 text-sm text-rose-700" role="alert">{error}</p> : null}
       {applyOutcome ? <p className="mt-3 text-sm text-emerald-700" aria-live="polite">{applyOutcome}</p> : null}
@@ -608,6 +740,8 @@ export default function CreateTermPanel({
               </button>
             ) : null}
             {missingDays ? <span>select at least one meeting day</span> : null}
+            {missingTerm ? <span>select or add an institution term</span> : null}
+            {missingPatterns && !missingTerm ? <span>set a day, start time, and end time for at least one meeting type</span> : null}
           </div>
         ) : null}
         <button

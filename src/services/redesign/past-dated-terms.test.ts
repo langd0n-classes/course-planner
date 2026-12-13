@@ -8,7 +8,14 @@ import { transitionTermLifecycle } from "./lifecycle-service";
 import { computeTermImpact } from "./planning-service";
 import { applyTermCreation, previewTermCreation } from "./term-service";
 
+// These doubles do not model the series tables. The series service has its own tests.
+vi.mock("./meeting-series-service", () => ({
+  assignTermMeetingNumbers: vi.fn(async () => ({ assigned: 0 })),
+  attachTermMeetingSeries: vi.fn(async () => {}),
+}));
+
 function database(tx: Record<string, any>) {
+  tx.$queryRaw ??= async () => [{ id: "locked" }];
   return { $transaction: async <T>(fn: (tx: Record<string, any>) => Promise<T>) => fn(tx) };
 }
 

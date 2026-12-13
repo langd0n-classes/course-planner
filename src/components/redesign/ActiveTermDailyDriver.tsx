@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type {
   Id,
@@ -10,6 +10,8 @@ import type {
 } from "@/lib/redesign-contract";
 import { isUndatedMeeting, localDate } from "@/lib/term-revision-rules";
 import { buildTermDailyDriver } from "@/lib/redesign-workspace";
+import { requestFromRevision } from "@/lib/term-activity-request";
+import { instantToZonedInput, readZonedInput, zoneLabel } from "@/lib/zoned-time";
 
 type Props = {
   onPlaceMeetings?: () => void;
@@ -24,6 +26,8 @@ type Props = {
   >;
   today: string;
   timeZone?: string | null;
+  /** The zone a meeting's times are read in (its pattern's zone); falls back to `timeZone`. */
+  meetingTimeZone?: (activity: TermActivityDto, when?: { startsAt?: string | null; date?: string | null; preferDate?: string | null }) => string;
   learningModuleLabels: Map<Id, string>;
   topicLabels: Map<Id, string>;
   editable: boolean;
@@ -39,63 +43,6 @@ type Preview = {
   label: string;
 };
 
-function toLocalDateTimeInput(value: string | null | undefined) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-function toUtcIso(value: string) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
-function requestFromRevision(
-  revision: TermActivityRevisionDto,
-  changeReason: string,
-  includeMilestones = false,
-): TermActivityRevisionPreviewRequest {
-  return {
-    title: revision.title,
-    summary: revision.summary,
-    changeReason,
-    detail: revision.detail,
-    topicActions: revision.topicActions.map(
-      ({ topicVersionId, action, notes, provenance }) => ({
-        topicVersionId,
-        action,
-        notes,
-        provenance,
-      }),
-    ),
-    milestones: includeMilestones ? revision.milestones.map(
-      ({
-        sourceTemplateId,
-        role,
-        label,
-        linkedTermActivityId,
-        occursAt,
-        timeZone,
-        anchorPolicy,
-        notes,
-        provenance,
-      }) => ({
-        sourceTemplateId,
-        role,
-        label,
-        linkedTermActivityId,
-        occursAt,
-        timeZone,
-        anchorPolicy,
-        notes,
-        provenance,
-      }),
-    ) : undefined,
-  };
-}
-
 export default function ActiveTermDailyDriver(props: Props) {
   const driver = useMemo(
     () =>
@@ -109,16 +56,26 @@ export default function ActiveTermDailyDriver(props: Props) {
   );
   const meeting = driver.nextMeeting;
   const nextMilestone = driver.nextMilestone;
+  const fallbackZone = props.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const meetingStartsAt = meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.startsAt : null;
+  // The saved slot's date decides between patterns that both fit the start instant, as the calendar does.
+  const savedSlotId = meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.calendarSlotId : null;
+  const savedSlotDate = savedSlotId ? (props.calendarSlots?.find((slot) => slot.id === savedSlotId)?.date.slice(0, 10) ?? null) : null;
+  const meetingZone = meeting ? (props.meetingTimeZone?.(meeting.activity, { startsAt: meetingStartsAt, preferDate: savedSlotDate }) ?? fallbackZone) : fallbackZone;
+  const milestoneZone = nextMilestone?.revision.milestones[nextMilestone.milestoneIndex]?.timeZone ?? fallbackZone;
+  const meetingDetail = meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail : null;
   const [preview, setPreview] = useState<Preview | null>(null);
+  // The Apply and Keep editing buttons leave the page with the review panel; focus goes to the heading.
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const [error, setError] = useState<string | null>(null);
   const meetingTargetId = meeting?.activity.id ?? null;
   const milestoneTargetId = nextMilestone ? `${nextMilestone.activity.id}:${nextMilestone.milestoneIndex}` : null;
-  const [moveStartsAt, setMoveStartsAt] = useState({ targetId: meetingTargetId, value: toLocalDateTimeInput(meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.startsAt : null) });
-  const [moveEndsAt, setMoveEndsAt] = useState({ targetId: meetingTargetId, value: toLocalDateTimeInput(meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.endsAt : null) });
-  const [milestoneOccursAt, setMilestoneOccursAt] = useState({ targetId: milestoneTargetId, value: toLocalDateTimeInput(nextMilestone?.occursAt) });
-  if (moveStartsAt.targetId !== meetingTargetId) setMoveStartsAt({ targetId: meetingTargetId, value: toLocalDateTimeInput(meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.startsAt : null) });
-  if (moveEndsAt.targetId !== meetingTargetId) setMoveEndsAt({ targetId: meetingTargetId, value: toLocalDateTimeInput(meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.endsAt : null) });
+  const [moveStartsAt, setMoveStartsAt] = useState({ targetId: meetingTargetId, value: instantToZonedInput(meetingDetail?.startsAt, meetingZone) });
+  const [moveEndsAt, setMoveEndsAt] = useState({ targetId: meetingTargetId, value: instantToZonedInput(meetingDetail?.endsAt, meetingZone) });
+  const [milestoneOccursAt, setMilestoneOccursAt] = useState({ targetId: milestoneTargetId, value: instantToZonedInput(nextMilestone?.occursAt, milestoneZone) });
+  if (moveStartsAt.targetId !== meetingTargetId) setMoveStartsAt({ targetId: meetingTargetId, value: instantToZonedInput(meetingDetail?.startsAt, meetingZone) });
+  if (moveEndsAt.targetId !== meetingTargetId) setMoveEndsAt({ targetId: meetingTargetId, value: instantToZonedInput(meetingDetail?.endsAt, meetingZone) });
   if (milestoneOccursAt.targetId !== milestoneTargetId) setMilestoneOccursAt({ targetId: milestoneTargetId, value: "" });
   const [topicAction, setTopicAction] = useState<
     "introduced" | "practiced" | "assessed"
@@ -170,6 +127,7 @@ export default function ActiveTermDailyDriver(props: Props) {
         },
       );
       setPreview(null);
+      headingRef.current?.focus();
       setAnnouncement(`${preview.label} applied: ${response.revision.title}.`);
       await props.onApplied();
     } catch (caught) {
@@ -203,17 +161,19 @@ export default function ActiveTermDailyDriver(props: Props) {
       meeting.revision,
       "Meeting moved during delivery.",
     );
-    const startsAt = toUtcIso(moveStartsAt.value);
-    const endsAt = toUtcIso(moveEndsAt.value || toLocalDateTimeInput(meeting.revision.detail.endsAt));
+    const startsAt = readZonedInput(moveStartsAt.value, meeting.revision.detail.startsAt, meetingZone);
+    const endsAt = moveEndsAt.value ? readZonedInput(moveEndsAt.value, meeting.revision.detail.endsAt, meetingZone) : meeting.revision.detail.endsAt;
     if (!startsAt || !endsAt) {
-      setError("Enter valid meeting start and end times.");
+      setError(`Enter valid meeting start and end times in ${zoneLabel(meetingZone, meeting.revision.detail.startsAt)}. A time the clock change skips is not valid.`);
       return;
     }
+    // The typed date picks the pattern when the new time fits more than one zone.
+    const typedDate = moveStartsAt.value.slice(0, 10);
     request.detail = {
       ...meeting.revision.detail,
       startsAt,
       endsAt,
-      calendarSlotId: props.calendarSlots?.find(slot => slot.date.slice(0, 10) === localDate(startsAt, props.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone))?.id ?? null,
+      calendarSlotId: props.calendarSlots?.find(slot => slot.date.slice(0, 10) === localDate(startsAt, props.meetingTimeZone?.(meeting.activity, { startsAt, preferDate: typedDate }) ?? meetingZone))?.id ?? null,
     };
     if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) {
       setError("The moved meeting must end after it starts.");
@@ -229,9 +189,9 @@ export default function ActiveTermDailyDriver(props: Props) {
       "Milestone anchor changed during delivery.",
       true,
     );
-    const occursAt = toUtcIso(milestoneOccursAt.value);
+    const occursAt = readZonedInput(milestoneOccursAt.value, nextMilestone.occursAt, milestoneZone);
     if (!occursAt) {
-      setError("Enter a valid milestone time.");
+      setError(`Enter a valid milestone time in ${zoneLabel(milestoneZone, nextMilestone.occursAt)}.`);
       return;
     }
     request.milestones = request.milestones?.map((milestone, milestoneIndex) =>
@@ -304,6 +264,8 @@ export default function ActiveTermDailyDriver(props: Props) {
           </p>
           <h2
             id="daily-driver-heading"
+            ref={headingRef}
+            tabIndex={-1}
             className="text-2xl font-semibold text-slate-950"
           >
             Active Term daily driver
@@ -373,6 +335,7 @@ export default function ActiveTermDailyDriver(props: Props) {
                       onChange={(event) => setMoveStartsAt({ targetId: meetingTargetId, value: event.target.value })}
                       className="ml-2 rounded border border-slate-300 p-1"
                     />
+                    <span data-testid="move-start-zone" className="ml-2 tabular-nums">{zoneLabel(meetingZone, meetingDetail?.startsAt)}</span>
                   </label>
                   <label className="block text-xs text-slate-600">
                     Move end
@@ -383,6 +346,7 @@ export default function ActiveTermDailyDriver(props: Props) {
                       onChange={(event) => setMoveEndsAt({ targetId: meetingTargetId, value: event.target.value })}
                       className="ml-2 rounded border border-slate-300 p-1"
                     />
+                    <span data-testid="move-end-zone" className="ml-2 tabular-nums">{zoneLabel(meetingZone, meetingDetail?.endsAt ?? meetingDetail?.startsAt)}</span>
                   </label>
                   <button
                     type="button"
@@ -481,6 +445,7 @@ export default function ActiveTermDailyDriver(props: Props) {
                       onChange={(event) => setMilestoneOccursAt({ targetId: milestoneTargetId, value: event.target.value })}
                       className="ml-2 rounded border border-slate-300 p-1"
                     />
+                    <span data-testid="milestone-zone" className="ml-2 tabular-nums">{zoneLabel(milestoneZone, nextMilestone.occursAt)}</span>
                   </label>
                   <button
                     type="button"
@@ -554,7 +519,7 @@ export default function ActiveTermDailyDriver(props: Props) {
             </button>
             <button
               type="button"
-              onClick={() => setPreview(null)}
+              onClick={() => { setPreview(null); headingRef.current?.focus(); }}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
             >
               Keep editing

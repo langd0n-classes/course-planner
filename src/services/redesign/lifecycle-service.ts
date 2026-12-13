@@ -1,5 +1,6 @@
 import { ConcurrencyConflictError, DomainInvariantError } from "./errors";
-import { getOwnedTermForInstructor } from "./ownership-service";
+import { assignTermMeetingNumbers } from "./meeting-series-service";
+import { getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import type { RedesignDb } from "./types";
 
 export type TermStatus = "planned" | "active" | "closed";
@@ -25,6 +26,7 @@ export async function transitionTermLifecycle(
   },
 ) {
   return db.$transaction(async (tx) => {
+    await lockTermRow(tx, input.termId);
     const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
 
     const edge = ALLOWED_TRANSITIONS[input.transition];
@@ -49,6 +51,24 @@ export async function transitionTermLifecycle(
       throw new ConcurrencyConflictError("Term status changed while this transition was in progress");
     }
 
+    // Planned numbers become durable when the Term becomes active. Reopening
+    // repeats it for meetings that were adopted without a number; numbered
+    // meetings keep theirs. The status check above makes one caller win.
+    if (edge.to === "active") {
+      try {
+        await assignTermMeetingNumbers(tx, term.id);
+      } catch (error) {
+        if (isUniqueConstraintError(error)) {
+          throw new ConcurrencyConflictError("Meeting numbers changed while this transition was in progress");
+        }
+        throw error;
+      }
+    }
+
     return { ...term, status: edge.to, closedAt };
   });
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "P2002";
 }

@@ -113,6 +113,133 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+describe("ActiveTermDailyDriver in the Term's zone", () => {
+  const originalZone = process.env.TZ;
+  afterEach(() => { if (originalZone === undefined) delete process.env.TZ; else process.env.TZ = originalZone; });
+
+  function renderZoned(extra: { meetingTimeZone?: () => string } = {}) {
+    process.env.TZ = "Pacific/Honolulu";
+    return render(
+      <ActiveTermDailyDriver
+        termActivities={[activity("meeting")]}
+        revisionsByTermActivityId={{ meeting: { planned: revision("meeting"), delivered: null } }}
+        calendarSlots={[{ id: "ny-slot", date: "2026-02-10" }]}
+        today="2026-02-09"
+        timeZone="America/New_York"
+        {...extra}
+        learningModuleLabels={new Map()}
+        topicLabels={new Map()}
+        editable
+        onApplied={vi.fn(async () => undefined)}
+      />,
+    );
+  }
+  const lastDetail = (mock: ReturnType<typeof vi.fn>) =>
+    (mock.mock.calls as unknown as Array<[string, TermActivityRevisionPreviewRequest]>)[0]![1].detail as { startsAt: string; endsAt: string; calendarSlotId: string | null };
+  const previewResult = { kind: "preview" as const, previewToken: "t", expectedCurrentRevisionId: "plan-meeting", proposedRevision: revision("meeting"), impact: { issues: [], topicActionDuplicates: [], calendarConflicts: [] } };
+
+  it("shows the recorded time on the Term clock with the zone beside the inputs", () => {
+    renderZoned();
+    expect(new Date("2026-02-10T14:00:00Z").getHours()).toBe(4);
+    expect((screen.getByLabelText("Move meeting start") as HTMLInputElement).value).toBe("2026-02-10T09:00");
+    expect((screen.getByLabelText("Move meeting end") as HTMLInputElement).value).toBe("2026-02-10T10:00");
+    expect(screen.getByTestId("move-start-zone").textContent).toBe("America/New York (EST)");
+  });
+
+  it("sends an unchanged time back as the recorded instants", async () => {
+    const previewTermActivityRevision = vi.fn(async () => previewResult);
+    setMockBackend({ previewTermActivityRevision });
+    renderZoned();
+    fireEvent.click(screen.getByRole("button", { name: "Preview move" }));
+    await waitFor(() => expect(previewTermActivityRevision).toHaveBeenCalled());
+    expect(lastDetail(previewTermActivityRevision)).toMatchObject({ startsAt: "2026-02-10T14:00:00.000Z", endsAt: "2026-02-10T15:00:00.000Z", calendarSlotId: "ny-slot" });
+  });
+
+  it("reads an edited time on the Term clock, or on the meeting's own zone when it has one", async () => {
+    const previewTermActivityRevision = vi.fn(async () => previewResult);
+    setMockBackend({ previewTermActivityRevision });
+    renderZoned({ meetingTimeZone: () => "America/Chicago" });
+    expect(screen.getByTestId("move-start-zone").textContent).toBe("America/Chicago (CST)");
+    fireEvent.change(screen.getByLabelText("Move meeting start"), { target: { value: "2026-02-10T11:00" } });
+    fireEvent.change(screen.getByLabelText("Move meeting end"), { target: { value: "2026-02-10T12:00" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview move" }));
+    await waitFor(() => expect(previewTermActivityRevision).toHaveBeenCalled());
+    expect(lastDetail(previewTermActivityRevision)).toMatchObject({ startsAt: "2026-02-10T17:00:00.000Z", endsAt: "2026-02-10T18:00:00.000Z" });
+  });
+
+  describe("when the start fits two zones", () => {
+    const NY = "America/New_York";
+    const AUCKLAND = "Pacific/Auckland";
+    // 2026-02-17T03:30Z is Mon Feb 16 22:30 in New York and Tue Feb 17 16:30 in Auckland.
+    // Like the shared resolver, the date preference decides; with none, Auckland fits first.
+    const zoneFor = (_activity: unknown, when?: { preferDate?: string | null }) =>
+      when?.preferDate === "2026-02-16" ? NY : when?.preferDate === "2026-02-17" ? AUCKLAND : AUCKLAND;
+    function renderHeld() {
+      const held = revision("meeting", "2026-02-17T03:30:00Z");
+      if (held.detail.behaviorFamily === "meeting") {
+        held.detail.calendarSlotId = "ny-slot";
+        held.detail.endsAt = "2026-02-17T04:30:00Z";
+      }
+      return render(
+        <ActiveTermDailyDriver
+          termActivities={[activity("meeting")]}
+          revisionsByTermActivityId={{ meeting: { planned: held, delivered: null } }}
+          calendarSlots={[{ id: "ny-slot", date: "2026-02-16" }, { id: "auckland-slot", date: "2026-02-17" }]}
+          today="2026-02-09"
+          timeZone={NY}
+          meetingTimeZone={zoneFor}
+          learningModuleLabels={new Map()}
+          topicLabels={new Map()}
+          editable
+          onApplied={vi.fn(async () => undefined)}
+        />,
+      );
+    }
+
+    it("opens in the zone of the saved slot", () => {
+      renderHeld();
+      expect(screen.getByTestId("move-start-zone").textContent).toBe("America/New York (EST)");
+      expect((screen.getByLabelText("Move meeting start") as HTMLInputElement).value).toBe("2026-02-16T22:30");
+    });
+
+    it("sends the slot of the date the instructor typed", async () => {
+      const previewTermActivityRevision = vi.fn(async () => previewResult);
+      setMockBackend({ previewTermActivityRevision });
+      renderHeld();
+      fireEvent.change(screen.getByLabelText("Move meeting start"), { target: { value: "2026-02-16T22:45" } });
+      fireEvent.change(screen.getByLabelText("Move meeting end"), { target: { value: "2026-02-16T23:45" } });
+      fireEvent.click(screen.getByRole("button", { name: "Preview move" }));
+      await waitFor(() => expect(previewTermActivityRevision).toHaveBeenCalled());
+      expect(lastDetail(previewTermActivityRevision)).toMatchObject({ startsAt: "2026-02-17T03:45:00.000Z", calendarSlotId: "ny-slot" });
+    });
+  });
+
+  it("refuses a time that the clock change skips", async () => {
+    const previewTermActivityRevision = vi.fn();
+    setMockBackend({ previewTermActivityRevision });
+    renderZoned();
+    fireEvent.change(screen.getByLabelText("Move meeting start"), { target: { value: "2026-03-08T02:30" } });
+    fireEvent.change(screen.getByLabelText("Move meeting end"), { target: { value: "2026-03-08T03:30" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview move" }));
+    expect(await screen.findByText(/Enter valid meeting start and end times in America\/New York \(EST\)/)).toBeInTheDocument();
+    expect(previewTermActivityRevision).not.toHaveBeenCalled();
+  });
+
+  it("moves focus to the heading when the review panel leaves the page", async () => {
+    setMockBackend({
+      previewTermActivityRevision: vi.fn(async () => previewResult),
+      applyTermActivityRevision: vi.fn(async () => ({ kind: "applied" as const, termActivity: activity("meeting"), revision: revision("meeting") })),
+    });
+    renderZoned();
+    fireEvent.click(screen.getByRole("button", { name: "Preview cancellation" }));
+    const apply = await screen.findByRole("button", { name: "Apply correction" });
+    apply.focus();
+    fireEvent.click(apply);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Apply correction" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Active Term daily driver" }));
+  });
+});
+
 describe("ActiveTermDailyDriver", () => {
   it("renders the next meeting, milestone, module, Topic, and empty states", () => {
     renderDriver();

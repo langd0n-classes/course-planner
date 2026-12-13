@@ -2,20 +2,39 @@ import { createHash } from "node:crypto";
 import { effectiveRevision } from "../../lib/term-revision-rules";
 import { CalendarSlotRemovalError, ConcurrencyConflictError, DomainInvariantError, NotFoundError } from "./errors";
 import { assertInstructorInstitution } from "./course-service";
-import { getOwnedCalendarSlotForInstructor, getOwnedTermForInstructor } from "./ownership-service";
+import {
+  loadNamedTermRows,
+  lockAcademicCalendar,
+  normalizeTermName,
+  publishCalendarVersion,
+  termKey,
+  validateVersionNamedTerms,
+} from "./institution-term-rules";
+import { assertMeetingPatternTypeVersion, getOwnedCalendarSlotForInstructor, getOwnedTermForInstructor } from "./ownership-service";
+import {
+  addDays,
+  buildBaseCalendar,
+  fromIsoDate,
+  toIsoDate,
+  type CalendarConflict,
+  type CalendarSlotCandidate,
+} from "./calendar-day-map";
 import type { RedesignDb, RedesignTx } from "./types";
 
 type AcademicCalendarVersionEventInput = {
-  eventType: "term_start" | "term_end" | "holiday" | "break_day" | "reading_day" | "finals_start" | "finals_end" | "other";
+  eventType: "term_start" | "term_end" | "holiday" | "break_day" | "reading_day" | "finals_start" | "finals_end" | "teaching_day_swap" | "other";
   startsOn: Date;
   endsOn: Date;
   label: string;
+  termName?: string | null;
+  effectiveWeekday?: number | null;
   sourceUri?: string | null;
 };
 
 type AcademicCalendarVersionPeriodInput = {
   kind: "instructional" | "no_instruction" | "special_schedule";
   label: string;
+  termName?: string | null;
   startsOn: Date;
   endsOn: Date;
 };
@@ -67,31 +86,6 @@ type TermCalendarExceptionInput = {
 
 type UpdateTermCalendarExceptionInput = Partial<Omit<TermCalendarExceptionInput, "instructorId">>;
 
-type CalendarSlotCandidate = {
-  date: string;
-  slotType: "class_day" | "holiday" | "finals" | "break_day";
-  label: string | null;
-  source: string;
-  academicCalendarEventId: string | null;
-  meetingRoleKeys: string[];
-  meetingRoleLabels: string[];
-  instructionalCapacity: "normal" | "reduced_engagement" | "recovery" | "assessment_period";
-  capacitySource: "baseline" | "heuristic" | "instructor_override";
-  capacityReason: string | null;
-  provenance: Array<{
-    source: "academic_calendar_event" | "instructor_override" | "meeting_role_pattern";
-    referenceId: string | null;
-    detail: string;
-  }>;
-};
-
-type CalendarConflict = {
-  code: string;
-  date: string | null;
-  meetingRoleKey: string | null;
-  message: string;
-};
-
 type PreviewResult = {
   kind: "preview";
   previewToken: string;
@@ -100,38 +94,6 @@ type PreviewResult = {
   calendarSlotCandidates: CalendarSlotCandidate[];
   conflicts: CalendarConflict[];
   warnings: string[];
-};
-
-function toIsoDate(value: Date) {
-  return value.toISOString().slice(0, 10);
-}
-
-function fromIsoDate(value: string) {
-  return new Date(`${value}T00:00:00.000Z`);
-}
-
-function addDays(date: Date, days: number) {
-  const next = new Date(date);
-  next.setUTCDate(next.getUTCDate() + days);
-  return next;
-}
-
-function eachDateInclusive(start: Date, end: Date) {
-  const dates: Date[] = [];
-  for (let current = new Date(start); current <= end; current = addDays(current, 1)) {
-    dates.push(new Date(current));
-  }
-  return dates;
-}
-
-const DAY_INDEX: Record<string, number> = {
-  sunday: 0,
-  monday: 1,
-  tuesday: 2,
-  wednesday: 3,
-  thursday: 4,
-  friday: 5,
-  saturday: 6,
 };
 
 function normalizeMeetingPatterns(patterns: UpsertTermMeetingPatternInput[]) {
@@ -192,31 +154,6 @@ async function assertActivityTypeVersionOwnedByInstructor(
   return version;
 }
 
-function mapEventTypeToSlotType(
-  eventType: string,
-): "holiday" | "break_day" | "finals" | null {
-  switch (eventType) {
-    case "holiday":
-      return "holiday";
-    case "break_day":
-    case "reading_day":
-      return "break_day";
-    case "finals_start":
-    case "finals_end":
-      return "finals";
-    default:
-      return null;
-  }
-}
-
-function mapPeriodToSlotType(
-  period: { kind: "instructional" | "no_instruction" | "special_schedule"; label: string },
-): "break_day" | "finals" | null {
-  if (period.kind === "instructional") return null;
-  if (period.kind === "special_schedule") return "finals";
-  return "break_day";
-}
-
 function sortCandidates(candidates: CalendarSlotCandidate[]) {
   return [...candidates].sort((left, right) =>
     left.date.localeCompare(right.date) ||
@@ -270,6 +207,10 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
   for (const pattern of normalizedPatterns) {
     await assertActivityTypeVersionOwnedByInstructor(tx, input.instructorId, pattern.activityTypeVersionId);
   }
+  // Only patterns submitted now need an enabled meeting-family version; stored ones keep what they adopted.
+  for (const typeVersionId of replacedTypes) {
+    await assertMeetingPatternTypeVersion(tx, { instructorId: input.instructorId, courseId: term.courseId, activityTypeVersionId: typeVersionId });
+  }
 
   const [events, periods, exceptions, existingSlots] = await Promise.all([
     tx.academicCalendarEvent.findMany({
@@ -299,103 +240,22 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
     }),
   ]);
 
-  const dayMap = new Map<string, CalendarSlotCandidate>();
-  const conflicts: CalendarConflict[] = [];
+  const base = buildBaseCalendar({
+    startDate: term.startDate,
+    endDate,
+    events,
+    periods,
+    patterns: normalizedPatterns,
+  });
+  const dayMap = base.dayMap;
+  // A class meeting added or replaced on a swap date still follows the swapped
+  // weekday, even when the base calendar had no class slot there.
+  const swapEventIdFor = (date: string) => base.swaps.get(date)?.eventId ?? null;
+  const conflicts: CalendarConflict[] = [...base.conflicts];
   const warnings: string[] = limited ? ["Term exceeds the 400-day calendar limit; only the first 400 days are included."] : [];
   const slotIdByDate = new Map<string, string>();
   for (const slot of existingSlots) {
     slotIdByDate.set(toIsoDate(slot.date), slot.id);
-  }
-
-  for (const event of events) {
-    const slotType = mapEventTypeToSlotType(event.eventType);
-    if (!slotType) continue;
-    for (const date of eachDateInclusive(
-      event.startsOn > term.startDate ? event.startsOn : term.startDate,
-      event.endsOn < endDate ? event.endsOn : endDate,
-    )) {
-      const key = toIsoDate(date);
-      dayMap.set(key, {
-        date: key,
-        slotType,
-        label: event.label,
-        source: `academic_calendar_event:${event.eventType}`,
-        academicCalendarEventId: event.id,
-        meetingRoleKeys: [],
-        meetingRoleLabels: [],
-        instructionalCapacity: slotType === "finals" ? "assessment_period" : "normal",
-        capacitySource: "baseline",
-        capacityReason: null,
-        provenance: [{ source: "academic_calendar_event", referenceId: event.id, detail: `${event.eventType}:${event.label}` }],
-      });
-    }
-  }
-
-  for (const period of periods) {
-    const slotType = mapPeriodToSlotType(period);
-    if (!slotType) continue;
-    for (const date of eachDateInclusive(
-      period.startsOn > term.startDate ? period.startsOn : term.startDate,
-      period.endsOn < endDate ? period.endsOn : endDate,
-    )) {
-      const key = toIsoDate(date);
-      if (!dayMap.has(key)) {
-        dayMap.set(key, {
-          date: key,
-          slotType,
-          label: period.label,
-          source: `academic_calendar_period:${period.kind}`,
-          academicCalendarEventId: null,
-          meetingRoleKeys: [],
-          meetingRoleLabels: [],
-          instructionalCapacity: slotType === "finals" ? "assessment_period" : "normal",
-          capacitySource: "baseline",
-          capacityReason: null,
-          provenance: [],
-        });
-      }
-    }
-  }
-
-  const start = term.startDate;
-  const end = endDate;
-  for (const date of eachDateInclusive(start, end)) {
-    const key = toIsoDate(date);
-    const matchingPatterns = normalizedPatterns.filter((pattern) => {
-      const startOn = fromIsoDate(pattern.startsOn);
-      const endOn = fromIsoDate(pattern.endsOn);
-      return date >= startOn && date <= endOn && pattern.daysOfWeek.some((day) => DAY_INDEX[day] === date.getUTCDay());
-    });
-    if (matchingPatterns.length === 0) continue;
-    const existing = dayMap.get(key);
-    if (existing && existing.slotType !== "class_day") {
-      conflicts.push({
-        code: "meeting_day_blocked",
-        date: key,
-        meetingRoleKey: matchingPatterns[0]?.activityTypeVersionId ?? null,
-        message: `Meeting pattern on ${key} is blocked by ${existing.slotType}`,
-      });
-      continue;
-    }
-    const meetingRoleKeys = matchingPatterns.map((pattern) => pattern.activityTypeVersionId);
-    const meetingRoleLabels = matchingPatterns.map((pattern) => pattern.label ?? "Meeting");
-    dayMap.set(key, {
-      date: key,
-      slotType: "class_day",
-      label: meetingRoleLabels.length === 1 ? `${meetingRoleLabels[0]} class day` : `${meetingRoleLabels.join(" / ")} class day`,
-      source: `meeting_patterns:${meetingRoleKeys.join(",")}`,
-      academicCalendarEventId: existing?.academicCalendarEventId ?? null,
-      meetingRoleKeys,
-      meetingRoleLabels,
-      instructionalCapacity: "normal",
-      capacitySource: "baseline",
-      capacityReason: null,
-      provenance: meetingRoleKeys.map((referenceId, index) => ({
-        source: "meeting_role_pattern" as const,
-        referenceId,
-        detail: `${meetingRoleLabels[index]}:${referenceId}`,
-      })),
-    });
   }
 
   for (const exception of exceptions) {
@@ -439,7 +299,7 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
         slotType: "class_day",
         label: exception.label ?? "Added meeting",
         source: `term_calendar_exception:add:${exception.id}`,
-        academicCalendarEventId: null,
+        academicCalendarEventId: swapEventIdFor(targetKey),
         meetingRoleKeys: exception.activityTypeVersionId ? [exception.activityTypeVersionId] : [],
         meetingRoleLabels: [exception.label ?? "Added meeting"],
         instructionalCapacity: "normal",
@@ -472,6 +332,7 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
         slotType: "class_day",
         label: exception.label ?? "Replaced meeting",
         source: `term_calendar_exception:replace:${exception.id}`,
+        academicCalendarEventId: swapEventIdFor(targetKey) ?? dayMap.get(targetKey)?.academicCalendarEventId ?? null,
       });
       continue;
     }
@@ -546,83 +407,70 @@ export async function createAcademicCalendarVersion(
   input: CreateAcademicCalendarVersionInput,
 ) {
   return db.$transaction(async (tx) => {
-    const calendar = await getOwnedAcademicCalendarForInstructor(tx, input.instructorId, input.academicCalendarId);
-    const existingVersions = await tx.academicCalendarVersion.findMany({
-      where: { academicCalendarId: input.academicCalendarId },
-      orderBy: [{ version: "asc" }],
-    });
-    const nextVersionNumber = (existingVersions.at(-1)?.version ?? 0) + 1;
-    const version = await tx.academicCalendarVersion.create({
-      data: {
-        academicCalendarId: input.academicCalendarId,
-        version: nextVersionNumber,
-        name: input.name,
-        academicYear: input.academicYear,
-        sourceUri: input.sourceUri ?? null,
-        publishedAt: new Date(),
-      },
-    });
+    const found = await getOwnedAcademicCalendarForInstructor(tx, input.instructorId, input.academicCalendarId);
+    // The lock find-or-create takes, so publication and term creation never interleave.
+    await lockAcademicCalendar(tx, found.id);
+    const calendar = await tx.academicCalendar.findUniqueOrThrow({ where: { id: found.id } });
 
-    const events = [...(input.events ?? [])].sort((left, right) =>
+    const events = [...(input.events ?? [])].map((event) => ({
+      ...event,
+      termName: event.termName ? normalizeTermName(event.termName) : null,
+    })).sort((left, right) =>
       left.startsOn.getTime() - right.startsOn.getTime() ||
       left.endsOn.getTime() - right.endsOn.getTime() ||
       left.eventType.localeCompare(right.eventType) ||
       left.label.localeCompare(right.label),
     );
-    if (events.length > 0) {
-      await tx.academicCalendarEvent.createMany({
-        data: events.map((event) => ({
-          academicCalendarId: input.academicCalendarId,
-          academicCalendarVersionId: version.id,
-          eventType: event.eventType,
-          startsOn: event.startsOn,
-          endsOn: event.endsOn,
-          label: event.label,
-          sourceUri: event.sourceUri ?? null,
-        })),
-      });
-    }
-
-    const periods = [...(input.periods ?? [])].sort((left, right) =>
+    const periods = [...(input.periods ?? [])].map((period) => ({
+      ...period,
+      termName: period.termName ? normalizeTermName(period.termName) : null,
+    })).sort((left, right) =>
       left.startsOn.getTime() - right.startsOn.getTime() ||
       left.endsOn.getTime() - right.endsOn.getTime() ||
       left.kind.localeCompare(right.kind) ||
       left.label.localeCompare(right.label),
     );
-    if (periods.length > 0) {
-      await tx.academicCalendarPeriod.createMany({
-        data: periods.map((period) => ({
-          academicCalendarVersionId: version.id,
-          kind: period.kind,
-          label: period.label,
-          startsOn: period.startsOn,
-          endsOn: period.endsOn,
-        })),
-      });
-    }
 
-    await tx.academicCalendar.update({
-      where: { id: calendar.id },
-      data: {
-        currentVersionId: version.id,
-        version: nextVersionNumber,
-        name: input.name,
-        academicYear: input.academicYear,
-        sourceUri: input.sourceUri ?? null,
-        publishedAt: version.publishedAt,
-      },
+    // Named terms the update omits stay in the calendar: carry them forward.
+    const supplied = new Set<string>();
+    for (const row of [...periods, ...events]) if (row.termName) supplied.add(termKey(row.termName));
+    const carriedPeriods: typeof periods = [];
+    const carriedEvents: typeof events = [];
+    if (calendar.currentVersionId) {
+      const prior = await loadNamedTermRows(tx, calendar.currentVersionId);
+      for (const row of prior.periods) {
+        if (row.termName && !supplied.has(termKey(row.termName))) carriedPeriods.push({ ...row, termName: row.termName });
+      }
+      for (const row of prior.events) {
+        if (row.termName && !supplied.has(termKey(row.termName))) {
+          carriedEvents.push({ ...row, eventType: row.eventType as AcademicCalendarVersionEventInput["eventType"], label: row.label, termName: row.termName });
+        }
+      }
+    }
+    const allPeriods = [...periods, ...carriedPeriods];
+    const allEvents = [...events, ...carriedEvents];
+    // Same rules as find-or-create: names, windows, finals, and the date cap.
+    validateVersionNamedTerms(allPeriods, allEvents);
+
+    const version = await publishCalendarVersion(tx, {
+      calendar,
+      name: input.name,
+      academicYear: input.academicYear,
+      sourceUri: input.sourceUri ?? null,
+      periods: allPeriods,
+      events: allEvents,
     });
 
     return {
       version,
-      events: events.map((event, index) => ({
+      events: allEvents.map((event, index) => ({
         id: `created-event-${index}`,
         academicCalendarId: input.academicCalendarId,
         academicCalendarVersionId: version.id,
         ...event,
         sourceUri: event.sourceUri ?? null,
       })),
-      periods: periods.map((period, index) => ({
+      periods: allPeriods.map((period, index) => ({
         id: `created-period-${index}`,
         academicCalendarVersionId: version.id,
         ...period,
@@ -676,6 +524,7 @@ export async function listTermCalendarExceptions(db: RedesignDb, instructorId: s
     await getOwnedTermForInstructor(tx, instructorId, termId);
     return tx.termCalendarException.findMany({
       where: { termId },
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
       orderBy: [{ targetDate: "asc" }, { startsAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     });
   });
@@ -696,6 +545,7 @@ export async function createTermCalendarException(
       await assertActivityTypeVersionOwnedByInstructor(tx, input.instructorId, input.activityTypeVersionId);
     }
     return tx.termCalendarException.create({
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
       data: {
         termId,
         action: input.action,
@@ -735,6 +585,7 @@ export async function updateTermCalendarException(
     }
     return tx.termCalendarException.update({
       where: { id: exceptionId },
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
       data: {
         action: input.action,
         activityTypeVersionId: input.activityTypeVersionId,

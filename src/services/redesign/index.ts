@@ -7,6 +7,7 @@ export * from "./artifact-service";
 export * from "./calendar-materialization-service";
 export * from "./clone-service";
 export * from "./course-service";
+export * from "./institution-term-service";
 export * from "./course-package-codec";
 export * from "./errors";
 export * from "./exemplar-import-service";

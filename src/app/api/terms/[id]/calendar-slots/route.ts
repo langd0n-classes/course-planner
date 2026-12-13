@@ -4,6 +4,7 @@ import { notFound, ok, unauthorized } from "@/lib/api-helpers";
 import { getAuthenticatedInstructor } from "@/lib/redesign-auth";
 import { toCalendarSlotDto } from "@/lib/redesign-serializers";
 import { DomainInvariantError, getOwnedTermForInstructor } from "@/services/redesign";
+import { loadTermTeachingDaySwaps } from "@/services/redesign/term-swaps";
 import type { RedesignTx } from "@/services/redesign/types";
 import type { ListCalendarSlotsResponse } from "@/lib/redesign-contract";
 
@@ -14,8 +15,9 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const instructor = await getAuthenticatedInstructor(prisma);
   if (!instructor) return unauthorized();
 
+  let term: Awaited<ReturnType<typeof getOwnedTermForInstructor>>;
   try {
-    await prisma.$transaction((tx: RedesignTx) => getOwnedTermForInstructor(tx, instructor.id, id));
+    term = await prisma.$transaction((tx: RedesignTx) => getOwnedTermForInstructor(tx, instructor.id, id));
   } catch (error) {
     if (error instanceof DomainInvariantError) return notFound(error.message);
     throw error;
@@ -24,6 +26,15 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   const calendarSlots = await prisma.calendarSlot.findMany({
     where: { termId: id },
     orderBy: { date: "asc" },
+    include: { academicCalendarEvent: { select: { id: true, eventType: true, label: true, effectiveWeekday: true } } },
   });
-  return ok({ calendarSlots: calendarSlots.map(toCalendarSlotDto) } satisfies ListCalendarSlotsResponse);
+  const swaps = await prisma.$transaction((tx: RedesignTx) => loadTermTeachingDaySwaps(tx, term));
+  const teachingDaySwaps = [...swaps.values()].map((swap) => ({
+    sourceEventId: swap.eventId,
+    actualDate: swap.date,
+    actualWeekday: swap.actualWeekday,
+    effectiveWeekday: swap.effectiveWeekday,
+    label: swap.label,
+  }));
+  return ok({ calendarSlots: calendarSlots.map(toCalendarSlotDto), teachingDaySwaps } satisfies ListCalendarSlotsResponse);
 }

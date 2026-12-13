@@ -25,6 +25,15 @@ export async function getOwnedCourseForInstructor(
   return course;
 }
 
+/**
+ * Takes the Term row lock until the transaction ends. Term activation and
+ * Activity adoption both take it first, so one waits for the other and then
+ * reads the lifecycle state the winner committed. Read the Term after this call.
+ */
+export async function lockTermRow(tx: RedesignTx, termId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM terms WHERE id = ${termId}::uuid FOR UPDATE`;
+}
+
 export async function getOwnedTermForInstructor(
   tx: RedesignTx,
   instructorId: string,
@@ -283,4 +292,44 @@ export async function getOwnedArtifactForInstructor(
   assertOwnedByInstructor(instructorId, ownerInstructorId, "Artifact not found");
 
   return artifact;
+}
+
+/**
+ * The Activity Type version adoption rule: a Course offers only the versions it
+ * has enabled, including a pinned older version. Term Activity adoption and
+ * meeting patterns both use it.
+ */
+export async function assertActivityTypeVersionEnabledForCourse(
+  tx: RedesignTx,
+  courseId: string,
+  activityTypeVersionId: string,
+) {
+  const enabled = await tx.courseActivityTypeVersion.findUnique({
+    where: { courseId_activityTypeVersionId: { courseId, activityTypeVersionId } },
+  });
+  if (!enabled) {
+    throw new DomainInvariantError("Activity Type version not enabled for the Term's Course");
+  }
+}
+
+/**
+ * A meeting pattern needs an Activity Type version the instructor owns, whose
+ * type is in the meeting family, and that the Course enables. Calendar preview
+ * and apply and named-Term setup all call this one check.
+ */
+export async function assertMeetingPatternTypeVersion(
+  tx: RedesignTx,
+  input: { instructorId: string; courseId: string; activityTypeVersionId: string },
+) {
+  const type = await tx.activityTypeVersion.findUnique({
+    where: { id: input.activityTypeVersionId },
+    include: { activityType: { select: { instructorId: true, behaviorFamily: true } } },
+  });
+  if (!type || type.activityType?.instructorId !== input.instructorId) {
+    throw new NotFoundError("Activity Type version not found");
+  }
+  if (type.activityType.behaviorFamily !== "meeting") {
+    throw new DomainInvariantError("Meeting patterns need a meeting Activity Type");
+  }
+  await assertActivityTypeVersionEnabledForCourse(tx, input.courseId, input.activityTypeVersionId);
 }

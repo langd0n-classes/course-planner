@@ -9,6 +9,7 @@ import { createTermSchema } from "@/lib/redesign-schemas";
 import { DomainInvariantError, getOwnedCourse } from "@/services/redesign";
 import {
   applyTermCreation,
+  type CreateTermInput,
   previewTermCreation,
 } from "@/services/redesign/term-service";
 import type {
@@ -55,17 +56,23 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const input = {
+    const base = {
       instructorId: instructor.id,
       courseId: parsed.data.courseId,
       institutionId: parsed.data.institutionId,
       academicCalendarId: parsed.data.academicCalendarId,
       code: parsed.data.code,
       name: parsed.data.name,
-      startDate: parsed.data.startDate,
-      endDate: parsed.data.endDate,
-      meetingPattern: parsed.data.meetingPattern,
     };
+    // The schema guarantees one of the two request shapes.
+    const input: CreateTermInput = parsed.data.institutionTerm
+      ? { ...base, institutionTerm: parsed.data.institutionTerm, meetingPatterns: parsed.data.meetingPatterns! }
+      : {
+          ...base,
+          startDate: parsed.data.startDate!,
+          endDate: parsed.data.endDate!,
+          meetingPattern: parsed.data.meetingPattern,
+        };
 
     if (parsed.data.mode === "preview") {
       const preview = await previewTermCreation(prisma, input);
@@ -74,6 +81,22 @@ export async function POST(request: NextRequest) {
         calendarSlotCandidates: preview.calendarSlotCandidates.map(toCalendarSlotCandidateDto),
         conflicts: preview.conflicts,
         warnings: preview.warnings,
+        ...(preview.calendarSource
+          ? {
+              calendarSource: preview.calendarSource,
+              scheduleEffects: (preview.scheduleEffects ?? []).map((effect) => ({
+                date: effect.date,
+                label: effect.label,
+                actualWeekday: effect.actualWeekday,
+                effectiveWeekday: effect.effectiveWeekday,
+                meets: effect.meets,
+                gained: effect.gained,
+                skipped: effect.skipped,
+                blockedBy: effect.blockedBy,
+              })),
+              skippedMeetings: preview.skippedMeetings ?? [],
+            }
+          : {}),
       } satisfies CreateTermResponse);
     }
 

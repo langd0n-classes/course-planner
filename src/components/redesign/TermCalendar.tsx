@@ -1,0 +1,445 @@
+"use client";
+
+import Link from "next/link";
+import { useMemo, useRef, useState } from "react";
+import type {
+  CalendarSlotDto,
+  CalendarSlotTeachingDaySwapDto,
+  CourseDto,
+  Id,
+  TermActivityDto,
+  TermActivityRevisionDto,
+  TermCalendarExceptionDto,
+  TermDto,
+} from "@/lib/redesign-contract";
+import {
+  addDays,
+  buildTermWorkspaceModel,
+  defaultCalendarView,
+  DEFAULT_ROLLING_DAYS,
+  meetingSeriesLabel,
+  meetingZoneResolver,
+  monthWeeks,
+  ROLLING_DAY_OPTIONS,
+  shiftAnchor,
+  termMonths,
+  todayOrNextMeetings,
+  visibleRange,
+  type CalendarMeeting,
+  type CalendarView,
+} from "@/lib/term-calendar";
+import LifecycleBadge from "./LifecycleBadge";
+import MeetingInspector, { useMeetingMaterials } from "./MeetingInspector";
+import {
+  CalendarEntryView,
+  formatDate,
+  formatLongDate,
+  formatShortDate,
+  MeetingStateBadge,
+} from "./TermCalendarParts";
+
+type Props = {
+  term: TermDto;
+  course: CourseDto;
+  siblingTerms: TermDto[];
+  today: string;
+  timeZone: string;
+  calendarSlots: CalendarSlotDto[];
+  teachingDaySwaps?: CalendarSlotTeachingDaySwapDto[];
+  exceptions: TermCalendarExceptionDto[];
+  termActivities: TermActivityDto[];
+  revisionsByTermActivityId: Record<Id, { planned: TermActivityRevisionDto | null; delivered: TermActivityRevisionDto | null }>;
+  learningModuleLabels: Map<Id, string>;
+  learningModuleSequences?: Map<Id, number>;
+  topicLabels: Map<Id, string>;
+  /** Setup, adoption, placement, and lifecycle controls rendered beside the calendar title. */
+  headerActions?: React.ReactNode;
+  onPlaceMeetings?: () => void;
+  onApplied: () => Promise<void>;
+};
+
+const VIEW_LABEL: Record<CalendarView, string> = {
+  whole_term: "Whole term",
+  work_week: "Work week",
+  rolling_days: "Rolling days",
+};
+
+const WEEKDAY_HEADERS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const WEEKDAY_LABEL = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function clamp(date: string, low: string, high: string) {
+  return date < low ? low : date > high ? high : date;
+}
+
+function MobileNextMeeting(props: {
+  meetings: CalendarMeeting[];
+  isToday: boolean;
+  timeZone: string;
+  learningModuleLabels: Map<Id, string>;
+  topicLabels: Map<Id, string>;
+  onOpen: (meeting: CalendarMeeting, trigger: HTMLElement) => void;
+}) {
+  const primary = props.meetings[0] ?? null;
+  const materials = useMeetingMaterials(primary?.revision.topicActions.map((action) => action.topicVersionId) ?? []);
+  if (!primary) {
+    return (
+      <section aria-label="Today or next meeting" className="rounded-xl border border-[#c0c8c4] bg-white p-4 md:hidden">
+        <p className="text-sm text-[#404945]">No upcoming meeting is scheduled.</p>
+      </section>
+    );
+  }
+  return (
+    <section aria-label="Today or next meeting" className="space-y-3 md:hidden">
+      <h2 className="text-xs font-semibold uppercase tracking-wide text-[#50625b]">
+        {props.isToday ? "Today" : `Next meeting · ${formatLongDate(primary.date)}`}
+      </h2>
+      {props.meetings.map((meeting, index) => (
+        <article key={meeting.key} className="rounded-xl border border-[#c0c8c4] bg-white p-4 shadow-sm">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-mono text-sm font-medium tabular-nums">{meetingSeriesLabel(meeting)}{meeting.numberTentative ? <span className="ml-1 font-sans text-[10px] font-normal text-[#50625b]" title="Tentative until the Term is activated">tentative</span> : null}</p>
+            <MeetingStateBadge state={meeting.state} />
+          </div>
+          <p className="mt-1 text-base font-semibold text-[#1a1c1b]">{meeting.title}</p>
+          <p className="mt-1 text-sm text-[#404945]">{meeting.revision.summary || "No preparation notes recorded."}</p>
+          {meeting.revision.topicActions.length > 0 ? (
+            <p className="mt-2 text-sm text-[#404945]">
+              Topics: {meeting.revision.topicActions.map((action) => props.topicLabels.get(action.topicVersionId) ?? "Topic").join(", ")}
+            </p>
+          ) : null}
+          {index === 0 && materials.items.length > 0 ? (
+            <ul className="mt-2 space-y-1 text-sm">
+              {materials.items.map((item) => (
+                <li key={item.id}><a href={item.uri} target="_blank" rel="noreferrer" className="text-[#1e4d40] underline">{item.title}</a></li>
+              ))}
+            </ul>
+          ) : null}
+          <button
+            type="button"
+            data-event-key={`phone:${meeting.key}`}
+            onClick={(event) => props.onOpen(meeting, event.currentTarget)}
+            className="mt-3 w-full rounded-lg bg-[#00362a] px-4 py-3 text-sm font-medium text-white"
+          >
+            Open details and delivery controls
+          </button>
+        </article>
+      ))}
+    </section>
+  );
+}
+
+export default function TermCalendar(props: Props) {
+  const { term, today, timeZone } = props;
+  const [view, setView] = useState<CalendarView>(() => defaultCalendarView(term.status));
+  const [anchor, setAnchor] = useState(() => clamp(today, term.startDate, term.endDate));
+  const [rollingDays, setRollingDays] = useState<number>(DEFAULT_ROLLING_DAYS);
+  const [explicitDate, setExplicitDate] = useState(false);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const returnFocusKey = useRef<string | null>(null);
+
+  const model = useMemo(
+    () =>
+      buildTermWorkspaceModel({
+        term,
+        today,
+        timeZone,
+        calendarSlots: props.calendarSlots,
+        teachingDaySwaps: props.teachingDaySwaps,
+        exceptions: props.exceptions,
+        termActivities: props.termActivities,
+        revisionsByTermActivityId: props.revisionsByTermActivityId,
+        learningModuleSequences: props.learningModuleSequences,
+      }),
+    [term, today, timeZone, props.calendarSlots, props.teachingDaySwaps, props.exceptions, props.termActivities, props.revisionsByTermActivityId, props.learningModuleSequences],
+  );
+
+  const zoneForMeeting = useMemo(
+    () => meetingZoneResolver({ termActivities: props.termActivities, meetingPatterns: term.meetingPatterns ?? [], exceptions: props.exceptions, calendarSlots: props.calendarSlots, teachingDaySwaps: props.teachingDaySwaps, timeZone }),
+    [props.termActivities, term.meetingPatterns, props.exceptions, props.calendarSlots, props.teachingDaySwaps, timeZone],
+  );
+  const openMeeting = openKey ? (model.meetings.find((meeting) => meeting.key === openKey) ?? null) : null;
+  const focusTarget = todayOrNextMeetings(model, today);
+
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const returnFocusMeetingKey = useRef<string | null>(null);
+
+  function open(meeting: CalendarMeeting, trigger: HTMLElement) {
+    returnFocusKey.current = trigger.getAttribute("data-event-key");
+    returnFocusMeetingKey.current = meeting.key;
+    setOpenKey(meeting.key);
+  }
+
+  function close() {
+    setOpenKey(null);
+    const key = returnFocusKey.current;
+    const meetingKey = returnFocusMeetingKey.current;
+    // Wait for the dialog to unmount, then return focus to the control that opened it. A delivery
+    // action can remove that control (the item leaves the attention list, or the meeting moves
+    // out of view), so fall back to the same meeting's calendar entry, then to the calendar heading.
+    window.setTimeout(() => {
+      const nodes = [...document.querySelectorAll<HTMLElement>("[data-event-key]")];
+      const byKey = (wanted: string | null) => (wanted ? nodes.find((node) => node.getAttribute("data-event-key") === wanted) : undefined);
+      const target = byKey(key) ?? byKey(meetingKey);
+      (target ?? headingRef.current)?.focus();
+    }, 0);
+  }
+
+  const range = view === "whole_term" ? null : visibleRange({ view, anchor, rollingDays, explicitDate });
+  const rangeLabel = range
+    ? `${formatDate(range.start, { month: "short", day: "numeric" })} – ${formatDate(range.end, { month: "short", day: "numeric", year: "numeric" })}`
+    : `${formatDate(term.startDate, { month: "short", day: "numeric" })} – ${formatDate(term.endDate, { month: "short", day: "numeric", year: "numeric" })}`;
+
+  function changeView(next: CalendarView) {
+    // An explicitly chosen date, a weekend included, survives a view switch. Paging and Today clear it.
+    setView(next);
+    setAnnouncement(`${VIEW_LABEL[next]} view.`);
+  }
+
+  function selectDate(date: string) {
+    setAnchor(date);
+    setExplicitDate(true);
+    setView((current) => (current === "whole_term" ? "work_week" : current));
+    setAnnouncement(`Showing the week of ${formatLongDate(date)}.`);
+  }
+
+  function page(direction: -1 | 1) {
+    setExplicitDate(false);
+    // A widened weekend week pages from the Monday it shows, not from the coming week.
+    setAnchor((current) => (view === "work_week" ? addDays(visibleRange({ view, anchor: current, rollingDays, explicitDate }).start, 7 * direction) : shiftAnchor({ view, anchor: current, direction, rollingDays })));
+  }
+
+  const swapByDate = useMemo(() => {
+    // The pinned calendar's swap wins over slot-borne data, as it does on the server.
+    const map = new Map<string, CalendarSlotTeachingDaySwapDto>();
+    for (const slot of props.calendarSlots) if (slot.teachingDaySwap) map.set(slot.date, slot.teachingDaySwap);
+    for (const swap of props.teachingDaySwaps ?? []) map.set(swap.actualDate, swap);
+    return map;
+  }, [props.calendarSlots, props.teachingDaySwaps]);
+  const entryProps = { timeZone, learningModuleLabels: props.learningModuleLabels, onOpenMeeting: open };
+  const attentionCount = model.awaitingConfirmation.length + model.gaps.length + model.undatedMeetings.length;
+  const pastGaps = model.gaps.filter((gap) => gap.date < today);
+
+  return (
+    <section aria-labelledby="term-calendar-heading" className="space-y-4 rounded-2xl border border-[#c0c8c4] bg-[#f9faf7] p-4 sm:p-6">
+      <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
+
+      <header className="space-y-3">
+        <nav aria-label="Course and term" className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+          <Link href={`/courses/${term.courseId}`} className="font-medium text-[#1e4d40] hover:underline">← {props.course.number} · {props.course.title}</Link>
+          <Link href={`/courses/${term.courseId}#topics`} className="text-[#404945] hover:underline">Topics</Link>
+          {props.siblingTerms.length > 1 ? (
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="text-[#50625b]">Terms:</span>
+              {props.siblingTerms.map((sibling) => sibling.id === term.id ? (
+                <span key={sibling.id} aria-current="page" className="rounded-full bg-[#d3e7de] px-2 py-0.5 text-xs font-semibold text-[#23342e]">{sibling.code}</span>
+              ) : (
+                <Link key={sibling.id} href={`/terms/${sibling.id}`} className="rounded-full border border-[#c0c8c4] px-2 py-0.5 text-xs text-[#404945] hover:bg-white">{sibling.code}</Link>
+              ))}
+            </span>
+          ) : null}
+        </nav>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h1 id="term-calendar-heading" ref={headingRef} tabIndex={-1} className="text-2xl font-bold tracking-tight text-[#1a1c1b] sm:text-3xl">{term.name}</h1>
+            <p className="mt-1 text-sm tabular-nums text-[#404945]">{term.code} · {term.startDate} – {term.endDate} · Times in {timeZone.replace("_", " ")}</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <LifecycleBadge status={term.status} />
+            {props.headerActions}
+          </div>
+        </div>
+      </header>
+
+      <MobileNextMeeting
+        meetings={focusTarget.meetings}
+        isToday={focusTarget.isToday}
+        timeZone={timeZone}
+        learningModuleLabels={props.learningModuleLabels}
+        topicLabels={props.topicLabels}
+        onOpen={open}
+      />
+
+      <div className="flex flex-wrap items-center gap-3" role="toolbar" aria-label="Calendar controls">
+        <div role="group" aria-label="Calendar view" className="inline-flex overflow-hidden rounded-full border border-[#c0c8c4] bg-white">
+          {(Object.keys(VIEW_LABEL) as CalendarView[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={view === key}
+              onClick={() => changeView(key)}
+              className={`px-3 py-1.5 text-sm font-medium ${view === key ? "bg-[#00362a] text-white" : "text-[#1a1c1b] hover:bg-[#f3f4f1]"}`}
+            >
+              {VIEW_LABEL[key]}
+            </button>
+          ))}
+        </div>
+        {view === "rolling_days" ? (
+          <label className="flex items-center gap-2 text-sm text-[#404945]">
+            Days
+            <select aria-label="Rolling days duration" value={rollingDays} onChange={(event) => setRollingDays(Number(event.target.value))} className="rounded-lg border border-[#c0c8c4] bg-white p-1.5">
+              {ROLLING_DAY_OPTIONS.map((count) => <option key={count} value={count}>{count} days</option>)}
+            </select>
+          </label>
+        ) : null}
+        {view !== "whole_term" ? (
+          <div className="flex items-center gap-1">
+            <button type="button" onClick={() => page(-1)} aria-label="Previous" className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-1.5 text-sm hover:bg-[#f3f4f1]">‹ Previous</button>
+            <button type="button" onClick={() => { setAnchor(today); setExplicitDate(false); setAnnouncement("Showing today."); }} className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-1.5 text-sm font-medium hover:bg-[#f3f4f1]">Today</button>
+            <button type="button" onClick={() => page(1)} aria-label="Next" className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-1.5 text-sm hover:bg-[#f3f4f1]">Next ›</button>
+          </div>
+        ) : (
+          <button type="button" onClick={() => { setAnchor(clamp(today, term.startDate, term.endDate)); setExplicitDate(false); setView("work_week"); setAnnouncement("Showing today."); }} className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-1.5 text-sm font-medium hover:bg-[#f3f4f1]">Today</button>
+        )}
+        <p className="text-sm font-semibold tabular-nums text-[#1a1c1b]" aria-live="polite">{rangeLabel}</p>
+      </div>
+
+      {view === "whole_term" ? (
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Whole term calendar">
+          {termMonths(term.startDate, term.endDate).map((monthStart) => (
+            <section key={monthStart} aria-label={formatDate(monthStart, { month: "long", year: "numeric" })} className="rounded-xl border border-[#c0c8c4] bg-white p-3">
+              <h2 className="text-sm font-semibold text-[#1a1c1b]">{formatDate(monthStart, { month: "long", year: "numeric" })}</h2>
+              <div className="mt-2 grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[#50625b]" aria-hidden="true">
+                {WEEKDAY_HEADERS.map((name) => <span key={name}>{name}</span>)}
+              </div>
+              <div className="mt-1 grid grid-cols-7 gap-1">
+                {monthWeeks(monthStart).flat().map((date) => {
+                  const inMonth = date.slice(0, 7) === monthStart.slice(0, 7);
+                  if (!inMonth) return <span key={date} aria-hidden="true" />;
+                  const inTerm = date >= term.startDate && date <= term.endDate;
+                  const entries = model.entriesByDate.get(date) ?? [];
+                  const meetings = entries.filter((entry) => entry.kind === "meeting");
+                  const gaps = entries.filter((entry) => entry.kind === "gap");
+                  const holiday = entries.find((entry) => entry.kind === "holiday");
+                  const milestones = entries.filter((entry) => entry.kind === "milestone");
+                  const flags = [
+                    meetings.length ? `${meetings.length} meeting${meetings.length === 1 ? "" : "s"}` : null,
+                    gaps.length ? `${gaps.length} gap${gaps.length === 1 ? "" : "s"}` : null,
+                    holiday && holiday.kind === "holiday" ? holiday.label : null,
+                    swapByDate.has(date) ? `follows ${WEEKDAY_LABEL[swapByDate.get(date)!.effectiveWeekday]} schedule` : null,
+                    milestones.length ? `${milestones.length} milestone${milestones.length === 1 ? "" : "s"}` : null,
+                    meetings.some((entry) => entry.kind === "meeting" && entry.state === "cancelled") ? "cancelled" : null,
+                    meetings.some((entry) => entry.kind === "meeting" && entry.state === "awaiting_confirmation") ? "awaiting confirmation" : null,
+                  ].filter(Boolean);
+                  const isToday = date === today;
+                  const isBoundary = date === term.startDate || date === term.endDate;
+                  return (
+                    <button
+                      key={date}
+                      type="button"
+                      disabled={!inTerm}
+                      onClick={() => selectDate(date)}
+                      aria-label={`${formatLongDate(date)}${isBoundary ? (date === term.startDate ? ", first day of term" : ", last day of term") : ""}${flags.length ? `: ${flags.join(", ")}` : ""}`}
+                      className={`flex min-h-12 flex-col items-center justify-start rounded border px-0.5 py-1 text-xs tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00362a] ${
+                        !inTerm ? "border-transparent text-[#c0c8c4]" : isToday ? "border-[#00362a] bg-[#d3e7de] font-bold" : holiday ? "border-[#683a32]/30 bg-[#ffedea]" : "border-[#e2e3e0] hover:border-[#00362a]"
+                      } ${isBoundary ? "ring-1 ring-[#1e4d40]" : ""}`}
+                    >
+                      <span>{Number(date.slice(8))}</span>
+                      <span className="mt-0.5 flex flex-wrap justify-center gap-0.5 text-[9px] leading-none" aria-hidden="true">
+                        {meetings.length ? <span className="text-[#1e4d40]">●{meetings.length > 1 ? meetings.length : ""}</span> : null}
+                        {gaps.length ? <span className="font-bold text-[#8f4e00]">!</span> : null}
+                        {milestones.length ? <span className="text-[#683a32]">◆</span> : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+          <p className="text-xs text-[#50625b] sm:col-span-2 xl:col-span-3">
+            <span aria-hidden="true">● meeting · <b>!</b> gap · ◆ milestone · </span>Select a date to open its week.
+          </p>
+        </div>
+      ) : range ? (
+        <div
+          className={`grid gap-3 ${view === "work_week" ? (range.dates.length === 7 ? "md:grid-cols-7" : "md:grid-cols-5") : ""}`}
+          style={view === "rolling_days" ? { gridTemplateColumns: "repeat(auto-fit, minmax(11rem, 1fr))" } : undefined}
+          aria-label={`${VIEW_LABEL[view]} calendar`}
+        >
+          {range.dates.map((date) => {
+            const entries = model.entriesByDate.get(date) ?? [];
+            const isToday = date === today;
+            const outside = date < term.startDate || date > term.endDate;
+            return (
+              <section
+                key={date}
+                aria-label={formatLongDate(date)}
+                className={`rounded-xl border bg-white p-2.5 ${isToday ? "border-[#00362a] shadow-md" : "border-[#c0c8c4]"} ${outside ? "opacity-60" : ""}`}
+              >
+                <h2 className={`text-sm font-semibold tabular-nums ${isToday ? "text-[#00362a]" : "text-[#1a1c1b]"}`}>
+                  {formatLongDate(date)}{isToday ? <span className="ml-1 rounded-full bg-[#00362a] px-1.5 py-0.5 text-[10px] font-semibold text-white">Today</span> : null}
+                </h2>
+                {swapByDate.has(date) ? (
+                  <p className="mt-1 text-xs font-medium text-[#1e4d40]" data-entry="teaching-day-swap">
+                    Follows {WEEKDAY_LABEL[swapByDate.get(date)!.effectiveWeekday]} schedule
+                  </p>
+                ) : null}
+                <div className="mt-2 space-y-1.5">
+                  {entries.length === 0 ? <p className="text-xs text-[#717975]">{outside ? "Outside the term" : "Nothing scheduled"}</p> : null}
+                  {entries.map((entry) => <CalendarEntryView key={entry.key} entry={entry} {...entryProps} />)}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      ) : null}
+
+      <section aria-labelledby="calendar-attention" className="rounded-xl border border-[#c0c8c4] bg-white p-4">
+        <h2 id="calendar-attention" className="text-sm font-semibold text-[#1a1c1b]">Needs attention</h2>
+        {attentionCount === 0 && model.undatedMilestones.length === 0 ? (
+          <p className="mt-1 text-sm text-[#404945]">Nothing needs attention.</p>
+        ) : (
+          <ul className="mt-2 space-y-2 text-sm">
+            {model.awaitingConfirmation.map((meeting) => (
+              <li key={meeting.key} className="flex flex-wrap items-center gap-2">
+                <MeetingStateBadge state="awaiting_confirmation" />
+                <button type="button" data-event-key={`attention:${meeting.key}`} onClick={(event) => open(meeting, event.currentTarget)} className="font-medium text-[#1e4d40] underline">
+                  {meetingSeriesLabel(meeting)} · {formatShortDate(meeting.date)}
+                </button>
+              </li>
+            ))}
+            {model.gaps.slice(0, 12).map((gap) => (
+              <li key={gap.key} className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full border border-dashed border-[#8f4e00] px-2 py-0.5 text-[11px] font-semibold text-[#5c3100]">Gap{gap.date < today ? " · past" : ""}</span>
+                <button type="button" onClick={() => selectDate(gap.date)} className="font-medium text-[#1e4d40] underline">
+                  No {gap.typeLabel.toLowerCase()} on {formatShortDate(gap.date)}
+                </button>
+              </li>
+            ))}
+            {model.gaps.length > 12 ? <li className="text-[#404945]">…and {model.gaps.length - 12} more gaps{pastGaps.length ? ` (${pastGaps.length} in the past)` : ""}.</li> : null}
+            {model.undatedMeetings.length > 0 ? (
+              <li className="flex flex-wrap items-center gap-2">
+                <span className="rounded-full bg-[#fff0db] px-2 py-0.5 text-[11px] font-semibold text-[#5c3100]">Undated</span>
+                <span>{model.undatedMeetings.length} meeting{model.undatedMeetings.length === 1 ? "" : "s"} without a date: {model.undatedMeetings.slice(0, 4).map(({ activity, revision }) => revision.title || activity.adoptedLabel).join(", ")}{model.undatedMeetings.length > 4 ? "…" : ""}</span>
+                {props.onPlaceMeetings ? <button type="button" onClick={props.onPlaceMeetings} className="font-medium text-[#1e4d40] underline">Place meetings on the calendar</button> : null}
+              </li>
+            ) : null}
+            {model.undatedMilestones.length > 0 ? (
+              <li className="text-[#404945]">{model.undatedMilestones.length} milestone{model.undatedMilestones.length === 1 ? "" : "s"} without a date. Date them in the setup controls below.</li>
+            ) : null}
+          </ul>
+        )}
+      </section>
+
+      {openMeeting ? (
+        <MeetingInspector
+          key={openMeeting.key}
+          meeting={openMeeting}
+          model={model}
+          timeZone={timeZone}
+          zoneFor={(startsAt, preferDate) => zoneForMeeting(openMeeting.activity, { startsAt, preferDate })}
+          calendarSlots={props.calendarSlots}
+          learningModuleLabels={props.learningModuleLabels}
+          topicLabels={props.topicLabels}
+          editable={term.status === "active"}
+          onClose={close}
+          onApplied={async (message) => {
+            await props.onApplied();
+            setAnnouncement(message);
+            close();
+          }}
+        />
+      ) : null}
+    </section>
+  );
+}

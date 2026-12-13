@@ -3,8 +3,22 @@
 // adds runtime validation, it does not redefine the contract.
 import { z } from "zod";
 import { validateEffort, normalizeActivityEffort } from "./effort";
+import { isValidTimeZone } from "./time-zone";
 
+// A real calendar day: 2026-02-30 and 2026-13-01 match the pattern but are not
+// days, so a Date built from them would be invalid or roll into another month.
+export function isRealIsoDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const parsed = new Date(Date.UTC(year, month - 1, day));
+  return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
+}
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Expected an ISO date (YYYY-MM-DD)");
+// Shared calendar input is checked before any Date is built from it. Legacy
+// Term routes keep isoDate and pass the text on, so the saved-date contract of
+// the Term services stays as it was.
+const calendarDate = isoDate.refine(isRealIsoDate, "Expected a real calendar day");
 const isoDateTime = z.string().datetime();
 const localTime = z
   .string()
@@ -161,17 +175,79 @@ export const meetingPatternSchema = z.object({
 
 // ─── Terms ──────────────────────────────────────────────
 
-export const createTermSchema = z.object({
-  mode: z.enum(["preview", "apply"]),
-  courseId: z.string().uuid(),
-  institutionId: z.string().uuid(),
-  academicCalendarId: z.string().uuid(),
-  code: z.string().min(1),
-  name: z.string().min(1),
-  startDate: isoDate,
-  endDate: isoDate,
-  meetingPattern: meetingPatternSchema,
+const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Expected a 24-hour time (HH:MM)");
+
+export const termMeetingPatternRequestSchema = z.object({
+  activityTypeVersionId: z.string().uuid(),
+  label: z.string().nullable().optional(),
+  daysOfWeek: z.array(z.string().min(1)).min(1),
+  startTimeLocal: hhmm,
+  endTimeLocal: hhmm,
+  // Validated as an IANA zone by the service; a missing zone uses the institution default.
+  timeZone: z.string().trim().min(1).refine(isValidTimeZone, "Expected an IANA time zone").nullable().optional(),
 });
+
+// Existing callers send saved dates and a role pattern. A caller that selects
+// a named institution term sends `institutionTerm` and `meetingPatterns` instead.
+export const createTermSchema = z
+  .object({
+    mode: z.enum(["preview", "apply"]),
+    courseId: z.string().uuid(),
+    institutionId: z.string().uuid(),
+    academicCalendarId: z.string().uuid(),
+    code: z.string().min(1),
+    name: z.string().min(1),
+    startDate: isoDate.optional(),
+    endDate: isoDate.optional(),
+    meetingPattern: meetingPatternSchema.optional(),
+    institutionTerm: z
+      .object({
+        name: z.string().min(1),
+        academicCalendarVersionId: z.string().uuid().nullable().optional(),
+      })
+      .optional(),
+    meetingPatterns: z.array(termMeetingPatternRequestSchema).min(1).optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.institutionTerm) {
+      if (!data.meetingPatterns) {
+        ctx.addIssue({ code: "custom", path: ["meetingPatterns"], message: "meetingPatterns is required with institutionTerm" });
+      }
+      return;
+    }
+    for (const field of ["startDate", "endDate", "meetingPattern"] as const) {
+      if (data[field] === undefined) {
+        ctx.addIssue({ code: "custom", path: [field], message: `${field} is required without institutionTerm` });
+      }
+    }
+  });
+
+const termDateRange = z
+  .object({ startsOn: calendarDate, endsOn: calendarDate })
+  .refine((range) => range.endsOn >= range.startsOn, { message: "endsOn must not precede startsOn" });
+
+const termLabeledRange = z
+  .object({ label: z.string().trim().min(1), startsOn: calendarDate, endsOn: calendarDate })
+  .refine((range) => range.endsOn >= range.startsOn, { message: "endsOn must not precede startsOn" });
+
+// Every row is complete or absent: a half-filled finals, break, holiday, or
+// swap is a validation error, never silently dropped.
+export const findOrCreateInstitutionTermSchema = z
+  .object({
+    name: z.string().trim().min(1),
+    instructionalStart: calendarDate,
+    instructionalEnd: calendarDate,
+    finals: termDateRange.nullable().optional(),
+    breaks: z.array(termLabeledRange).optional(),
+    holidays: z.array(termLabeledRange).optional(),
+    swaps: z
+      .array(z.object({ date: calendarDate, effectiveWeekday: z.number().int().min(0).max(6), label: z.string().nullable().optional() }))
+      .optional(),
+  })
+  .refine((term) => term.instructionalEnd >= term.instructionalStart, {
+    path: ["instructionalEnd"],
+    message: "instructionalEnd must not precede instructionalStart",
+  });
 
 export const updateTermSchema = z
   .object({
@@ -346,22 +422,29 @@ export const createAcademicCalendarVersionEventSchema = z.object({
     "reading_day",
     "finals_start",
     "finals_end",
+    "teaching_day_swap",
     "other",
   ]),
-  startsOn: isoDate,
-  endsOn: isoDate,
+  startsOn: calendarDate,
+  endsOn: calendarDate,
   label: z.string().min(1),
+  termName: z.string().min(1).nullable().optional(),
+  effectiveWeekday: z.number().int().min(0).max(6).nullable().optional(),
   sourceUri: z.string().url().nullable().optional(),
 }).refine(
   (data) => data.endsOn >= data.startsOn,
   { message: "endsOn must not precede startsOn" }
+).refine(
+  (data) => (data.eventType === "teaching_day_swap") === (data.effectiveWeekday !== null && data.effectiveWeekday !== undefined),
+  { message: "effectiveWeekday is required for, and only allowed on, teaching_day_swap events" }
 );
 
 export const createAcademicCalendarVersionPeriodSchema = z.object({
   kind: z.enum(["instructional", "no_instruction", "special_schedule"]),
   label: z.string().min(1),
-  startsOn: isoDate,
-  endsOn: isoDate,
+  termName: z.string().min(1).nullable().optional(),
+  startsOn: calendarDate,
+  endsOn: calendarDate,
 }).refine(
   (data) => data.endsOn >= data.startsOn,
   { message: "endsOn must not precede startsOn" }
@@ -839,9 +922,9 @@ export const upsertTermMeetingPatternSchema = z.object({
   daysOfWeek: z.array(z.string().min(1)).min(1),
   startTimeLocal: localTime,
   endTimeLocal: localTime.nullable().optional(),
-  timeZone: z.string().min(1),
-  startsOn: isoDate,
-  endsOn: isoDate,
+  timeZone: z.string().min(1).refine(isValidTimeZone, "Expected an IANA time zone"),
+  startsOn: calendarDate,
+  endsOn: calendarDate,
 }).refine(
   (data) => {
     return data.endsOn >= data.startsOn;
@@ -864,9 +947,7 @@ export const meetingPlacementPreviewRequestSchema = z.object({
   defaultMeetingTime: z.object({
     startTimeLocal: placementLocalTimeSchema,
     endTimeLocal: placementLocalTimeSchema.nullish().transform(value => value ?? null),
-    timeZone: z.string().min(1).refine(value => {
-      try { new Intl.DateTimeFormat("en", { timeZone: value }); return true; } catch { return false; }
-    }, "Invalid time zone"),
+    timeZone: z.string().min(1).refine(isValidTimeZone, "Invalid time zone"),
   }).refine(value => value.endTimeLocal === null || value.endTimeLocal > value.startTimeLocal, "The end time must be after the start time")
     .nullable().optional().transform(value => value ?? null),
 });

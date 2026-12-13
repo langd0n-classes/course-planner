@@ -53,6 +53,7 @@ type InstitutionRow = {
   name: string;
   shortName: string | null;
   canonicalUri: string | null;
+  timeZone?: string | null;
   archivedAt: Date | null;
 };
 
@@ -82,10 +83,12 @@ type AcademicCalendarEventRow = {
   id: string;
   academicCalendarId: string;
   academicCalendarVersionId: string | null;
-  eventType: "term_start" | "term_end" | "holiday" | "break_day" | "reading_day" | "finals_start" | "finals_end" | "other";
+  eventType: "term_start" | "term_end" | "holiday" | "break_day" | "reading_day" | "finals_start" | "finals_end" | "teaching_day_swap" | "other";
   startsOn: Date;
   endsOn: Date;
   label: string;
+  termName?: string | null;
+  effectiveWeekday?: number | null;
   sourceUri: string | null;
 };
 
@@ -94,6 +97,7 @@ type AcademicCalendarPeriodRow = {
   academicCalendarVersionId: string;
   kind: "instructional" | "no_instruction" | "special_schedule";
   label: string;
+  termName?: string | null;
   startsOn: Date;
   endsOn: Date;
 };
@@ -123,6 +127,8 @@ type TermRow = {
   courseId: string;
   institutionId: string;
   academicCalendarId: string;
+  academicCalendarVersionId?: string | null;
+  institutionTermName?: string | null;
   code: string;
   name: string;
   startDate: Date;
@@ -138,6 +144,8 @@ type CalendarSlotRow = {
   id: string;
   termId: string;
   academicCalendarEventId: string | null;
+  // Loaded with the slot so a persisted teaching-day swap can be read back.
+  academicCalendarEvent?: { id: string; eventType: string; label: string; effectiveWeekday: number | null } | null;
   date: Date;
   slotType: "class_day" | "holiday" | "finals" | "break_day";
   label: string | null;
@@ -151,6 +159,7 @@ type TermMeetingPatternRow = {
   id: string;
   termId: string;
   activityTypeVersionId: string;
+  activityTypeVersion?: { activityTypeId: string } | null;
   label: string | null;
   daysOfWeek: string[];
   startTimeLocal: string;
@@ -165,6 +174,7 @@ type TermCalendarExceptionRow = {
   termId: string;
   action: "cancel" | "add" | "replace" | "modify";
   activityTypeVersionId: string | null;
+  activityTypeVersion?: { activityTypeId: string } | null;
   calendarSlotId: string | null;
   targetDate: Date | null;
   startsAt: Date | null;
@@ -192,9 +202,12 @@ type TermActivityRow = {
   activityId: string;
   plannedActivityVersionId: string;
   activityTypeVersionId: string;
+  activityTypeVersion?: { activityTypeId: string } | null;
   adoptedLabel: string;
   termLearningModuleId: string | null;
   ordinal: number | null;
+  meetingSeriesId?: string | null;
+  seriesNumber?: number | null;
   lifecycleState: string | null;
   plannedRevisionId: string | null;
   deliveredRevisionId: string | null;
@@ -500,6 +513,7 @@ export function toInstitutionDto(institution: InstitutionRow): InstitutionDto {
     name: institution.name,
     shortName: institution.shortName,
     canonicalUri: institution.canonicalUri,
+    timeZone: institution.timeZone ?? null,
     archivedAt: toIsoDateTimeNullable(institution.archivedAt),
   };
 }
@@ -539,6 +553,8 @@ export function toAcademicCalendarEventDto(event: AcademicCalendarEventRow): Aca
     startsOn: toIsoDate(event.startsOn),
     endsOn: toIsoDate(event.endsOn),
     label: event.label,
+    termName: event.termName ?? null,
+    effectiveWeekday: event.effectiveWeekday ?? null,
     sourceUri: event.sourceUri,
   };
 }
@@ -549,6 +565,7 @@ export function toAcademicCalendarPeriodDto(period: AcademicCalendarPeriodRow): 
     academicCalendarVersionId: period.academicCalendarVersionId,
     kind: period.kind,
     label: period.label,
+    termName: period.termName ?? null,
     startsOn: toIsoDate(period.startsOn),
     endsOn: toIsoDate(period.endsOn),
   };
@@ -584,6 +601,8 @@ export function toTermDto(term: TermRow): TermDto {
     courseId: term.courseId,
     institutionId: term.institutionId,
     academicCalendarId: term.academicCalendarId,
+    academicCalendarVersionId: term.academicCalendarVersionId ?? null,
+    institutionTermName: term.institutionTermName ?? null,
     code: term.code,
     name: term.name,
     startDate: toIsoDate(term.startDate),
@@ -597,11 +616,25 @@ export function toTermDto(term: TermRow): TermDto {
 }
 
 export function toCalendarSlotDto(slot: CalendarSlotRow): CalendarSlotDto {
+  const event = slot.academicCalendarEvent;
+  const swapWeekday = event && event.eventType === "teaching_day_swap" ? event.effectiveWeekday : null;
+  const teachingDaySwap =
+    event && swapWeekday !== null
+      ? {
+          sourceEventId: event.id,
+          actualDate: toIsoDate(slot.date),
+          actualWeekday: slot.date.getUTCDay(),
+          effectiveWeekday: swapWeekday,
+          label: event.label,
+        }
+      : null;
   return {
     id: slot.id,
     termId: slot.termId,
     academicCalendarEventId: slot.academicCalendarEventId,
     date: toIsoDate(slot.date),
+    effectiveWeekday: teachingDaySwap ? teachingDaySwap.effectiveWeekday : slot.date.getUTCDay(),
+    teachingDaySwap,
     slotType: slot.slotType,
     label: slot.label,
     source: slot.source,
@@ -616,6 +649,7 @@ export function toTermMeetingPatternDto(pattern: TermMeetingPatternRow): TermMee
     id: pattern.id,
     termId: pattern.termId,
     activityTypeVersionId: pattern.activityTypeVersionId,
+    activityTypeId: pattern.activityTypeVersion?.activityTypeId ?? null,
     label: pattern.label,
     daysOfWeek: pattern.daysOfWeek,
     startTimeLocal: pattern.startTimeLocal,
@@ -632,6 +666,7 @@ export function toTermCalendarExceptionDto(exception: TermCalendarExceptionRow):
     termId: exception.termId,
     action: exception.action,
     activityTypeVersionId: exception.activityTypeVersionId,
+    activityTypeId: exception.activityTypeVersion?.activityTypeId ?? null,
     calendarSlotId: exception.calendarSlotId,
     targetDate: toIsoDateNullable(exception.targetDate),
     startsAt: toIsoDateTimeNullable(exception.startsAt),
@@ -682,9 +717,12 @@ export function toTermActivityDto(activity: TermActivityRow): TermActivityDto {
     activityId: activity.activityId,
     plannedActivityVersionId: activity.plannedActivityVersionId,
     activityTypeVersionId: activity.activityTypeVersionId,
+    activityTypeId: activity.activityTypeVersion?.activityTypeId ?? null,
     adoptedLabel: activity.adoptedLabel,
     termLearningModuleId: activity.termLearningModuleId,
     ordinal: activity.ordinal,
+    meetingSeriesId: activity.meetingSeriesId ?? null,
+    seriesNumber: activity.seriesNumber ?? null,
     lifecycleState: activity.lifecycleState,
     plannedRevisionId: activity.plannedRevisionId,
     deliveredRevisionId: activity.deliveredRevisionId,

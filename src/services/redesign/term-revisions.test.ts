@@ -11,6 +11,7 @@ function fixture() {
   const delivered = { id: "d", topicActions: [], milestones: [] };
   const row = { id: "a", termId: "t", plannedActivityVersionId: "v", plannedRevisionId: "p", deliveredRevisionId: "d", plannedRevision: planned, deliveredRevision: delivered, plannedActivityVersion: {}, revisions: [{ revision: 2 }], term: { status: "active", courseId: "c", course: { instructorId: "i" } } };
   const tx: any = {
+    term: { findUniqueOrThrow: async () => ({ id: "t", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null }) },
     termActivity: { findUnique: vi.fn(async () => row), updateMany: vi.fn(async () => ({ count: 1 })) },
     topicVersion: { findUnique: vi.fn(async () => ({ topic: { courseId: "c", course: { instructorId: "i" } } })) },
     activityVersionMilestoneTemplate: { findUnique: vi.fn(async () => null) },
@@ -109,6 +110,14 @@ it("can cancel a revision with an inherited legacy self-link but rejects one sup
   expect(f.tx.termActivityMilestone.create).toHaveBeenCalled();
   await expect(previewTermActivityRevision(f.db, { ...f.input, draft: { ...f.input.draft, milestones: [{ ...f.milestone, label: "New self link" } as any] } })).rejects.toThrow("own Term Activity");
 });
+/** A stored pattern as the database returns it: dated range, weekdays, and its Activity Type. */
+function storedPattern(id: string, activityTypeVersionId: string, timeZone: string) {
+  return {
+    id, activityTypeVersionId, timeZone, activityTypeVersion: { activityTypeId: `type-of-${activityTypeVersionId}` },
+    daysOfWeek: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"],
+    startsOn: new Date("2026-01-01T00:00:00Z"), endsOn: new Date("2026-12-31T00:00:00Z"),
+  };
+}
 it("uses the browser zone without a Term pattern", () => {
   const spy = vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({ timeZone: "America/New_York" } as any);
   try {
@@ -119,8 +128,9 @@ it("uses the browser zone without a Term pattern", () => {
 it.each([true, false])("updates slot identity at the server revision boundary: %s", async matching => {
   const f = fixture();
   Object.assign(f.row.plannedRevision, { meetingDetail: { startsAt: new Date("2026-11-17T14:00Z"), calendarSlotId: "old" } });
-  f.tx.termMeetingPattern = { findMany: async () => [{ timeZone: "America/New_York" }] };
-  f.tx.calendarSlot = { findUnique: async () => ({ termId: "t", term: { course: { instructorId: "i" } } }), findFirst: vi.fn(async () => matching ? { id: "new-slot" } : null) };
+  Object.assign(f.row, { activityTypeVersion: { activityTypeId: `type-of-${(f.row as any).activityTypeVersionId}`, activityType: { behaviorFamily: "meeting" } } });
+  f.tx.termMeetingPattern = { findMany: async () => [storedPattern("p1", (f.row as any).activityTypeVersionId, "America/New_York")] };
+  f.tx.calendarSlot = { findMany: async () => [], findUnique: async () => ({ termId: "t", term: { course: { instructorId: "i" } } }), findFirst: vi.fn(async () => matching ? { id: "new-slot" } : null) };
   const p = await previewTermActivityRevision(f.db, { ...f.input, draft: { title: "Move", detail: { behaviorFamily: "meeting", startsAt: new Date("2026-11-19T01:00Z"), calendarSlotId: "old" } } });
   expect(p.proposedRevision.meetingDetail?.calendarSlotId).toBe(matching ? "new-slot" : null);
   expect(f.tx.calendarSlot.findFirst).toHaveBeenCalledWith({ where: { termId: "t", date: new Date("2026-11-18T00:00Z") } });
@@ -158,12 +168,12 @@ it("accepts a new date and zone on an inherited legacy self-link, as milestone d
 });
 it.each(["own", "fallback", "UTC"])("normalizes slots using the %s pattern zone", async mode => {
   const f = fixture();
-  Object.assign(f.row, { activityTypeVersionId: "lab" });
+  Object.assign(f.row, { activityTypeVersionId: "lab", activityTypeVersion: { activityTypeId: "type-of-lab", activityType: { behaviorFamily: "meeting" } } });
   f.tx.termMeetingPattern = { findMany: async () => mode === "UTC" ? [] : [
-    { activityTypeVersionId: "lecture", timeZone: "America/New_York" },
-    ...(mode === "own" ? [{ activityTypeVersionId: "lab", timeZone: "Asia/Tokyo" }] : []),
+    storedPattern("p-lecture", "lecture", "America/New_York"),
+    ...(mode === "own" ? [storedPattern("p-lab", "lab", "Asia/Tokyo")] : []),
   ] };
-  f.tx.calendarSlot = { findFirst: vi.fn(async () => null) };
+  f.tx.calendarSlot = { findMany: async () => [], findFirst: vi.fn(async () => null) };
   await previewTermActivityRevision(f.db, { ...f.input, draft: { title: "Move", detail: { behaviorFamily: "meeting", startsAt: new Date("2026-11-19T01:00Z") } } });
   expect(f.tx.calendarSlot.findFirst).toHaveBeenCalledWith({ where: { termId: "t", date: new Date(mode === "fallback" ? "2026-11-18T00:00Z" : "2026-11-19T00:00Z") } });
 });

@@ -84,6 +84,31 @@ type CreateActivityTypeState =
       error: string | null;
     };
 
+/**
+ * Meeting Activity Type versions the Course has enabled, including an older
+ * version it is pinned to. A type with several enabled versions shows the
+ * revision number so the instructor can tell them apart.
+ */
+export function meetingTypeOptions(
+  activityTypes: ActivityTypeDto[],
+  versionsByTypeId: Map<Id, ActivityTypeVersionDto[]>,
+  enabledVersionIds: ReadonlySet<Id>,
+) {
+  return activityTypes.flatMap((activityType) => {
+    if (activityType.behaviorFamily !== "meeting" || activityType.archivedAt) return [];
+    const enabled = (versionsByTypeId.get(activityType.id) ?? [])
+      .filter((version) => enabledVersionIds.has(version.id))
+      .sort((left, right) => right.revision - left.revision);
+    return enabled.map((version) => ({
+      activityTypeVersionId: version.id,
+      label: version.label,
+      ...(enabled.length > 1
+        ? { choiceLabel: `${version.label} (revision ${version.revision}${version.id === activityType.currentVersionId ? ", current" : ""})` }
+        : {}),
+    }));
+  });
+}
+
 export default function CourseWorkspacePage({ courseId }: Props) {
   const [effortSettingsRevision, setEffortSettingsRevision] = useState(0);
   const [showTopicBrowser, setShowTopicBrowser] = useState(false);
@@ -105,6 +130,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
   const [currentVersionsByTopicId, setCurrentVersionsByTopicId] = useState(new Map<Id, TopicVersionDto | null>());
   const [topicVersionsById, setTopicVersionsById] = useState(new Map<Id, TopicVersionDto>());
   const [activityTypes, setActivityTypes] = useState<ActivityTypeDto[]>([]);
+  const [enabledTypeVersionIds, setEnabledTypeVersionIds] = useState<Set<Id>>(new Set());
   const [activityTypeVersionsById, setActivityTypeVersionsById] = useState(
     new Map<Id, ActivityTypeVersionDto[]>(),
   );
@@ -131,6 +157,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
         loadedLearningModules,
         loadedTopics,
         loadedActivityTypes,
+        loadedEnabledTypeVersions,
       ] = await Promise.all([
         redesignApi.getCourse(courseId),
         redesignApi.listInstitutions(),
@@ -139,6 +166,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
         redesignApi.listLearningModules(courseId),
         redesignApi.listTopics(courseId),
         redesignApi.listActivityTypes(),
+        redesignApi.listCourseActivityTypeVersions(courseId),
       ]);
 
       const [
@@ -207,6 +235,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
       setCurrentVersionsByTopicId(nextCurrentTopicVersions);
       setTopicVersionsById(nextTopicVersionsById);
       setActivityTypes(loadedActivityTypes);
+      setEnabledTypeVersionIds(new Set(loadedEnabledTypeVersions.map((row) => row.activityTypeVersionId)));
       setActivityTypeVersionsById(nextActivityTypeVersionsById);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to load course workspace.");
@@ -818,6 +847,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
           courseId={courseId}
           institutions={institutions}
           calendars={calendars}
+          meetingTypes={meetingTypeOptions(activityTypes, activityTypeVersionsById, enabledTypeVersionIds)}
           onTermCreated={loadWorkspace}
           onResolveMissingInstitution={openInstitutionSetup}
           onResolveMissingCalendar={openCalendarSetup}

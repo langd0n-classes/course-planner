@@ -1,15 +1,35 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- structural Prisma test doubles */
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { ConcurrencyConflictError } from "./errors";
 import {
   applyTermActivityAdoption,
   applyTermActivityRevision,
   previewTermActivityAdoption,
+  previewTermActivityRevision,
 } from "./term-activity-service";
 
+// These doubles do not model the series tables. The series service has its own tests.
+vi.mock("./meeting-series-service", () => ({
+  assignTermMeetingNumbers: vi.fn(async () => ({ assigned: 0 })),
+  attachTermMeetingSeries: vi.fn(async () => {}),
+}));
+
+// Adoption locks the Term row first; the lock order is recorded here.
+const lockOrder: string[] = [];
+
+function withTermLock(tx: Record<string, any>) {
+  tx.$queryRaw ??= async () => { lockOrder.push("lock"); return [{ id: "term-1" }]; };
+  const readTerm = tx.term?.findUnique;
+  if (readTerm && !tx.term.__ordered) {
+    tx.term = { ...tx.term, __ordered: true, findUnique: async (args: unknown) => { lockOrder.push("read"); return readTerm(args); } };
+  }
+  return tx;
+}
+
 function createTransactionalDb(tx: Record<string, any>) {
+  withTermLock(tx);
   return {
     $transaction: async <T>(fn: (nestedTx: Record<string, any>) => Promise<T>) => fn(tx),
   };
@@ -18,6 +38,7 @@ function createTransactionalDb(tx: Record<string, any>) {
 // Captures the options a service passes to $transaction, so a test can assert
 // the transaction is given room to finish against a remote database.
 function createOptionCapturingDb(tx: Record<string, any>, captured: { options?: Record<string, number> }) {
+  withTermLock(tx);
   return {
     $transaction: async <T>(
       fn: (nestedTx: Record<string, any>) => Promise<T>,
@@ -63,6 +84,82 @@ function baseActivityVersion(overrides: Record<string, unknown> = {}) {
     assessmentDetail: null,
     topicActions: [{ topicVersionId: "topicv-1", action: "introduced", notes: null, provenance: null }],
     ...overrides,
+  };
+}
+
+function adoptionTx(termActivityCreates: any[], termActivityUpdates: any[], status: "planned" | "active" = "active") {
+  return {
+    term: { findUnique: async () => ({ ...baseTerm(), status }) },
+    termLearningModule: {
+      findUnique: async () => ({ id: "tlm-1", termId: "term-1", courseId: "course-1", learningModuleId: "lm-1" }),
+    },
+    learningModuleVersion: {
+      findUnique: async () => ({
+        id: "lmv-1",
+        learningModuleId: "lm-1",
+        activities: [{ activityVersionId: "av-1", sequence: 0 }],
+      }),
+    },
+    activityVersion: { findUnique: async () => baseActivityVersion() },
+    courseActivityTypeVersion: { findUnique: async () => ({ courseId: "course-1" }) },
+    termActivity: {
+      count: async () => 0,
+      create: async ({ data }: any) => {
+        termActivityCreates.push(data);
+        return { id: "ta-1", archivedAt: null, plannedRevisionId: null, deliveredRevisionId: null, ...data };
+      },
+      update: async ({ data }: any) => {
+        termActivityUpdates.push(data);
+        return data;
+      },
+      findMany: async () => termActivityCreates.length ? [{
+        id: "ta-1",
+        termId: "term-1",
+        courseId: "course-1",
+        activityId: "activity-1",
+        plannedActivityVersionId: "av-1",
+        activityTypeVersionId: "atv-1",
+        adoptedLabel: "Lecture",
+        termLearningModuleId: "tlm-1",
+        ordinal: 0,
+        lifecycleState: null,
+        plannedRevisionId: "tar-1",
+        deliveredRevisionId: null,
+        archivedAt: null,
+      }] : [],
+    },
+    termActivityRevision: {
+      create: async ({ data }: any) => ({ id: "tar-1", createdAt: new Date("2026-07-15T00:00:00.000Z"), ...data }),
+      findUnique: async () => ({
+        id: "tar-1",
+        termActivityId: "ta-1",
+        revision: 1,
+        baseActivityVersionId: "av-1",
+        title: "Lecture 1",
+        summary: "Overview",
+        changeReason: null,
+        createdByInstructorId: "instructor-1",
+        createdAt: new Date("2026-07-15T00:00:00.000Z"),
+        meetingDetail: {
+          calendarSlotId: null,
+          startsAt: null,
+          endsAt: null,
+          status: null,
+          modality: "in_person",
+          overrideReason: null,
+          overrideEvidence: null,
+        },
+        courseworkDetail: null,
+        assessmentDetail: null,
+        topicActions: [],
+        milestones: [],
+      }),
+    },
+    termMeetingActivityRevision: { create: async () => ({}) },
+    termCourseworkActivityRevision: { create: async () => ({}) },
+    termAssessmentActivityRevision: { create: async () => ({}) },
+    termActivityRevisionTopicAction: { create: async () => ({}) },
+    termActivityMilestone: { create: async () => ({}) },
   };
 }
 
@@ -203,79 +300,7 @@ describe("Term Activity adoption", () => {
   it("applies pinned adoption rows and materializes planned revision snapshots", async () => {
     const termActivityCreates: any[] = [];
     const termActivityUpdates: any[] = [];
-    const tx = {
-      term: { findUnique: async () => baseTerm() },
-      termLearningModule: {
-        findUnique: async () => ({ id: "tlm-1", termId: "term-1", courseId: "course-1", learningModuleId: "lm-1" }),
-      },
-      learningModuleVersion: {
-        findUnique: async () => ({
-          id: "lmv-1",
-          learningModuleId: "lm-1",
-          activities: [{ activityVersionId: "av-1", sequence: 0 }],
-        }),
-      },
-      activityVersion: { findUnique: async () => baseActivityVersion() },
-      courseActivityTypeVersion: { findUnique: async () => ({ courseId: "course-1" }) },
-      termActivity: {
-        count: async () => 0,
-        create: async ({ data }: any) => {
-          termActivityCreates.push(data);
-          return { id: "ta-1", archivedAt: null, plannedRevisionId: null, deliveredRevisionId: null, ...data };
-        },
-        update: async ({ data }: any) => {
-          termActivityUpdates.push(data);
-          return data;
-        },
-        findMany: async () => termActivityCreates.length ? [{
-          id: "ta-1",
-          termId: "term-1",
-          courseId: "course-1",
-          activityId: "activity-1",
-          plannedActivityVersionId: "av-1",
-          activityTypeVersionId: "atv-1",
-          adoptedLabel: "Lecture",
-          termLearningModuleId: "tlm-1",
-          ordinal: 0,
-          lifecycleState: null,
-          plannedRevisionId: "tar-1",
-          deliveredRevisionId: null,
-          archivedAt: null,
-        }] : [],
-      },
-      termActivityRevision: {
-        create: async ({ data }: any) => ({ id: "tar-1", createdAt: new Date("2026-07-15T00:00:00.000Z"), ...data }),
-        findUnique: async () => ({
-          id: "tar-1",
-          termActivityId: "ta-1",
-          revision: 1,
-          baseActivityVersionId: "av-1",
-          title: "Lecture 1",
-          summary: "Overview",
-          changeReason: null,
-          createdByInstructorId: "instructor-1",
-          createdAt: new Date("2026-07-15T00:00:00.000Z"),
-          meetingDetail: {
-            calendarSlotId: null,
-            startsAt: null,
-            endsAt: null,
-            status: null,
-            modality: "in_person",
-            overrideReason: null,
-            overrideEvidence: null,
-          },
-          courseworkDetail: null,
-          assessmentDetail: null,
-          topicActions: [],
-          milestones: [],
-        }),
-      },
-      termMeetingActivityRevision: { create: async () => ({}) },
-      termCourseworkActivityRevision: { create: async () => ({}) },
-      termAssessmentActivityRevision: { create: async () => ({}) },
-      termActivityRevisionTopicAction: { create: async () => ({}) },
-      termActivityMilestone: { create: async () => ({}) },
-    };
+    const tx = adoptionTx(termActivityCreates, termActivityUpdates);
 
     const preview = await previewTermActivityAdoption(createTransactionalDb(tx), {
       instructorId: "instructor-1",
@@ -305,6 +330,41 @@ describe("Term Activity adoption", () => {
     }));
     expect(termActivityUpdates[0]).toEqual({ plannedRevisionId: "tar-1" });
     expect(applied.termActivities[0].plannedActivityVersionId).toBe("av-1");
+  });
+
+  it.each([
+    ["active", "numbers the adopted meetings after the existing ones", true],
+    ["planned", "attaches the series and leaves numbering to activation", false],
+  ] as const)("a %s Term %s", async (status, _description, numbers) => {
+    const { assignTermMeetingNumbers, attachTermMeetingSeries } = await import("./meeting-series-service");
+    vi.mocked(assignTermMeetingNumbers).mockClear();
+    vi.mocked(attachTermMeetingSeries).mockClear();
+    const tx = adoptionTx([], [], status);
+    const input = {
+      instructorId: "instructor-1", termId: "term-1",
+      learningModuleVersionSelections: [{ termLearningModuleId: "tlm-1", learningModuleVersionId: "lmv-1" }],
+      crossCuttingSelections: [],
+    };
+    const preview = await previewTermActivityAdoption(createTransactionalDb(tx), input);
+    await applyTermActivityAdoption(createTransactionalDb(tx), { ...input, previewToken: preview.previewToken, expectedCurrentActivityCount: preview.expectedCurrentActivityCount });
+    expect(vi.mocked(assignTermMeetingNumbers)).toHaveBeenCalledTimes(numbers ? 1 : 0);
+    expect(vi.mocked(attachTermMeetingSeries)).toHaveBeenCalledTimes(numbers ? 0 : 1);
+  });
+
+  it("locks the Term row before it reads the Term's lifecycle state", async () => {
+    // Activation takes the same lock, so adoption never decides on a status that activation is changing.
+    const tx = adoptionTx([], [], "planned");
+    const input = {
+      instructorId: "instructor-1", termId: "term-1",
+      learningModuleVersionSelections: [{ termLearningModuleId: "tlm-1", learningModuleVersionId: "lmv-1" }],
+      crossCuttingSelections: [],
+    };
+    const preview = await previewTermActivityAdoption(createTransactionalDb(tx), input);
+    lockOrder.length = 0;
+    await applyTermActivityAdoption(createTransactionalDb(tx), { ...input, previewToken: preview.previewToken, expectedCurrentActivityCount: preview.expectedCurrentActivityCount });
+    expect(lockOrder[0]).toBe("lock");
+    expect(lockOrder.filter((entry) => entry === "lock")).toHaveLength(1);
+    expect(lockOrder.indexOf("read")).toBeGreaterThan(0);
   });
 
   it("open question: adoption creates an undated planned snapshot rather than inferred delivery", async () => {
@@ -455,6 +515,7 @@ describe("Term Activity revisions", () => {
     const termActivityUpdates: any[] = [];
     const milestoneCreates: any[] = [];
     const tx = {
+      term: { findUniqueOrThrow: async () => ({ id: "t", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null }) },
       termActivity: {
         findUnique: async () => ({
           id: "ta-1",
@@ -477,6 +538,7 @@ describe("Term Activity revisions", () => {
       },
       termMeetingPattern: { findMany: async () => [] },
       calendarSlot: {
+        findMany: async () => [],
         findFirst: async () => ({ id: "slot-1" }),
         findUnique: async () => ({
           id: "slot-1",
@@ -757,5 +819,60 @@ describe("Term Activity revisions", () => {
         draft,
       }),
     ).rejects.toThrow("Closed Terms are read-only");
+  });
+});
+
+describe("meeting move places the slot by the zone that fits the new time", () => {
+  // The Term activity is pinned to lecture version 1. The patterns name version 2 of the same
+  // Activity Type, one per range, in different zones.
+  function moveFixture() {
+    const slotDates: string[] = [];
+    const pattern = (id: string, timeZone: string, days: string[], startsOn: string, endsOn: string) => ({
+      id, termId: "term-1", activityTypeVersionId: "atv-2", activityTypeVersion: { activityTypeId: "type-lecture" },
+      daysOfWeek: days, timeZone, startsOn: new Date(`${startsOn}T00:00:00Z`), endsOn: new Date(`${endsOn}T00:00:00Z`),
+    });
+    const tx: Record<string, any> = {
+      term: { findUniqueOrThrow: async () => ({ id: "t", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null }) },
+      termActivity: {
+        findUnique: async () => ({
+          id: "ta-1", termId: "term-1", courseId: "course-1", activityId: "activity-1", plannedActivityVersionId: "av-1",
+          activityTypeVersionId: "atv-1", activityTypeVersion: { activityTypeId: "type-lecture", activityType: { behaviorFamily: "meeting" } },
+          adoptedLabel: "Lecture", plannedRevisionId: "tar-1", deliveredRevisionId: null, plannedRevision: null, deliveredRevision: null,
+          plannedActivityVersion: { meetingDetail: {} },
+          term: { id: "term-1", courseId: "course-1", status: "active", course: { instructorId: "instructor-1" } },
+          revisions: [{ revision: 1 }], archivedAt: null,
+        }),
+      },
+      termMeetingPattern: {
+        findMany: async () => [
+          pattern("p-la", "America/Los_Angeles", ["tuesday", "thursday"], "2026-02-02", "2026-02-27"),
+          pattern("p-ny", "America/New_York", ["monday", "wednesday"], "2026-03-02", "2026-03-31"),
+        ],
+      },
+      calendarSlot: {
+        findMany: async () => [],
+        findFirst: async ({ where }: any) => { slotDates.push(where.date.toISOString().slice(0, 10)); return { id: `slot-${slotDates.at(-1)}` }; },
+        findUnique: async () => ({ id: "slot", termId: "term-1", term: { course: { instructorId: "instructor-1" } } }),
+      },
+    };
+    return { tx, slotDates };
+  }
+
+  async function previewMoveTo(startsAt: string) {
+    const { tx, slotDates } = moveFixture();
+    const draft = { title: "Lecture", detail: { behaviorFamily: "meeting" as const, calendarSlotId: null, startsAt: new Date(startsAt), endsAt: new Date(new Date(startsAt).getTime() + 3600_000), status: "scheduled", modality: null }, topicActions: [], milestones: [] };
+    const result = await previewTermActivityRevision(createTransactionalDb(tx), { instructorId: "instructor-1", termActivityId: "ta-1", draft: draft as any });
+    return { slotDates, slotId: (result.proposedRevision.meetingDetail as any).calendarSlotId };
+  }
+
+  it("uses the Los Angeles pattern for a Tuesday 22:30 move (Wednesday in New York)", async () => {
+    const { slotDates, slotId } = await previewMoveTo("2026-02-04T06:30:00Z");
+    expect(slotDates).toEqual(["2026-02-03"]);
+    expect(slotId).toBe("slot-2026-02-03");
+  });
+
+  it("uses the New York pattern once its range starts", async () => {
+    const { slotDates } = await previewMoveTo("2026-03-03T03:30:00Z");
+    expect(slotDates).toEqual(["2026-03-02"]);
   });
 });
