@@ -916,10 +916,22 @@ export const updateTermCalendarExceptionSchema = termCalendarExceptionFields.par
 
 // ─── Term meeting patterns and calendar ──────────────────
 
+const FULL_WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] as const;
+// Full names and three-letter aliases ("Mon") are accepted and stored as full lowercase names.
+const weekdayName = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .refine(
+    (value) => FULL_WEEKDAYS.some((day) => day === value || day.slice(0, 3) === value),
+    "Expected a weekday such as monday or mon",
+  )
+  .transform((value) => FULL_WEEKDAYS.find((day) => day === value || day.slice(0, 3) === value)!);
+
 export const upsertTermMeetingPatternSchema = z.object({
   activityTypeVersionId: z.string().uuid(),
   label: z.string().nullable().optional(),
-  daysOfWeek: z.array(z.string().min(1)).min(1),
+  daysOfWeek: z.array(weekdayName).min(1),
   startTimeLocal: localTime,
   endTimeLocal: localTime.nullable().optional(),
   timeZone: z.string().min(1).refine(isValidTimeZone, "Expected an IANA time zone"),
@@ -930,10 +942,15 @@ export const upsertTermMeetingPatternSchema = z.object({
     return data.endsOn >= data.startsOn;
   },
   { message: "endsOn date must not precede startsOn date" }
+).refine(
+  (data) => !data.endTimeLocal || data.endTimeLocal > data.startTimeLocal,
+  { message: "endTimeLocal must be after startTimeLocal", path: ["endTimeLocal"] }
 );
 
 export const termCalendarPreviewRequestSchema = z.object({
   meetingPatterns: z.array(upsertTermMeetingPatternSchema),
+  // IDs of the saved patterns the editor loaded; omitted by callers that do not check.
+  expectedPatternIds: z.array(z.string().uuid()).optional(),
 });
 
 export const termCalendarApplyRequestSchema = z.object({

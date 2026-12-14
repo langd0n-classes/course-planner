@@ -840,6 +840,20 @@ describe("Term Meeting Patterns", () => {
     expect(result.success).toBe(true);
   });
 
+  it("normalizes weekday names and short aliases, and rejects unknown weekdays", () => {
+    const base = { activityTypeVersionId: validUUID, startTimeLocal: "09:00", timeZone: "UTC", startsOn: validIsoDate, endsOn: validIsoDate };
+    const ok = upsertTermMeetingPatternSchema.safeParse({ ...base, daysOfWeek: [" Mon ", "WEDNESDAY"] });
+    expect(ok.success && ok.data.daysOfWeek).toEqual(["monday", "wednesday"]);
+    expect(upsertTermMeetingPatternSchema.safeParse({ ...base, daysOfWeek: ["funday"] }).success).toBe(false);
+  });
+
+  it("requires a supplied end time to follow the start time", () => {
+    const base = { activityTypeVersionId: validUUID, daysOfWeek: ["monday"], startTimeLocal: "10:00", timeZone: "UTC", startsOn: validIsoDate, endsOn: validIsoDate };
+    expect(upsertTermMeetingPatternSchema.safeParse({ ...base, endTimeLocal: "09:00" }).success).toBe(false);
+    expect(upsertTermMeetingPatternSchema.safeParse({ ...base, endTimeLocal: "10:00" }).success).toBe(false);
+    expect(upsertTermMeetingPatternSchema.safeParse({ ...base, endTimeLocal: "10:01" }).success).toBe(true);
+  });
+
   it("accepts pattern without end time", () => {
     const result = upsertTermMeetingPatternSchema.safeParse({
       activityTypeVersionId: validUUID,
@@ -1460,5 +1474,13 @@ describe("Term Meeting Pattern dates", () => {
     expect(upsertTermMeetingPatternSchema.safeParse(pattern).success).toBe(false);
     expect(termCalendarPreviewRequestSchema.safeParse({ meetingPatterns: [pattern] }).success).toBe(false);
     expect(termCalendarApplyRequestSchema.safeParse({ previewToken: "t", expectedCurrentCalendarSlotCount: 0, meetingPatterns: [pattern] }).success).toBe(false);
+  });
+});
+
+describe("termCalendarPreviewRequestSchema expected pattern IDs", () => {
+  it("accepts a request without the list and with a list of IDs, and rejects non-UUID entries", () => {
+    expect(termCalendarPreviewRequestSchema.safeParse({ meetingPatterns: [] }).success).toBe(true);
+    expect(termCalendarPreviewRequestSchema.safeParse({ meetingPatterns: [], expectedPatternIds: ["10000000-0000-4000-8000-000000000001"] }).success).toBe(true);
+    expect(termCalendarPreviewRequestSchema.safeParse({ meetingPatterns: [], expectedPatternIds: ["nope"] }).success).toBe(false);
   });
 });

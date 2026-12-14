@@ -596,3 +596,54 @@ it("fetches only the first 100 distinct missing Topic versions in parallel and r
   expect(await screen.findByText(/2 Topic actions could not be checked/)).toBeInTheDocument();
   expect(screen.getByText("Calendar timeline")).toBeInTheDocument();
 });
+
+describe("Edit calendar entry point", () => {
+  const pinnedPattern = { id: "pattern-1", termId: "term-1", activityTypeVersionId: "lec-v1", activityTypeId: "lec", label: "Lecture", daysOfWeek: ["monday"], startTimeLocal: "09:00", endTimeLocal: "10:15", timeZone: "America/New_York", startsOn: "2026-02-01", endsOn: "2026-05-15" };
+  async function pinned(status: TermDto["status"] = "planned") {
+    const { backend } = buildTermWorkspaceBackend();
+    const baseTerm = await backend.getTerm();
+    backend.getTerm.mockImplementation(async () => ({ ...baseTerm, status, academicCalendarVersionId: "version-1", institutionTermName: "Spring 2026", meetingPatterns: [pinnedPattern] }));
+    return backend;
+  }
+
+  it("opens the editor from the Term workspace and reloads the calendar after apply", async () => {
+    const backend = await pinned();
+    const previewTermCalendar = vi.fn(async () => ({
+      kind: "preview" as const, affectedMeetingCount: 0, previewToken: "tok", expectedCurrentCalendarSlotCount: 18,
+      calendarSlotCandidates: [], conflicts: [], warnings: [], scheduleEffects: [],
+    }));
+    const applyTermCalendar = vi.fn(async () => ({ kind: "applied" as const, calendarSlotCount: 20, warnings: [] }));
+    setMockBackend({
+      ...backend, previewTermCalendar, applyTermCalendar,
+      listActivityTypes: async () => [], listCourseActivityTypeVersions: async () => [], listActivityTypeVersions: async () => [],
+    });
+    render(<TermWorkspacePage termId="term-1" />);
+    const entry = await screen.findByRole("button", { name: "Edit calendar" });
+    expect(entry).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(entry);
+    expect(entry).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(await screen.findByLabelText("Lecture Wed"));
+    fireEvent.click(screen.getByRole("button", { name: "Preview calendar changes" }));
+    await screen.findByRole("region", { name: "Calendar change preview" });
+    const loadsBefore = backend.getTerm.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Apply calendar changes" }));
+    await waitFor(() => expect(applyTermCalendar).toHaveBeenCalledWith("term-1", expect.objectContaining({ previewToken: "tok", expectedCurrentCalendarSlotCount: 18 })));
+    await waitFor(() => expect(backend.getTerm.mock.calls.length).toBeGreaterThan(loadsBefore));
+    await waitFor(() => expect(screen.queryByRole("form", { name: "Edit calendar" })).toBeNull());
+  });
+
+  it("is not offered for a closed Term or for a Term that uses saved dates", async () => {
+    const closed = await pinned("closed");
+    setMockBackend(closed);
+    const { unmount } = render(<TermWorkspacePage termId="term-1" />);
+    await screen.findByText("Calendar timeline");
+    expect(screen.queryByRole("button", { name: "Edit calendar" })).toBeNull();
+    unmount();
+
+    const { backend: legacy } = buildTermWorkspaceBackend();
+    setMockBackend(legacy);
+    render(<TermWorkspacePage termId="term-1" />);
+    await screen.findByText("Calendar timeline");
+    expect(screen.queryByRole("button", { name: "Edit calendar" })).toBeNull();
+  });
+});

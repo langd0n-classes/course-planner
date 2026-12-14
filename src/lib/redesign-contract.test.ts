@@ -587,6 +587,7 @@ const sampleCalendarPreview: TermCalendarPreviewResponse = {
   calendarSlotCandidates: [],
   conflicts: [],
   warnings: [],
+  scheduleEffects: [],
 };
 const sampleCalendarApply: TermCalendarApplyRequest = {
   previewToken: "preview-token-4",

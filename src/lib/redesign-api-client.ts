@@ -653,8 +653,9 @@ const _api = {
       startsOn: string;
       endsOn: string;
     }>,
+    expectedPatternIds?: Id[],
   ): Promise<TermCalendarPreviewResponse> =>
-    post<TermCalendarPreviewResponse>(`/api/terms/${termId}/calendar/preview`, { meetingPatterns }),
+    post<TermCalendarPreviewResponse>(`/api/terms/${termId}/calendar/preview`, expectedPatternIds ? { meetingPatterns, expectedPatternIds } : { meetingPatterns }),
 
   applyTermCalendar: (
     termId: Id,

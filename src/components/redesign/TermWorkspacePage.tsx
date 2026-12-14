@@ -31,6 +31,7 @@ import { checkTermOrder } from "@/lib/term-order-checks";
 import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
 import DateMilestonesPanel from "./DateMilestonesPanel";
 import PlaceMeetingsPanel from "./PlaceMeetingsPanel";
+import EditCalendarPanel from "./EditCalendarPanel";
 import AdoptLearningModulePanel from "./AdoptLearningModulePanel";
 import ActivityAdoptionPanel from "./ActivityAdoptionPanel";
 import DeliveredRevisionEditor from "./DeliveredRevisionEditor";
@@ -115,6 +116,7 @@ export default function TermWorkspacePage({ termId }: Props) {
   const [datingFailed, setDatingFailed] = useState(false);
   const [showDateMilestones, setShowDateMilestones] = useState(false);
   const [showPlaceMeetings, setShowPlaceMeetings] = useState(false);
+  const [showEditCalendar, setShowEditCalendar] = useState(false);
   const [showAdoptPanel, setShowAdoptPanel] = useState(false);
   const [pendingTransition, setPendingTransition] = useState<TermLifecycleTransition | null>(null);
   const [transitionBusy, setTransitionBusy] = useState(false);
@@ -596,6 +598,11 @@ export default function TermWorkspacePage({ termId }: Props) {
         <p className="text-sm text-slate-700">{undatedMeetings.length} undated meeting(s).</p>
         <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => setShowPlaceMeetings(true)}>Place meetings on the calendar</button>
         {showPlaceMeetings ? <><button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => setShowPlaceMeetings(false)}>Close placement</button><PlaceMeetingsPanel termId={termId} onApplied={async () => { setShowPlaceMeetings(false); await loadWorkspace(); }} /></> : null}
+      </section> : null}
+      {term.status !== "closed" && term.academicCalendarVersionId ? <section aria-label="Edit calendar" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <p className="text-sm text-slate-700">Change the days and times this course meets, then preview the effect on the calendar.</p>
+        <button type="button" aria-expanded={showEditCalendar} aria-controls="edit-calendar-panel" className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-sky-800 sm:w-auto" onClick={() => setShowEditCalendar((open) => !open)}>Edit calendar</button>
+        {showEditCalendar ? <div id="edit-calendar-panel"><EditCalendarPanel term={term} onApplied={async () => { setShowEditCalendar(false); await loadWorkspace(); }} onReload={async () => { await loadWorkspace(); }} /></div> : null}
       </section> : null}
       {term.status !== "closed" && datingCount > 0 ? <section aria-label="Milestone dating" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <p className="text-sm text-slate-700">{datingCount} milestone(s) ready to date or create.</p>

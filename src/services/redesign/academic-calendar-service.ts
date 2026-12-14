@@ -10,14 +10,17 @@ import {
   termKey,
   validateVersionNamedTerms,
 } from "./institution-term-rules";
-import { assertMeetingPatternTypeVersion, getOwnedCalendarSlotForInstructor, getOwnedTermForInstructor } from "./ownership-service";
+import { assertMeetingPatternTypeVersion, getOwnedCalendarSlotForInstructor, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import {
   addDays,
   buildBaseCalendar,
+  describeSwapEffects,
+  type SwapCourseOverride,
   fromIsoDate,
   toIsoDate,
   type CalendarConflict,
   type CalendarSlotCandidate,
+  type SwapScheduleEffect,
 } from "./calendar-day-map";
 import type { RedesignDb, RedesignTx } from "./types";
 
@@ -64,6 +67,8 @@ type PreviewTermCalendarInput = {
   instructorId: string;
   termId: string;
   meetingPatterns: UpsertTermMeetingPatternInput[];
+  // IDs of the saved patterns the editor loaded. When present, a preview of any other saved set is refused.
+  expectedPatternIds?: string[];
 };
 
 type ApplyTermCalendarInput = PreviewTermCalendarInput & {
@@ -94,6 +99,7 @@ type PreviewResult = {
   calendarSlotCandidates: CalendarSlotCandidate[];
   conflicts: CalendarConflict[];
   warnings: string[];
+  scheduleEffects: SwapScheduleEffect[];
 };
 
 function normalizeMeetingPatterns(patterns: UpsertTermMeetingPatternInput[]) {
@@ -193,6 +199,22 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
   }
 
   const storedPatterns = await tx.termMeetingPattern.findMany({ where: { termId: input.termId } });
+  // Every write replaces patterns with new IDs, so the ID set identifies the windows the editor loaded.
+  if (input.expectedPatternIds) {
+    const expected = [...new Set(input.expectedPatternIds)].sort().join();
+    const saved = storedPatterns.map((pattern: { id: string }) => pattern.id).sort().join();
+    if (expected !== saved) throw new ConcurrencyConflictError("The saved meeting windows changed since they were loaded");
+  }
+  // The token covers the patterns as stored now, so an edit applied after this
+  // preview invalidates every other preview of the same Term.
+  const storedState = storedPatterns
+    .map((pattern: UpsertTermMeetingPatternInput & { id?: string; startsOn: Date; endsOn: Date }) => ({
+      id: pattern.id ?? null, activityTypeVersionId: pattern.activityTypeVersionId, label: pattern.label ?? null,
+      daysOfWeek: [...pattern.daysOfWeek].sort(), startTimeLocal: pattern.startTimeLocal,
+      endTimeLocal: pattern.endTimeLocal ?? null, timeZone: pattern.timeZone,
+      startsOn: toIsoDate(pattern.startsOn), endsOn: toIsoDate(pattern.endsOn),
+    }))
+    .sort((left: unknown, right: unknown) => stableKey(left).localeCompare(stableKey(right)));
   const replacedTypes = new Set(input.meetingPatterns.map(pattern => pattern.activityTypeVersionId));
   const normalizedPatterns = normalizeMeetingPatterns([
     ...storedPatterns.filter((pattern: { activityTypeVersionId: string }) => !replacedTypes.has(pattern.activityTypeVersionId))
@@ -253,6 +275,8 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
   const swapEventIdFor = (date: string) => base.swaps.get(date)?.eventId ?? null;
   const conflicts: CalendarConflict[] = [...base.conflicts];
   const warnings: string[] = limited ? ["Term exceeds the 400-day calendar limit; only the first 400 days are included."] : [];
+  const movedAway = new Map<string, { to: string; label: string }>();
+  const courseOverrides = new Map<string, SwapCourseOverride["action"]>();
   const slotIdByDate = new Map<string, string>();
   for (const slot of existingSlots) {
     slotIdByDate.set(toIsoDate(slot.date), slot.id);
@@ -274,6 +298,7 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
     if (limited && (targetKey < toIsoDate(term.startDate) || targetKey > toIsoDate(endDate))) continue;
 
     if (exception.action === "cancel") {
+      courseOverrides.delete(targetKey);
       dayMap.set(targetKey, {
         ...(dayMap.get(targetKey) ?? {
           date: targetKey,
@@ -294,6 +319,7 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
     }
 
     if (exception.action === "add") {
+      courseOverrides.set(targetKey, "add");
       dayMap.set(targetKey, {
         date: targetKey,
         slotType: "class_day",
@@ -315,8 +341,11 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
         const priorDate = [...slotIdByDate.entries()].find(([, slotId]) => slotId === exception.calendarSlotId)?.[0] ?? null;
         if (priorDate && priorDate !== targetKey) {
           dayMap.delete(priorDate);
+          courseOverrides.delete(priorDate);
+          movedAway.set(priorDate, { to: targetKey, label: exception.label ?? "Replaced meeting" });
         }
       }
+      courseOverrides.set(targetKey, "replace");
       dayMap.set(targetKey, {
         ...(dayMap.get(targetKey) ?? {
           date: targetKey,
@@ -350,6 +379,26 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
       });
     }
   }
+
+  // Swap effects follow the final day map, so a holiday, finals day, or course
+  // cancellation on a swap date reads as no meetings and names its cause.
+  const blockedDays = new Map<string, string>();
+  for (const [date, slot] of dayMap) {
+    if (slot.slotType === "class_day") continue;
+    const label = slot.label ?? slot.slotType;
+    blockedDays.set(date, slot.source.startsWith("term_calendar_exception:") ? `${label}, a course exception` : label);
+  }
+  // A course Add or Replace that survives to the final map is the day's outcome; a Replace
+  // that moved a swap date's meeting elsewhere leaves that date empty.
+  const overrides = new Map<string, SwapCourseOverride>();
+  for (const [date, action] of courseOverrides) {
+    const slot = dayMap.get(date);
+    if (slot?.slotType === "class_day") overrides.set(date, { action, label: slot.label ?? "", movedTo: null });
+  }
+  for (const [from, move] of movedAway) {
+    if (!dayMap.has(from)) overrides.set(from, { action: "replace", label: move.label, movedTo: move.to });
+  }
+  const scheduleEffects = describeSwapEffects(base.swaps, normalizedPatterns, blockedDays, overrides);
 
   const calendarSlotCandidates = sortCandidates([...dayMap.values()]);
   const candidateDates = new Set(calendarSlotCandidates.map(candidate => candidate.date));
@@ -387,6 +436,7 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
     previewToken: hashPreview({
       termId: term.id,
       academicCalendarVersionId: term.academicCalendarVersionId,
+      storedPatterns: storedState,
       meetingPatterns: normalizedPatterns,
       calendarSlotCandidates,
       affectedMeetingCount,
@@ -399,6 +449,7 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
     affectedMeetingCount,
     conflicts: sortedConflicts,
     warnings: sortedWarnings,
+    scheduleEffects,
   };
 }
 
@@ -630,6 +681,8 @@ export async function applyTermCalendar(
   input: ApplyTermCalendarInput,
 ) {
   return db.$transaction(async (tx) => {
+    // Competing applies queue on the Term row; the loser re-reads the winner's patterns and fails the token check.
+    await lockTermRow(tx, input.termId);
     const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
     if (term.status === "closed") throw new DomainInvariantError("Closed Terms are read-only");
     const preview = await computeTermCalendarPreview(tx, input);

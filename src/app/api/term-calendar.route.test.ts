@@ -75,6 +75,38 @@ describe("term calendar and academic calendar routes", () => {
     expect(response.status).toBe(400);
   });
 
+  it("passes the expected pattern IDs to the service and maps a stale list to 409", async () => {
+    const { ConcurrencyConflictError } = await import("@/services/redesign");
+    const { POST } = await import("./terms/[id]/calendar/preview/route");
+    const ids = ["10000000-0000-4000-8000-000000000002"];
+    serviceMocks.previewTermCalendar.mockRejectedValue(new ConcurrencyConflictError("The saved meeting windows changed since they were loaded"));
+    const response = await POST(
+      new NextRequest("http://localhost/api/terms/term-1/calendar/preview", {
+        method: "POST",
+        body: JSON.stringify({ meetingPatterns: [], expectedPatternIds: ids }),
+      }),
+      { params: Promise.resolve({ id: "term-1" }) },
+    );
+    expect(response.status).toBe(409);
+    expect(serviceMocks.previewTermCalendar).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ expectedPatternIds: ids }));
+  });
+
+  it("returns the teaching-day swap effects with a term calendar preview", async () => {
+    const effect = { date: "2027-02-16", label: "Monday schedule", actualWeekday: 2, effectiveWeekday: 1, meets: ["Lecture"], gained: ["Lecture"], skipped: ["Lab"], blockedBy: null, eventId: "internal" };
+    serviceMocks.previewTermCalendar.mockResolvedValue({
+      kind: "preview", affectedMeetingCount: 0, previewToken: "tok", expectedCurrentCalendarSlotCount: 0,
+      calendarSlotCandidates: [], conflicts: [], warnings: [], scheduleEffects: [effect],
+    });
+    const { POST } = await import("./terms/[id]/calendar/preview/route");
+    const response = await POST(
+      new NextRequest("http://localhost/api/terms/term-1/calendar/preview", { method: "POST", body: JSON.stringify({ meetingPatterns: [] }) }),
+      { params: Promise.resolve({ id: "term-1" }) },
+    );
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.scheduleEffects).toEqual([{ date: "2027-02-16", label: "Monday schedule", actualWeekday: 2, effectiveWeekday: 1, meets: ["Lecture"], gained: ["Lecture"], skipped: ["Lab"], blockedBy: null }]);
+  });
+
   it("returns 404 for cross-instructor term calendar preview", async () => {
     serviceMocks.previewTermCalendar.mockRejectedValue(new NotFoundError("Term not found"));
     const { POST } = await import("./terms/[id]/calendar/preview/route");

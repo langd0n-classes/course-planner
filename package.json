@@ -13,6 +13,7 @@
     "test:series-db": "tsx scripts/test-meeting-series-db.ts",
     "test:institution-term-db": "tsx scripts/test-institution-term-db.ts",
     "test:swap-placement-db": "tsx scripts/test-swap-placement-db.ts",
+    "test:edit-calendar-db": "tsx scripts/test-edit-term-calendar-db.ts",
     "test:watch": "vitest",
     "db:generate": "npx prisma generate",
     "db:migrate": "npx prisma migrate dev",
