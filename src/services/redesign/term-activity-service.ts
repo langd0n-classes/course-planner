@@ -1,14 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
-import { effectiveRevision, localDate } from "@/lib/term-revision-rules";
+import { effectiveRevision } from "@/lib/term-revision-rules";
+import { resolveMeetingZone } from "@/lib/meeting-zone";
+import { loadTermTeachingDaySwaps } from "./term-swaps";
 import { keepEffortOverride } from "@/lib/effort";
 import { assertEffort } from "./effort-service";
 import { createHash } from "node:crypto";
 import { ConcurrencyConflictError, DomainInvariantError, NotFoundError } from "./errors";
+import { assignTermMeetingNumbers, attachTermMeetingSeries } from "./meeting-series-service";
 import { assertSameCourse } from "./invariants";
 import {
   getOwnedCalendarSlotForInstructor,
   getOwnedTermActivityForInstructor,
   getOwnedTermForInstructor,
+  lockTermRow,
+  assertActivityTypeVersionEnabledForCourse,
 } from "./ownership-service";
 import type {
   RedesignDb,
@@ -75,17 +80,7 @@ async function findOwnedActivityVersionForTerm(
     throw new NotFoundError("Activity or version not found");
   }
   assertSameCourse(termCourseId, version.activity.courseId, "Term Activity adoption");
-  const enabled = await tx.courseActivityTypeVersion.findUnique({
-    where: {
-      courseId_activityTypeVersionId: {
-        courseId: termCourseId,
-        activityTypeVersionId: version.activityTypeVersionId,
-      },
-    },
-  });
-  if (!enabled) {
-    throw new DomainInvariantError("Activity Type version not enabled for the Term's Course");
-  }
+  await assertActivityTypeVersionEnabledForCourse(tx, termCourseId, version.activityTypeVersionId);
   if (version.activityTypeVersion.activityType.instructorId !== instructorId) {
     throw new NotFoundError("Activity Type version not found");
   }
@@ -540,9 +535,41 @@ async function buildRevisionPreview(
   };
   if (draft.detail.behaviorFamily === "meeting" && draft.detail.startsAt &&
       new Date(draft.detail.startsAt).getTime() !== current?.meetingDetail?.startsAt?.getTime()) {
-    const patterns = await tx.termMeetingPattern.findMany({ where: { termId: hydrated.termId }, orderBy: [{ startsOn: "asc" }, { id: "asc" }] });
-    const zone = patterns.find((pattern: { activityTypeVersionId: string; timeZone: string }) => pattern.activityTypeVersionId === hydrated.activityTypeVersionId)?.timeZone ?? patterns[0]?.timeZone ?? "UTC";
-    const date = localDate(draft.detail.startsAt, zone)!;
+    const patterns = await tx.termMeetingPattern.findMany({
+      where: { termId: hydrated.termId },
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
+      orderBy: [{ startsOn: "asc" }, { id: "asc" }],
+    });
+    const zoneArgs = {
+      typeKey: hydrated.activityTypeVersion?.activityTypeId ?? `version:${hydrated.activityTypeVersionId}`,
+      patterns: patterns.map((pattern: { id: string; activityTypeVersion: { activityTypeId: string }; daysOfWeek: string[]; startsOn: Date; endsOn: Date; timeZone: string }) => ({
+        id: pattern.id,
+        typeKey: pattern.activityTypeVersion.activityTypeId,
+        daysOfWeek: pattern.daysOfWeek,
+        startsOn: pattern.startsOn.toISOString().slice(0, 10),
+        endsOn: pattern.endsOn.toISOString().slice(0, 10),
+        timeZone: pattern.timeZone,
+      })),
+      // The client's Term zone is its first pattern's zone, so the server uses the same.
+      termTimeZone: patterns[0]?.timeZone ?? "UTC",
+      startsAt: new Date(draft.detail.startsAt).toISOString(),
+    };
+    // Load every swap weekday first, so the resolver sees the same inputs as the
+    // calendar: a swap date follows another weekday's patterns but keeps its
+    // actual date, in whichever zone the instant lands.
+    const term = await tx.term.findUniqueOrThrow({ where: { id: hydrated.termId } });
+    const swaps = await loadTermTeachingDaySwaps(tx, term);
+    // Monday-first, as resolveMeetingZone expects.
+    const effectiveWeekdays = new Map<string, number>(
+      [...swaps.values()].map((swap) => [swap.date, (swap.effectiveWeekday + 6) % 7]),
+    );
+    // When the instant is a valid date in more than one pattern zone, the date
+    // the editor chose (its calendar slot) decides which zone's date is kept.
+    const chosenSlot = draft.detail.calendarSlotId
+      ? await tx.calendarSlot.findUnique({ where: { id: draft.detail.calendarSlotId }, select: { termId: true, date: true } })
+      : null;
+    const preferDate = chosenSlot?.termId === hydrated.termId && chosenSlot.date ? chosenSlot.date.toISOString().slice(0, 10) : null;
+    const date = resolveMeetingZone({ ...zoneArgs, effectiveWeekdays, preferDate }).date!;
     const slot = await tx.calendarSlot.findFirst({ where: { termId: hydrated.termId, date: new Date(`${date}T00:00:00Z`) } });
     draft.detail = { ...draft.detail, calendarSlotId: slot?.id ?? null };
   }
@@ -639,6 +666,7 @@ export async function listTermActivitiesForTerm(
     await getOwnedTermForInstructor(tx, instructorId, termId);
     return tx.termActivity.findMany({
       where: { termId },
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
       orderBy: [
         { termLearningModuleId: "asc" },
         { ordinal: "asc" },
@@ -657,6 +685,7 @@ export async function listTermActivitiesForTermWithRevisions(
     await getOwnedTermForInstructor(tx, instructorId, termId);
     const termActivities = await tx.termActivity.findMany({
       where: { termId },
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
       orderBy: [
         { termLearningModuleId: "asc" },
         { ordinal: "asc" },
@@ -780,6 +809,8 @@ export async function applyTermActivityAdoption(
   try {
   return await db.$transaction(
     async (tx) => {
+    // Serialize with Term activation, then read the Term status after the lock.
+    await lockTermRow(tx, input.termId);
     const preview = await previewTermActivityAdoption(
       { $transaction: async <T>(fn: (nestedTx: RedesignTx) => Promise<T>) => fn(tx) },
       input,
@@ -854,10 +885,16 @@ export async function applyTermActivityAdoption(
     }
     await Promise.all(pointerRows);
 
+    // Meetings join their Term's series. A planned Term shows tentative
+    // numbers; an active Term numbers the new meetings after the existing ones.
+    if (term.status === "active") await assignTermMeetingNumbers(tx, term.id);
+    else await attachTermMeetingSeries(tx, term.id);
+
     return {
       kind: "applied" as const,
       termActivities: await tx.termActivity.findMany({
         where: { termId: term.id },
+        include: { activityTypeVersion: { select: { activityTypeId: true } } },
         orderBy: [{ termLearningModuleId: "asc" }, { ordinal: "asc" }, { createdAt: "asc" }],
       }),
     };

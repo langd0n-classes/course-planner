@@ -7,6 +7,7 @@ import {
   previewCalendarMaterialization,
   resolveSessionMeetingRole,
 } from "./calendar-materialization-service";
+import { loadTermTeachingDaySwaps } from "./term-swaps";
 import { assertOwnedByInstructor } from "./ownership-service";
 import type { RedesignDb, RedesignTx } from "./types";
 
@@ -176,10 +177,23 @@ function buildLearningModuleChoices(
     }));
 }
 
+/** Swaps matter only to place a dated source session in a role; a Term with none needs no lookup. */
+async function loadSourceSwaps(tx: RedesignTx, sourceTerm: Awaited<ReturnType<typeof loadSourceTerm>>) {
+  if (!sourceTerm.sessions.some((session: { date: Date | null }) => session.date)) return new Map();
+  return loadTermTeachingDaySwaps(tx, sourceTerm);
+}
+
 function mapSessionAndAssessmentDates(
   sourceTerm: Awaited<ReturnType<typeof loadSourceTerm>>,
   targetCalendar: Awaited<ReturnType<typeof previewCalendarMaterialization>>,
+  sourceSwaps: Map<string, { effectiveWeekday: number }> = new Map(),
 ) {
+  // A source session held on a swap date belongs to the role of the weekday it followed.
+  const roleInput = (session: { sessionType: "lecture" | "lab"; date: Date | null }) => ({
+    sessionType: session.sessionType,
+    date: session.date,
+    effectiveWeekday: session.date ? (sourceSwaps.get(toDateKey(session.date))?.effectiveWeekday ?? null) : null,
+  });
   const unresolvedDates: Array<{ sourceDate: string; sourceSessionId?: string; reason: string }> = [];
   const mappedSessionDates = new Map<string, Date | null>();
   const unresolvedReasonBySessionId = new Map<string, string>();
@@ -197,7 +211,7 @@ function mapSessionAndAssessmentDates(
   const sourceRoleCounts = new Map<string, number>();
   for (const session of sourceTerm.sessions) {
     if (!session.date) continue;
-    const roleKey = resolveSessionMeetingRole(sourceMeetingRoles, session);
+    const roleKey = resolveSessionMeetingRole(sourceMeetingRoles, roleInput(session));
     if (!roleKey) continue;
     sourceRoleCounts.set(roleKey, (sourceRoleCounts.get(roleKey) ?? 0) + 1);
   }
@@ -214,7 +228,7 @@ function mapSessionAndAssessmentDates(
       continue;
     }
 
-    const roleKey = resolveSessionMeetingRole(sourceMeetingRoles, session);
+    const roleKey = resolveSessionMeetingRole(sourceMeetingRoles, roleInput(session));
     if (!roleKey) {
       unresolvedDates.push({
         sourceDate: toDateKey(session.date),
@@ -318,9 +332,11 @@ async function previewClone(tx: RedesignTx, input: CloneRequest) {
     ...validateTermDates(input.startDate, input.endDate),
     meetingPattern: input.meetingPattern,
   });
+  const sourceSwaps = await loadSourceSwaps(tx, sourceTerm);
   const { unresolvedDates, warnings: mappingWarnings } = mapSessionAndAssessmentDates(
     sourceTerm,
     targetCalendar,
+    sourceSwaps,
   );
 
   return {
@@ -375,7 +391,7 @@ export async function applyTermClone(db: RedesignDb, input: CloneRequest) {
       throw new DomainInvariantError("Clone target preview contains materialization conflicts; resolve them before apply");
     }
     const { mappedSessionDates, mappedAssessmentDates, unresolvedReasonBySessionId } =
-      mapSessionAndAssessmentDates(sourceTerm, targetCalendar);
+      mapSessionAndAssessmentDates(sourceTerm, targetCalendar, await loadSourceSwaps(tx, sourceTerm));
 
     const selectionMap = new Map(
       (input.learningModuleVersionSelections ?? []).map((selection) => [

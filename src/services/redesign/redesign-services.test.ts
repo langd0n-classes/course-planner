@@ -35,6 +35,8 @@ function createTransactionalDb(tx: Record<string, any>) {
   const findTerm = tx.term?.findUnique;
   tx.term = { ...tx.term, findUnique: async (args: any) =>
     args.where.courseId_code ? null : findTerm?.(args) };
+  // Term activation and adoption lock the Term row before they read it.
+  tx.$queryRaw ??= async () => [{ id: "locked" }];
   return {
     $transaction: async <T>(fn: (tx: Record<string, any>) => Promise<T>) => fn(tx),
   };
@@ -166,7 +168,7 @@ describe("term lifecycle concurrency", () => {
           updateWhere = where;
           return { count: 1 };
         },
-      },
+      },  termActivity: { findMany: async () => [] },
     });
 
     const term = await transitionTermLifecycle(db, {
@@ -607,6 +609,8 @@ describe("term ownership invariants", () => {
   it("derives generic pre-break and post-break capacity hints from explicit break days", async () => {
     const preview = await previewCalendarMaterialization(
       {
+        // A legacy calendar: no published version, so unversioned events are read.
+        academicCalendar: { findUnique: async () => ({ id: "calendar-1", currentVersionId: null }) },
         academicCalendarEvent: {
           findMany: async ({ where }: any) => {
             if (where.eventType?.in) {
@@ -679,6 +683,8 @@ describe("term ownership invariants", () => {
   it("does not infer break-proximity hints from a holiday-only calendar event", async () => {
     const preview = await previewCalendarMaterialization(
       {
+        // A legacy calendar: no published version, so unversioned events are read.
+        academicCalendar: { findUnique: async () => ({ id: "calendar-1", currentVersionId: null }) },
         academicCalendarEvent: {
           findMany: async ({ where }: any) => {
             if (where.eventType?.in) {
@@ -834,18 +840,21 @@ describe("versioned academic calendar services", () => {
     const updatedCalendars: any[] = [];
 
     const db = createTransactionalDb({
+      $queryRaw: async () => [],
       instructorInstitution: {
         findUnique: async () => ({ instructorId: "instructor-1", institutionId: "institution-1", status: "active" }),
       },
       academicCalendar: {
         findUnique: async ({ where }: any) =>
           where.id === "calendar-1" ? { id: "calendar-1", institutionId: "institution-1", version: 1 } : null,
+        findUniqueOrThrow: async () => ({ id: "calendar-1", institutionId: "institution-1", version: 1, name: "2026-2027", academicYear: "2026-2027", sourceUri: null, currentVersionId: null }),
         update: async ({ data }: any) => {
           updatedCalendars.push(data);
           return { id: "calendar-1", institutionId: "institution-1", ...data };
         },
       },
       academicCalendarVersion: {
+        findFirst: async () => ({ id: "version-1", version: 1 }),
         findMany: async () => [{ id: "version-1", academicCalendarId: "calendar-1", version: 1, name: "2026-2027", academicYear: "2026-2027", sourceUri: null, publishedAt: new Date("2026-01-01T00:00:00.000Z"), archivedAt: null }],
         create: async ({ data }: any) => {
           createdVersions.push(data);
@@ -944,6 +953,10 @@ describe("versioned academic calendar services", () => {
         },
       },
       termMeetingPattern: { findMany: async () => [] },
+      courseActivityTypeVersion: { findUnique: async () => ({}) },
+      activityTypeVersion: {
+        findUnique: async () => ({ activityType: { instructorId: "instructor-1", behaviorFamily: "meeting" } }),
+      },
       calendarSlot: {
         findMany: async () => [],
       },
@@ -1022,11 +1035,12 @@ describe("versioned academic calendar services", () => {
         }),
         update: async ({ data }: any) => ({ id: "exception-1", termId: "term-1", ...data }),
       },
+      courseActivityTypeVersion: { findUnique: async () => ({}) },
       activityTypeVersion: {
         findUnique: async () => ({
           id: "activity-type-1",
           label: "Lecture",
-          activityType: { instructorId: "instructor-1" },
+          activityType: { instructorId: "instructor-1", behaviorFamily: "meeting" },
         }),
       },
       termActivity: { findMany: async () => [] },
@@ -1521,6 +1535,7 @@ describe("term clone preview", () => {
       instructorCalendarOverride: {
         findMany: async () => [],
       },
+      calendarSlot: { findMany: async () => [] },
     });
 
     const preview = await previewTermClone(db, {
@@ -1666,6 +1681,7 @@ describe("term clone preview", () => {
         findMany: async () => [],
       },
       calendarSlot: {
+        findMany: async () => [],
         create: async ({ data }: any) => {
           const created = { id: `slot-${createdSlots.length + 1}`, ...data };
           createdSlots.push(created);

@@ -10,6 +10,9 @@
     "lint": "eslint",
     "test": "vitest run",
     "test:demo-db": "tsx scripts/test-demo-course-db.ts",
+    "test:series-db": "tsx scripts/test-meeting-series-db.ts",
+    "test:institution-term-db": "tsx scripts/test-institution-term-db.ts",
+    "test:swap-placement-db": "tsx scripts/test-swap-placement-db.ts",
     "test:watch": "vitest",
     "db:generate": "npx prisma generate",
     "db:migrate": "npx prisma migrate dev",
@@ -19,7 +22,8 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "e2e": "playwright test",
-    "test:seed": "tsx scripts/seed-integration.ts"
+    "test:seed": "tsx scripts/seed-integration.ts",
+    "test:swap-exception-db": "SWAP_EXCEPTION_DB_TEST=1 vitest run scripts/swap-exception-placement-db.test.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.2",

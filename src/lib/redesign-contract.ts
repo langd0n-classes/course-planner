@@ -50,6 +50,7 @@ export type CalendarEventType =
   | "reading_day"
   | "finals_start"
   | "finals_end"
+  | "teaching_day_swap"
   | "other";
 export type SessionType = "lecture" | "lab";
 export type SessionStatus = "scheduled" | "canceled" | "moved";
@@ -121,6 +122,8 @@ export type InstitutionDto = {
   name: string;
   shortName: string | null;
   canonicalUri: string | null;
+  // Default IANA time zone for meeting times; null or absent when unset.
+  timeZone?: string | null;
   archivedAt: IsoDateTime | null;
 };
 
@@ -169,6 +172,10 @@ export type AcademicCalendarEventDto = {
   startsOn: IsoDate;
   endsOn: IsoDate;
   label: string;
+  // Institution term the event belongs to; null for calendar-wide events.
+  termName?: string | null;
+  // teaching_day_swap: weekday (0=Sunday..6=Saturday) whose meeting patterns apply on startsOn.
+  effectiveWeekday?: number | null;
   sourceUri: string | null;
 };
 export type UpsertAcademicCalendarEventRequest = {
@@ -176,6 +183,8 @@ export type UpsertAcademicCalendarEventRequest = {
   startsOn: IsoDate;
   endsOn: IsoDate;
   label: string;
+  termName?: string | null;
+  effectiveWeekday?: number | null;
   sourceUri?: string | null;
 };
 export type CreateAcademicCalendarVersionRequest = {
@@ -192,12 +201,14 @@ export type AcademicCalendarPeriodDto = {
   academicCalendarVersionId: Id;
   kind: AcademicCalendarPeriodKind;
   label: string;
+  termName?: string | null;
   startsOn: IsoDate;
   endsOn: IsoDate;
 };
 export type CreateAcademicCalendarPeriodRequest = {
   kind: AcademicCalendarPeriodKind;
   label: string;
+  termName?: string | null;
   startsOn: IsoDate;
   endsOn: IsoDate;
 };
@@ -209,6 +220,35 @@ export type GetAcademicCalendarVersionResponse = {
   periods: AcademicCalendarPeriodDto[];
 };
 export type CreateAcademicCalendarVersionResponse = GetAcademicCalendarVersionResponse;
+
+// ─── Named institution terms (shared by every course at an Institution) ──
+export type InstitutionTermDto = {
+  name: string;
+  academicCalendarId: Id;
+  academicCalendarName: string;
+  academicCalendarVersionId: Id;
+  version: number;
+  academicYear: string;
+  instructionalStart: IsoDate;
+  instructionalEnd: IsoDate;
+  finalsStart: IsoDate | null;
+  finalsEnd: IsoDate | null;
+  breaks: Array<{ id: Id; label: string; startsOn: IsoDate; endsOn: IsoDate }>;
+  holidays: Array<{ id: Id; label: string; startsOn: IsoDate; endsOn: IsoDate }>;
+  swaps: Array<{ id: Id; date: IsoDate; effectiveWeekday: number; label: string }>;
+};
+export type ListInstitutionTermsResponse = { terms: InstitutionTermDto[] };
+// Find a term by name or create it once; the response says which happened.
+export type FindOrCreateInstitutionTermRequest = {
+  name: string;
+  instructionalStart: IsoDate;
+  instructionalEnd: IsoDate;
+  finals?: { startsOn: IsoDate; endsOn: IsoDate } | null;
+  breaks?: Array<{ label: string; startsOn: IsoDate; endsOn: IsoDate }>;
+  holidays?: Array<{ label: string; startsOn: IsoDate; endsOn: IsoDate }>;
+  swaps?: Array<{ date: IsoDate; effectiveWeekday: number; label?: string | null }>;
+};
+export type FindOrCreateInstitutionTermResponse = { term: InstitutionTermDto; created: boolean };
 
 export type CourseDto = {
   id: Id;
@@ -632,6 +672,12 @@ export type TermDto = {
   // Academic Calendar version identity/apply flow exists. Tighten to
   // required once Term creation always pins a version.
   academicCalendarVersionId?: Id | null;
+  // Named institution term the Term was created from; null for saved-dates Terms.
+  institutionTermName?: string | null;
+  // Saved source of the Term's dates: the named institution term as stored in
+  // the pinned calendar version. Present on single-Term reads of Terms created
+  // from an institution term.
+  calendarSource?: InstitutionTermDto | null;
   code: string;
   name: string;
   startDate: IsoDate;
@@ -654,6 +700,26 @@ export type CreateTermRequest = {
   startDate: IsoDate;
   endDate: IsoDate;
   meetingPattern: MeetingPatternDto;
+};
+// Create a Term from a named institution term. The calendar version is pinned
+// when applied; the Term's dates come from the institution calendar.
+export type CreateInstitutionTermOfferingRequest = {
+  mode: "preview" | "apply";
+  courseId: Id;
+  institutionId: Id;
+  academicCalendarId: Id;
+  code: string;
+  name: string;
+  institutionTerm: { name: string; academicCalendarVersionId?: Id | null };
+  meetingPatterns: CreateTermMeetingPatternRequest[];
+};
+export type CreateTermMeetingPatternRequest = {
+  activityTypeVersionId: Id;
+  label?: string | null;
+  daysOfWeek: string[];
+  startTimeLocal: string;
+  endTimeLocal: string;
+  timeZone?: string | null;
 };
 export type ListTermsResponse = { terms: TermDto[] };
 export type TermCalendarSlotProvenanceDto = {
@@ -680,11 +746,25 @@ export type CalendarMaterializationConflictDto = {
   meetingRoleKey: string | null;
   message: string;
 };
+export type TermScheduleEffectDto = {
+  date: IsoDate;
+  label: string;
+  actualWeekday: number;
+  effectiveWeekday: number;
+  meets: string[];
+  gained: string[];
+  skipped: string[];
+  blockedBy: string | null;
+};
 export type CreateTermPreviewResponse = {
   kind: "preview";
   calendarSlotCandidates: CalendarSlotCandidateDto[];
   conflicts: CalendarMaterializationConflictDto[];
   warnings: string[];
+  // Present when the Term is created from an institution term.
+  calendarSource?: InstitutionTermDto;
+  scheduleEffects?: TermScheduleEffectDto[];
+  skippedMeetings?: Array<{ date: IsoDate; reason: string }>;
 };
 export type CreateTermApplyResponse = {
   kind: "applied";
@@ -751,11 +831,25 @@ export type CloneTermPreviewResponse = {
 export type CloneTermApplyResponse = { kind: "applied"; term: TermDto };
 export type CloneTermResponse = CloneTermPreviewResponse | CloneTermApplyResponse;
 
+// A persisted teaching-day swap behind a calendar slot. `actualDate` is the
+// slot's date; `effectiveWeekday` is the weekday whose meeting patterns apply.
+export type CalendarSlotTeachingDaySwapDto = {
+  sourceEventId: Id;
+  actualDate: IsoDate;
+  actualWeekday: number;
+  effectiveWeekday: number;
+  label: string;
+};
 export type CalendarSlotDto = {
   id: Id;
   termId: Id;
   academicCalendarEventId: Id | null;
   date: IsoDate;
+  // Weekday (0=Sunday..6=Saturday) whose meeting patterns apply on `date`:
+  // the swap's weekday, else the date's own weekday. The API always sends
+  // both fields; they are optional in the type so older fixtures stay valid.
+  effectiveWeekday?: number;
+  teachingDaySwap?: CalendarSlotTeachingDaySwapDto | null;
   slotType: SlotType;
   label: string | null;
   source: string | null;
@@ -763,7 +857,9 @@ export type CalendarSlotDto = {
   capacitySource: CapacitySource;
   capacityReason: string | null;
 };
-export type ListCalendarSlotsResponse = { calendarSlots: CalendarSlotDto[] };
+// `teachingDaySwaps` lists every swap in the Term's pinned calendar, including
+// dates with no class slot. Older servers omit it.
+export type ListCalendarSlotsResponse = { calendarSlots: CalendarSlotDto[]; teachingDaySwaps?: CalendarSlotTeachingDaySwapDto[] };
 export type UpdateCalendarSlotCapacityRequest = {
   instructionalCapacity: InstructionalCapacity;
   capacitySource: CapacitySource;
@@ -842,9 +938,16 @@ export type TermActivityDto = {
   activityId: Id;
   plannedActivityVersionId: Id;
   activityTypeVersionId: Id;
+  /** The Activity Type this version belongs to. Stable across versions; absent when the server did not join it. */
+  activityTypeId?: Id | null;
   adoptedLabel: string;
   termLearningModuleId: Id | null;
+  /** Position inside the Term Learning Module. It is not the meeting's series number. */
   ordinal: number | null;
+  /** The numbered series this meeting belongs to; null for coursework and assessments. */
+  meetingSeriesId?: Id | null;
+  /** The meeting's durable number in its series; null until the Term is activated. */
+  seriesNumber?: number | null;
   lifecycleState: string | null;
   plannedRevisionId: Id | null;
   deliveredRevisionId: Id | null;
@@ -1094,6 +1197,8 @@ export type TermMeetingPatternDto = {
   id: Id;
   termId: Id;
   activityTypeVersionId: Id;
+  /** The Activity Type of `activityTypeVersionId`; stable across versions. */
+  activityTypeId?: Id | null;
   label: string | null;
   daysOfWeek: string[];
   startTimeLocal: string;
@@ -1123,6 +1228,8 @@ export type TermCalendarExceptionDto = {
   termId: Id;
   action: TermCalendarExceptionAction;
   activityTypeVersionId: Id | null;
+  /** The Activity Type of `activityTypeVersionId`; stable across versions. */
+  activityTypeId?: Id | null;
   calendarSlotId: Id | null;
   targetDate: IsoDate | null;
   startsAt: IsoDateTime | null;

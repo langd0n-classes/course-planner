@@ -22,7 +22,8 @@ function buildCourseWorkspaceBackend(options?: {
   calendars?: AcademicCalendarDto[];
   learningModules?: Array<{ learningModule: LearningModuleDto; currentVersion: LearningModuleVersionDto }>;
   topics?: Array<{ topic: TopicDto; currentVersion: TopicVersionDto }>;
-  activityTypes?: Array<{ activityType: ActivityTypeDto; currentVersion: ActivityTypeVersionDto }>;
+  activityTypes?: Array<{ activityType: ActivityTypeDto; currentVersion: ActivityTypeVersionDto; olderVersions?: ActivityTypeVersionDto[] }>;
+  enabledTypeVersionIds?: string[];
 }) {
   const course: CourseDto = {
     id: "course-1",
@@ -282,8 +283,15 @@ function buildCourseWorkspaceBackend(options?: {
     listActivityTypes: vi.fn(async () => activityTypes.map((entry) => entry.activityType)),
     listActivityTypeVersions: vi.fn(async (activityTypeId: string) => {
       const entry = activityTypes.find((candidate) => candidate.activityType.id === activityTypeId);
-      return entry ? [entry.currentVersion] : [];
+      return entry ? [...(entry.olderVersions ?? []), entry.currentVersion] : [];
     }),
+    listCourseActivityTypeVersions: vi.fn(async () =>
+      (options?.enabledTypeVersionIds ?? activityTypes.map((entry) => entry.currentVersion.id)).map((activityTypeVersionId) => ({
+        courseId: course.id,
+        activityTypeVersionId,
+        enabledAt: "2026-01-01T00:00:00.000Z",
+      })),
+    ),
     createActivityType,
   };
 
@@ -576,7 +584,7 @@ describe("CourseWorkspacePage", () => {
       });
     });
 
-    await screen.findByText("Discussion");
+    await screen.findByRole("cell", { name: "Discussion" });
     expect(screen.getByText("meeting")).toBeInTheDocument();
     expect(screen.getByText("Historical version 1")).toBeInTheDocument();
   });

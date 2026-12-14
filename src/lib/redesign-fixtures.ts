@@ -363,6 +363,8 @@ export function createTermActivity(
     adoptedLabel: "Project 1: Data Visualization",
     termLearningModuleId: null,
     ordinal: 1,
+    meetingSeriesId: null,
+    seriesNumber: null,
     lifecycleState: "active",
     plannedRevisionId: TERM_ACTIVITY_REVISION_ID,
     deliveredRevisionId: TERM_ACTIVITY_REVISION_ID,

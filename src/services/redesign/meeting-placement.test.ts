@@ -40,6 +40,26 @@ const input = (
 });
 
 describe("planMeetingPlacement", () => {
+  it("uses the effective weekday's patterns on a teaching-day swap", () => {
+    const pattern = (type: string, day: string, start: string) => ({
+      activityTypeVersionId: type, daysOfWeek: [day], startTimeLocal: start, endTimeLocal: null,
+      timeZone: "America/New_York", startsOn: "2027-02-01", endsOn: "2027-02-28",
+    });
+    const typed = (id: string, type: string) => ({ ...meeting(id), activityTypeVersionId: type });
+    const plan = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [typed("lecture", "lec"), typed("lab", "lab")],
+      // 2027-02-16 is a Tuesday that follows Monday.
+      slots: [{ ...slot("2027-02-16"), effectiveWeekday: 1 }, slot("2027-02-23")],
+      patterns: [pattern("lec", "monday", "09:00"), pattern("lab", "tuesday", "14:00")],
+      defaultMeetingTime: null,
+    }));
+    expect(plan.placements.map((p) => [p.termActivityId, p.date, p.startsAt.toISOString()])).toEqual([
+      ["lecture", "2027-02-16", "2027-02-16T14:00:00.000Z"],
+      ["lab", "2027-02-23", "2027-02-23T19:00:00.000Z"],
+    ]);
+  });
+
   it("reports meetings beyond capacity", () => {
     const result = planMeetingPlacement(input({ slots: [slot("2026-03-06")] }));
     expect(result.placements).toHaveLength(1);
@@ -385,4 +405,195 @@ it("frees a delivered meeting's stale slot after a move", () => {
 it("excludes past dates using the injected clock in the meeting zone", () => {
   const result = planMeetingPlacement(input({ now: () => new Date("2026-03-10T01:00:00Z") }));
   expect(result.placements.map(p => p.date)).toEqual(["2026-03-09"]);
+});
+
+describe("a meeting that fits two zones", () => {
+  const zonePattern = (day: string, start: string, timeZone: string) => ({
+    activityTypeVersionId: "type", daysOfWeek: [day], startTimeLocal: start, endTimeLocal: null,
+    timeZone, startsOn: "2027-02-01", endsOn: "2027-02-28",
+  });
+  // 2027-02-16 is a Tuesday that follows Monday. 22:30 there is 16:30 on Wednesday 02-17 in Auckland.
+  const setup = (saved: string) => planMeetingPlacement(input({
+    now: () => new Date("2027-02-10T12:00:00Z"),
+    meetings: [
+      { ...meeting("held"), deliveredRevisionId: "d", calendarSlotId: saved, startsAt: "2027-02-17T03:30:00Z" },
+      meeting("next"),
+    ],
+    slots: [{ ...slot("2027-02-16"), effectiveWeekday: 1 }, slot("2027-02-17")],
+    patterns: [zonePattern("monday", "22:30", "America/New_York"), zonePattern("wednesday", "16:30", "Pacific/Auckland")],
+    defaultMeetingTime: null,
+  }));
+
+  it("occupies only its saved date, so the other matching day stays open", () => {
+    expect(setup("2027-02-16").placements.map((p) => [p.termActivityId, p.date])).toEqual([["next", "2027-02-17"]]);
+  });
+
+  it("occupies the other saved date when that is the saved one", () => {
+    expect(setup("2027-02-17").placements.map((p) => [p.termActivityId, p.date])).toEqual([["next", "2027-02-16"]]);
+  });
+});
+
+describe("a saved slot whose date no longer fits a pattern", () => {
+  const zonePattern = (day: string, start: string, timeZone: string) => ({
+    activityTypeVersionId: "type", daysOfWeek: [day], startTimeLocal: start, endTimeLocal: null,
+    timeZone, startsOn: "2027-02-01", endsOn: "2027-03-31",
+  });
+  // The instant is Tuesday 02-16 22:30 in New York and Wednesday 02-17 16:30 in Auckland.
+  const setup = (tuesdayFollows: number, saved: string | null, startsAt: string | null = "2027-02-17T03:30:00Z") => planMeetingPlacement(input({
+    now: () => new Date("2027-02-10T12:00:00Z"),
+    meetings: [
+      { ...meeting("held"), deliveredRevisionId: "d", calendarSlotId: saved, startsAt },
+      meeting("next"),
+    ],
+    slots: [{ ...slot("2027-02-16"), effectiveWeekday: tuesdayFollows }, slot("2027-02-17"), slot("2027-02-24")],
+    patterns: [zonePattern("monday", "22:30", "America/New_York"), zonePattern("wednesday", "16:30", "Pacific/Auckland")],
+    defaultMeetingTime: null,
+  }));
+
+  it("occupies the date the calendar shows, not the stale saved date", () => {
+    // Tuesday follows Saturday: only the Auckland pattern fits, so the calendar shows Wednesday.
+    const result = setup(6, "2027-02-16");
+    expect(result.placements.map((p) => [p.termActivityId, p.date])).toEqual([["next", "2027-02-24"]]);
+    expect(result.emptySlots.map((s) => s.date)).toEqual(["2027-02-16"]);
+  });
+
+  it("still prefers the saved slot when both patterns fit", () => {
+    expect(setup(1, "2027-02-16").placements.map((p) => p.date)).toEqual(["2027-02-17"]);
+  });
+
+  it("keeps a slot with no start time on its saved date", () => {
+    expect(setup(1, "2027-02-17", null).placements.map((p) => p.date)).toEqual(["2027-02-16"]);
+  });
+
+  it("uses a pinned swap without a slot when resolving where a meeting already falls", () => {
+    const result = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [
+        { ...meeting("held"), startsAt: "2027-02-17T03:30:00Z" },
+        meeting("next"),
+      ],
+      slots: [slot("2027-02-17")],
+      teachingDaySwaps: new Map([["2027-02-16", 1]]),
+      patterns: [zonePattern("monday", "22:30", "America/New_York"), zonePattern("wednesday", "16:30", "Pacific/Auckland")],
+      defaultMeetingTime: null,
+    }));
+    expect(result.placements.map((p) => [p.termActivityId, p.date])).toEqual([["next", "2027-02-17"]]);
+  });
+
+  it("uses a pattern from another version of the same type to resolve occupancy", () => {
+    const result = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [
+        { ...meeting("held"), activityTypeId: "lecture", activityTypeVersionId: "old", startsAt: "2027-02-16T20:00:00Z" },
+        { ...meeting("next"), activityTypeId: "lecture" },
+      ],
+      slots: [slot("2027-02-17")],
+      patterns: [{ ...zonePattern("wednesday", "16:30", "Pacific/Auckland"), activityTypeId: "lecture" }],
+      defaultMeetingTime: null,
+    }));
+    expect(result.placements).toEqual([]);
+    expect(result.emptySlots).toEqual([]);
+  });
+
+  it("uses the Term zone when the type has no pattern", () => {
+    const result = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [
+        { ...meeting("held"), activityTypeVersionId: "lab", startsAt: "2027-02-17T03:30:00Z" },
+      ],
+      slots: [slot("2027-02-16"), slot("2027-02-17")],
+      patterns: [zonePattern("monday", "22:30", "America/New_York")],
+      defaultMeetingTime: null,
+    }));
+    expect(result.emptySlots.map((s) => s.date)).toEqual(["2027-02-17"]);
+  });
+});
+
+describe("a preset zone that differs from the Term zone", () => {
+  // The instant is Tuesday 02-16 22:30 in New York and Wednesday 02-17 16:30 in Auckland.
+  const lectureAuckland = {
+    activityTypeVersionId: "lecture", daysOfWeek: ["wednesday"], startTimeLocal: "16:30", endTimeLocal: null,
+    timeZone: "Pacific/Auckland", startsOn: "2027-02-01", endsOn: "2027-03-31",
+  };
+  const lab = (id: string) => ({ ...meeting(id), activityTypeVersionId: "lab" });
+  const setup = (preset: typeof time | null) => planMeetingPlacement(input({
+    now: () => new Date("2027-02-10T12:00:00Z"),
+    meetings: [
+      { ...lab("held"), deliveredRevisionId: "d", calendarSlotId: "2027-02-16", startsAt: "2027-02-17T03:30:00Z" },
+      lab("next"),
+    ],
+    slots: [slot("2027-02-16"), slot("2027-02-17"), slot("2027-02-24")],
+    patterns: [lectureAuckland],
+    defaultMeetingTime: preset,
+    term: { startDate: "2027-02-01", endDate: "2027-03-31" },
+  }));
+  const nyPreset = { startTimeLocal: "22:30", endTimeLocal: null, timeZone: "America/New_York" };
+
+  it("reads the existing meeting through the preset pattern Apply would save", () => {
+    // Tuesday and Wednesday are both class days, so the saved pattern holds both weekdays.
+    const result = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [
+        { ...lab("held"), deliveredRevisionId: "d", startsAt: "2027-02-17T03:30:00Z" },
+        lab("next"),
+      ],
+      slots: [slot("2027-02-16"), slot("2027-02-17")],
+      patterns: [lectureAuckland],
+      defaultMeetingTime: nyPreset,
+      term: { startDate: "2027-02-01", endDate: "2027-03-31" },
+    }));
+    expect(result.placements.map((p) => [p.termActivityId, p.date])).toEqual([["next", "2027-02-17"]]);
+  });
+
+  it("keeps the Term-zone result when there is no preset", () => {
+    expect(setup(null).missingMeetingTime).toBe(true);
+  });
+
+  it("does not assume a pattern for a type that places nothing", () => {
+    const result = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [{ ...lab("held"), deliveredRevisionId: "d", startsAt: "2027-02-17T03:30:00Z" }],
+      slots: [slot("2027-02-16"), slot("2027-02-17")],
+      patterns: [lectureAuckland],
+      defaultMeetingTime: nyPreset,
+    }));
+    expect(result.placements).toEqual([]);
+    expect(result.emptySlots.map((s) => s.date)).toEqual(["2027-02-16"]);
+  });
+
+  it("leaves a meeting unplaced when its only slot would be occupied after saving the preset", () => {
+    const result = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [
+        { ...lab("held"), deliveredRevisionId: "d", startsAt: "2027-02-17T03:30:00Z" },
+        lab("next"),
+      ],
+      slots: [slot("2027-02-16")],
+      patterns: [lectureAuckland],
+      defaultMeetingTime: nyPreset,
+      term: { startDate: "2027-02-01", endDate: "2027-03-31" },
+    }));
+    expect(result.placements).toEqual([]);
+    expect(result.unplacedMeetings).toEqual([{ termActivityId: "next", reason: "no_slot_left" }]);
+    expect(result.emptySlots.map((s) => s.date)).toEqual(["2027-02-16"]);
+  });
+
+  it.each([
+    ["a-preset", "2027-02-17"],
+    ["z-preset", "2027-02-16"],
+  ])("uses the persisted pattern order for a prospective pattern with id %s", (presetId, date) => {
+    const result = planMeetingPlacement(input({
+      now: () => new Date("2027-02-10T12:00:00Z"),
+      meetings: [
+        { ...lab("held"), activityTypeId: "lab", startsAt: "2027-02-17T03:30:00Z" },
+        { ...lab("next"), activityTypeId: "lab", activityTypeVersionId: "lab-v2" },
+      ],
+      slots: [slot("2027-02-16"), slot("2027-02-17")],
+      patterns: [{ ...lectureAuckland, id: "m-existing", activityTypeId: "lab", activityTypeVersionId: "lab" }],
+      defaultMeetingTime: nyPreset,
+      term: { startDate: "2027-02-01", endDate: "2027-03-31" },
+      presetPatternId: () => presetId,
+    }));
+    expect(result.placements.map((placement) => placement.date)).toEqual([date]);
+  });
 });

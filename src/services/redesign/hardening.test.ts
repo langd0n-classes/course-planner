@@ -178,3 +178,49 @@ it("calendar apply preserves retained slot identities and unrelated stored patte
   expect(tx.calendarSlot.update).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "retained" } }));
   expect(tx.calendarSlot.createMany.mock.calls[0][0].data).toHaveLength(399);
 });
+
+describe("a Term pinned to an institution term", () => {
+  const pinned = (term: any) => Object.assign(term, { institutionTermName: "Fall 2026", academicCalendarVersionId: "v1" });
+
+  it("rejects changes to the calendar identity and the inherited dates without a rebind", async () => {
+    const { db, tx, term } = fixture();
+    pinned(term);
+    tx.term.findUnique.mockImplementation(async ({ where }: any) => (where.id ? term : null));
+    await expect(updateTerm(db, "source", { instructorId: "i", startDate: new Date("2026-01-08") })).rejects.toThrow(/pinned to institution term "Fall 2026".*startDate is owned by that source/);
+    await expect(updateTerm(db, "source", { instructorId: "i", endDate: new Date("2026-04-01") })).rejects.toThrow(/endDate/);
+    await expect(updateTerm(db, "source", { instructorId: "i", academicCalendarId: "other-calendar" })).rejects.toThrow(/academicCalendarId/);
+    await expect(updateTerm(db, "source", { instructorId: "i", startDate: "2026-01-08", endDate: "2026-04-01", academicCalendarId: "other" })).rejects.toThrow(/academicCalendarId, startDate, endDate are owned by that source/);
+    expect(tx.term.update).not.toHaveBeenCalled();
+  });
+
+  it("still allows renaming and an unchanged resubmission of the same dates and calendar", async () => {
+    const { db, tx, term } = fixture();
+    pinned(term);
+    tx.term.findUnique.mockImplementation(async ({ where }: any) => (where.id ? term : null));
+    await expect(updateTerm(db, "source", { instructorId: "i", name: "Renamed" })).resolves.toMatchObject({ name: "Renamed" });
+    await expect(
+      updateTerm(db, "source", { instructorId: "i", academicCalendarId: term.academicCalendarId, startDate: "2026-01-01", endDate: "2026-05-01" }),
+    ).resolves.toBeDefined();
+  });
+
+  it("keeps the existing date edit path for a legacy saved-date Term", async () => {
+    const { db, tx, term } = fixture();
+    tx.term.findUnique.mockImplementation(async ({ where }: any) => (where.id ? term : null));
+    await expect(updateTerm(db, "source", { instructorId: "i", startDate: new Date("2026-01-08") })).resolves.toBeDefined();
+    expect(tx.term.update).toHaveBeenCalled();
+  });
+});
+it("legacy materialization gives a swap date the swapped weekday's roles and keeps the swap event", async () => {
+  const { tx } = fixture();
+  // Tuesday 2026-01-06 follows the Monday schedule; the course meets Mondays only.
+  tx.academicCalendarEvent.findMany.mockResolvedValue([
+    { id: "swap-1", eventType: "teaching_day_swap", startsOn: new Date("2026-01-06"), endsOn: new Date("2026-01-06"), label: "Monday schedule", effectiveWeekday: 1 },
+  ]);
+  const preview = await previewCalendarMaterialization(tx, { ...input, startDate: new Date("2026-01-05"), endDate: new Date("2026-01-13") });
+  const classDays = preview.candidates.filter((candidate) => candidate.slotType === "class_day");
+  expect(classDays.map((candidate) => candidate.date.toISOString().slice(0, 10))).toEqual(["2026-01-05", "2026-01-06", "2026-01-12"]);
+  expect(classDays[1]!.academicCalendarEventId).toBe("swap-1");
+  expect(classDays[0]!.academicCalendarEventId).toBeNull();
+  // Clone and creation read dates from this map, so the swap date counts as a Monday meeting.
+  expect([...preview.classDayDatesByRoleKey.values()][0]!.map((date) => date.toISOString().slice(0, 10))).toEqual(["2026-01-05", "2026-01-06", "2026-01-12"]);
+});

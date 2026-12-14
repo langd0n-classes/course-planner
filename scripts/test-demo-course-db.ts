@@ -18,10 +18,27 @@ async function main() {
     const other = await db.instructor.create({ data: { email: `other-${runId}@example.test`, name: "Other" } });
     const owner = await db.instructor.create({ data: { email: `owner-${runId}@example.test`, name: "Owner" } });
     await loadDemoCourse(db, other.id, undefined, today);
-    const otherBefore = await db.instructor.findUniqueOrThrow({
+    const readOtherInstructor = () => db.instructor.findUniqueOrThrow({
       where: { id: other.id },
-      include: { courses: { include: { terms: { include: { activities: true, calendarSlots: true, learningModules: true } }, activities: true, learningModules: true } } },
+      include: {
+        courses: {
+          orderBy: { id: "asc" },
+          include: {
+            terms: {
+              orderBy: { id: "asc" },
+              include: {
+                activities: { orderBy: { id: "asc" } },
+                calendarSlots: { orderBy: { id: "asc" } },
+                learningModules: { orderBy: { id: "asc" } },
+              },
+            },
+            activities: { orderBy: { id: "asc" } },
+            learningModules: { orderBy: { id: "asc" } },
+          },
+        },
+      },
     });
+    const otherBefore = await readOtherInstructor();
     const otherTypesBefore = await db.activityType.count({ where: { instructorId: other.id } });
 
     const first = await loadDemoCourse(db, owner.id, undefined, today);
@@ -128,6 +145,8 @@ async function main() {
         const lectureVersion = versions.find(version => version.meetingDetail)!;
         const labType = await tx.activityType.create({ data: { instructorId: owner.id, behaviorFamily: "meeting" } });
         const labTypeVersion = await tx.activityTypeVersion.create({ data: { activityTypeId: labType.id, revision: 1, label: "Lab", createdByInstructorId: owner.id } });
+        // A submitted meeting pattern needs a version the Course has enabled.
+        await tx.courseActivityTypeVersion.create({ data: { courseId: currentTerm.courseId, activityTypeVersionId: labTypeVersion.id } });
         const testDb = { $transaction: async <T>(fn: (client: typeof tx) => Promise<T>) => fn(tx) };
         const pattern = (activityTypeVersionId: string, label: string, daysOfWeek: string[]) => ({
           activityTypeVersionId, label, daysOfWeek, startTimeLocal: "09:00", endTimeLocal: "10:00",
@@ -298,10 +317,7 @@ async function main() {
     );
     assert.ok(laterTerms.find((term) => term.code === laterCurrent.code)!.activities.length > 0);
     assert.equal(await db.course.count({ where: { instructorId: owner.id } }), 1);
-    const otherAfter = await db.instructor.findUniqueOrThrow({
-      where: { id: other.id },
-      include: { courses: { include: { terms: { include: { activities: true, calendarSlots: true, learningModules: true } }, activities: true, learningModules: true } } },
-    });
+    const otherAfter = await readOtherInstructor();
     assert.deepEqual(otherAfter, otherBefore);
     assert.equal(await db.activityType.count({ where: { instructorId: other.id } }), otherTypesBefore);
 

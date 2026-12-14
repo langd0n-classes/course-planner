@@ -1,4 +1,6 @@
-import { effectiveRevision, localDate } from "./term-revision-rules";
+import { effectiveRevision } from "./term-revision-rules";
+import { resolveMeetingZone, type ZonePattern } from "./meeting-zone";
+import { effectiveWeekdayMap } from "./term-calendar";
 import type { ActivityDto, ActivityVersionDto, CreateActivityRequest, UpsertActivityVersionRequest, CourseEffortSizeDto, CourseEffortPartKindDto, CourseEffortSizeRequest, CourseEffortPartKindRequest, TermActivityDto, TermActivityRevisionDto, TermActivityRevisionPreviewRequest, TermActivityRevisionApplyRequest } from "./redesign-contract";
 import { effectiveEffort, validateEffort } from "./effort";
 import {
@@ -1158,7 +1160,7 @@ function seedMockEffort(courseId: Id, termId: Id) {
       archivedAt: null,
     });
     store.activityVersions.set(versionId, version);
-    store.termActivities.set(termActivityId, { id: termActivityId, termId, courseId, activityId, plannedActivityVersionId: versionId, activityTypeVersionId: version.activityTypeVersionId, adoptedLabel: version.title, termLearningModuleId: null, ordinal: null, lifecycleState: null, plannedRevisionId: revisionId, deliveredRevisionId: null, archivedAt: null });
+    store.termActivities.set(termActivityId, { id: termActivityId, termId, courseId, activityId, plannedActivityVersionId: versionId, activityTypeVersionId: version.activityTypeVersionId, adoptedLabel: version.title, termLearningModuleId: null, ordinal: null, meetingSeriesId: null, seriesNumber: null, lifecycleState: null, plannedRevisionId: revisionId, deliveredRevisionId: null, archivedAt: null });
     store.termActivityRevisions.set(revisionId, { id: revisionId, termActivityId, revision: 1, baseActivityVersionId: versionId, baseEffort: range, effectiveEffort: effectiveEffort(range, null), title: version.title, summary: null, changeReason: null, createdByInstructorId: INSTRUCTOR_ID, createdAt: now(), detail: family === "coursework" ? { behaviorFamily: family, lifecycleState: null, deliveryNotes: null, effortMinMinutes: null, effortMaxMinutes: null } : { behaviorFamily: family, modality: null, lifecycleState: null, deliveryNotes: null, effortMinMinutes: null, effortMaxMinutes: null }, topicActions: [], milestones: [] });
   }
 }
@@ -1330,8 +1332,26 @@ export function previewTermActivityRevision(
   );
   if (detail.behaviorFamily === "meeting" && detail.startsAt &&
       (current?.detail.behaviorFamily !== "meeting" || detail.startsAt !== current.detail.startsAt)) {
-    const zone = getTerm(activity.termId).meetingPatterns?.[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const date = localDate(detail.startsAt, zone);
+    const patterns = getTerm(activity.termId).meetingPatterns ?? [];
+    const typeKeys = new Map(patterns.map((pattern) => [pattern.activityTypeVersionId, pattern.activityTypeId ?? `version:${pattern.activityTypeVersionId}`]));
+    const zonePatterns: ZonePattern[] = patterns.map((pattern) => ({
+      id: pattern.id,
+      typeKey: typeKeys.get(pattern.activityTypeVersionId)!,
+      daysOfWeek: pattern.daysOfWeek,
+      startsOn: pattern.startsOn,
+      endsOn: pattern.endsOn,
+      timeZone: pattern.timeZone,
+    }));
+    const chosenSlotId = detail.behaviorFamily === "meeting" ? detail.calendarSlotId : null;
+    const chosenSlotDate = chosenSlotId ? (listCalendarSlots(activity.termId).find(slot => slot.id === chosenSlotId)?.date.slice(0, 10) ?? null) : null;
+    const date = resolveMeetingZone({
+      typeKey: typeKeys.get(activity.activityTypeVersionId) ?? `version:${activity.activityTypeVersionId}`,
+      patterns: zonePatterns,
+      termTimeZone: patterns[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      startsAt: detail.startsAt,
+      effectiveWeekdays: effectiveWeekdayMap(listCalendarSlots(activity.termId)),
+      preferDate: chosenSlotDate,
+    }).date;
     detail = { ...detail, calendarSlotId: listCalendarSlots(activity.termId).find(slot => slot.date.slice(0, 10) === date)?.id ?? null };
   }
   const effective =

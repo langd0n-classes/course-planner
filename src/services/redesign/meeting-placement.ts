@@ -1,4 +1,5 @@
 import { dateOnly, isUndatedMeeting, localDate } from "@/lib/term-revision-rules";
+import { resolveMeetingZone, type ZonePattern } from "@/lib/meeting-zone";
 import { DomainInvariantError } from "./errors";
 
 export type DefaultMeetingTime = {
@@ -9,6 +10,8 @@ export type DefaultMeetingTime = {
 type Meeting = {
   termActivityId: string;
   activityTypeVersionId: string;
+  /** Stable type identity across versions; date resolution uses it. */
+  activityTypeId?: string | null;
   termLearningModuleSequence: number | null;
   ordinal: number | null;
   createdAt: Date | string;
@@ -22,15 +25,24 @@ type Meeting = {
 export type MeetingPlacementInput = {
   now?: () => Date;
   meetings: Meeting[];
-  slots: { id: string; date: string; slotType: string }[];
+  /** `effectiveWeekday` (0=Sunday) is set on a teaching-day swap date; it follows that weekday's patterns. */
+  slots: { id: string; date: string; slotType: string; effectiveWeekday?: number | null }[];
+  /** Pinned swaps can apply to dates without a slot. Weekdays are 0=Sunday. */
+  teachingDaySwaps?: ReadonlyMap<string, number>;
   patterns: (DefaultMeetingTime & {
+    id?: string;
     activityTypeVersionId: string;
+    activityTypeId?: string | null;
     daysOfWeek: string[];
     startsOn: Date | string;
     endsOn: Date | string;
   })[];
   cancelExceptions: { date: string; activityTypeVersionId: string | null }[];
   defaultMeetingTime: DefaultMeetingTime | null;
+  /** Date range of the patterns Apply saves from the preset. Without it, the range is unbounded. */
+  term?: { startDate: Date | string; endDate: Date | string };
+  /** Use Apply's pattern identity for date-resolution ties during preview. */
+  presetPatternId?: (activityTypeVersionId: string) => string;
 };
 const DAYS = [
   "sunday",
@@ -110,8 +122,49 @@ export function localInstant(date: string, time: string, timeZone: string) {
   return new Date(Math.min(...candidates));
 }
 
+/** Weekday names Apply saves for a preset pattern: the weekday each class day follows. */
+export function presetPatternDays(
+  slotDates: string[],
+  effectiveWeekdayOf: (date: string) => number | null | undefined,
+) {
+  const weekdays = new Set(
+    slotDates.map(
+      (date) =>
+        effectiveWeekdayOf(date) ?? new Date(`${date}T12:00:00Z`).getUTCDay(),
+    ),
+  );
+  return DAYS.filter((_, index) => weekdays.has(index));
+}
+
+/**
+ * Plans placement. A type with no pattern gets one from the request preset
+ * when Apply places it, so existing meetings of that type are read through the
+ * pattern Apply would save. Remove a prospective pattern when its type has
+ * no safe placement. Exclude that type on subsequent passes so the planner
+ * cannot offer a slot that becomes occupied when Apply saves the pattern.
+ */
 export function planMeetingPlacement(input: MeetingPlacementInput) {
+  const versionByMeeting = new Map(
+    input.meetings.map((meeting) => [meeting.termActivityId, meeting.activityTypeVersionId]),
+  );
   const now = (input.now ?? (() => new Date()))();
+  let assumed: ReadonlySet<string> | null = null;
+  while (true) {
+    const { prospectiveVersions, ...plan } = planPass(input, assumed, now);
+    const placed = new Set(plan.placements.map(
+      (placement) => versionByMeeting.get(placement.termActivityId),
+    ));
+    const remaining = new Set([...prospectiveVersions].filter((version) => placed.has(version)));
+    if (remaining.size === prospectiveVersions.size) return plan;
+    assumed = remaining;
+  }
+}
+
+function planPass(
+  input: MeetingPlacementInput,
+  assumed: ReadonlySet<string> | null,
+  now: Date,
+) {
   input.patterns.forEach(validateTime);
   if (input.defaultMeetingTime) validateTime(input.defaultMeetingTime);
   const placements: {
@@ -141,35 +194,107 @@ export function planMeetingPlacement(input: MeetingPlacementInput) {
     );
   const patternsFor = (type: string) =>
     input.patterns.filter((p) => p.activityTypeVersionId === type);
+  const swapWeekday = new Map(
+    input.slots.flatMap((s) =>
+      s.effectiveWeekday === null || s.effectiveWeekday === undefined
+        ? []
+        : [[s.date, s.effectiveWeekday] as const],
+    ),
+  );
+  for (const [date, weekday] of input.teachingDaySwaps ?? []) {
+    swapWeekday.set(date, weekday);
+  }
   const timeFor = (type: string, date: string) => {
+    const weekday = swapWeekday.get(date) ?? new Date(`${date}T12:00:00Z`).getUTCDay();
     const patterns = patternsFor(type);
     return patterns.length
       ? (patterns.find(
           (p) =>
             date >= dateOnly(p.startsOn) &&
             date <= dateOnly(p.endsOn) &&
-            p.daysOfWeek.includes(
-              DAYS[new Date(`${date}T12:00:00Z`).getUTCDay()],
-            ),
+            p.daysOfWeek.includes(DAYS[weekday]),
         ) ?? null)
       : input.defaultMeetingTime;
   };
-  const holds = (meeting: Meeting, slot: (typeof slots)[number]) => {
-    const time = timeFor(meeting.activityTypeVersionId, slot.date);
-    // A dated meeting outside its current pattern still occupies its local date.
-    const zones = time
-      ? [time.timeZone]
-      : patternsFor(meeting.activityTypeVersionId).map((p) => p.timeZone);
-    if (meeting.calendarSlotId === slot.id && (!meeting.startsAt ||
-      localDate(meeting.startsAt, zones[0]) === slot.date)) return true;
-    return Boolean(
-      meeting.startsAt &&
-      zones.some((zone) => localDate(meeting.startsAt!, zone) === slot.date),
+  // A dated meeting occupies the one date the calendar shows it on, from the
+  // shared zone resolver with the calendar's type identity, pattern order,
+  // Term zone, effective weekdays and saved-slot preference.
+  const typeKeyOf = (typeId: string | null | undefined, versionId: string) =>
+    typeId ?? `version:${versionId}`;
+  const zonePatterns: ZonePattern[] = input.patterns.map((p, index) => ({
+    id: p.id ?? String(index).padStart(8, "0"),
+    typeKey: typeKeyOf(p.activityTypeId, p.activityTypeVersionId),
+    daysOfWeek: p.daysOfWeek,
+    startsOn: dateOnly(p.startsOn),
+    endsOn: dateOnly(p.endsOn),
+    timeZone: p.timeZone,
+  }));
+  // Types whose undated meetings Apply places with the preset get a pattern
+  // for the preset zone, so their existing meetings resolve through it.
+  const prospectiveVersions = new Set<string>();
+  if (input.defaultMeetingTime) {
+    const hasPattern = (version: string) => patternsFor(version).length > 0;
+    const candidates = new Map<string, string | null | undefined>();
+    for (const m of meetings) {
+      if (
+        m.termLearningModuleSequence !== null &&
+        isUndatedMeeting({ delivered: m.deliveredRevisionId, planned: m }) &&
+        !hasPattern(m.activityTypeVersionId)
+      )
+        candidates.set(m.activityTypeVersionId, m.activityTypeId);
+    }
+    const days = presetPatternDays(
+      slots.map((s) => s.date),
+      (date) => swapWeekday.get(date),
     );
-  };
-  const occupied = new Set(
-    slots.filter((s) => dated.some((m) => holds(m, s))).map((s) => s.id),
+    for (const [version, typeId] of candidates) {
+      if (assumed && !assumed.has(version)) continue;
+      prospectiveVersions.add(version);
+      zonePatterns.push({
+        id: input.presetPatternId?.(version) ?? `preset:${version}`,
+        typeKey: typeKeyOf(typeId, version),
+        daysOfWeek: days,
+        startsOn: input.term ? dateOnly(input.term.startDate) : "0000-01-01",
+        endsOn: input.term ? dateOnly(input.term.endDate) : "9999-12-31",
+        timeZone: input.defaultMeetingTime.timeZone,
+      });
+    }
+  }
+  const termTimeZone = [...zonePatterns].sort(
+    (a, b) => a.startsOn.localeCompare(b.startsOn) || a.id.localeCompare(b.id),
+  )[0]?.timeZone ?? input.defaultMeetingTime?.timeZone ?? "UTC";
+  // Monday-first, as resolveMeetingZone expects.
+  const effectiveWeekdays = new Map(
+    [...swapWeekday].map(([date, weekday]) => [date, (weekday + 6) % 7] as const),
   );
+  const slotDateById = new Map(input.slots.map((s) => [s.id, s.date]));
+  const occupiedDates = new Set<string>();
+  const occupiedByType = new Map<string, Set<string>>();
+  const reserveDate = (typeKey: string, date: string) => {
+    occupiedDates.add(date);
+    const dates = occupiedByType.get(typeKey) ?? new Set<string>();
+    dates.add(date);
+    occupiedByType.set(typeKey, dates);
+  };
+  for (const meeting of dated) {
+    const slotDate = meeting.calendarSlotId
+      ? (slotDateById.get(meeting.calendarSlotId) ?? null)
+      : null;
+    const startsAt = meeting.startsAt
+      ? new Date(meeting.startsAt).toISOString()
+      : null;
+    const typeKey = typeKeyOf(meeting.activityTypeId, meeting.activityTypeVersionId);
+    const { date } = resolveMeetingZone({
+      typeKey,
+      patterns: zonePatterns,
+      termTimeZone,
+      startsAt,
+      date: slotDate,
+      effectiveWeekdays,
+      preferDate: slotDate,
+    });
+    if (date) reserveDate(typeKey, date);
+  }
   const groups = new Map<string, Meeting[]>();
   for (const meeting of meetings.filter(
     (m) => isUndatedMeeting({ delivered: m.deliveredRevisionId, planned: m }),
@@ -200,12 +325,20 @@ export function planMeetingPlacement(input: MeetingPlacementInput) {
       missingMeetingTime = true;
       continue;
     }
+    if (!patternsFor(type).length && assumed && !assumed.has(type)) {
+      unplacedMeetings.push(...group.map((meeting) => ({
+        termActivityId: meeting.termActivityId,
+        reason: "no_slot_left" as const,
+      })));
+      continue;
+    }
+    const typeKey = typeKeyOf(group[0].activityTypeId, type);
     const eligible = slots.filter(
       (s) =>
         timeFor(type, s.date) &&
         s.date >= localDate(now, timeFor(type, s.date)!.timeZone)! &&
         !canceled(s.date, type) &&
-        !dated.some((m) => m.activityTypeVersionId === type && holds(m, s)),
+        !occupiedByType.get(typeKey)?.has(s.date),
     );
     group.forEach((meeting, index) => {
       const slot = eligible[index];
@@ -238,7 +371,7 @@ export function planMeetingPlacement(input: MeetingPlacementInput) {
         endsAt,
         timeZone: time.timeZone,
       });
-      occupied.add(slot.id);
+      reserveDate(typeKey, slot.date);
     });
   }
   placements.sort(
@@ -251,9 +384,10 @@ export function planMeetingPlacement(input: MeetingPlacementInput) {
     placements,
     unplacedMeetings,
     emptySlots: slots
-      .filter((s) => !occupied.has(s.id) && !canceled(s.date, null))
+      .filter((s) => !occupiedDates.has(s.date) && !canceled(s.date, null))
       .map((s) => ({ calendarSlotId: s.id, date: s.date })),
     alreadyDatedCount: dated.length,
     missingMeetingTime,
+    prospectiveVersions,
   };
 }

@@ -1,0 +1,443 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setMockBackend } from "@/lib/redesign-api-client";
+import type { CalendarSlotDto, CourseDto, TermDto, TermMeetingPatternDto } from "@/lib/redesign-contract";
+import { createMeetingRevisionDetail, createTermActivity, createTermActivityRevision } from "@/lib/redesign-fixtures";
+import TermCalendar from "./TermCalendar";
+
+const ZONE = "America/New_York";
+const LECTURE = "type-lecture";
+const LAB = "type-lab";
+
+const course = { id: "course-1", number: "DS 100", title: "Data Science" } as CourseDto;
+
+function term(overrides: Partial<TermDto> = {}): TermDto {
+  const patterns: TermMeetingPatternDto[] = [LECTURE, LAB].map((type) => ({
+    id: `p-${type}`, termId: "term-1", activityTypeVersionId: type, label: type === LAB ? "Lab" : "Lecture",
+    daysOfWeek: type === LAB ? ["tuesday"] : ["tuesday", "thursday"], startTimeLocal: "10:00", endTimeLocal: "11:00",
+    timeZone: ZONE, startsOn: "2026-02-02", endsOn: "2026-03-31",
+  }));
+  return {
+    id: "term-1", courseId: "course-1", institutionId: "i", academicCalendarId: "c", code: "SP26", name: "Spring 2026",
+    startDate: "2026-02-02", endDate: "2026-03-31", meetingPattern: null, meetingPatterns: patterns, status: "active",
+    closedAt: null, clonedFromId: null, archivedAt: null, ...overrides,
+  };
+}
+
+const slots: CalendarSlotDto[] = ["2026-02-03", "2026-02-05", "2026-02-10", "2026-02-12"].map((date) => ({
+  id: `slot-${date}`, termId: "term-1", academicCalendarEventId: null, date, slotType: "class_day", label: null,
+  source: null, instructionalCapacity: "normal", capacitySource: "baseline", capacityReason: null,
+}));
+
+/** `number` is the stored series number; every lecture has module ordinal 1, so a label cannot come from it. */
+function lecture(id: string, number: number | null, date: string, status = "scheduled", delivered = false) {
+  const planned = createTermActivityRevision({
+    id: `${id}-p`, termActivityId: id, title: `Intro ${number}`, summary: "Bring the worked examples.", milestones: [], topicActions: [],
+    detail: createMeetingRevisionDetail({ startsAt: `${date}T15:00:00Z`, endsAt: `${date}T16:15:00Z`, status }),
+  });
+  const deliveredRevision = delivered ? { ...planned, id: `${id}-d`, revision: 2 } : null;
+  return {
+    activity: createTermActivity({ id, activityTypeVersionId: LECTURE, adoptedLabel: "Lecture", ordinal: 1, meetingSeriesId: "series-lecture", seriesNumber: number, lifecycleState: null, plannedRevisionId: planned.id, deliveredRevisionId: deliveredRevision?.id ?? null }),
+    pair: { planned, delivered: deliveredRevision },
+  };
+}
+
+type Meetings = ReturnType<typeof lecture>[];
+
+function defaultMeetings(): Meetings {
+  return [lecture("l6", 6, "2026-02-03"), lecture("l7", 7, "2026-02-05", "canceled"), lecture("l8", 8, "2026-02-10")];
+}
+
+function calendarElement(options: { today: string; term?: TermDto; onApplied?: () => Promise<void>; meetings?: Meetings; slots?: CalendarSlotDto[]; teachingDaySwaps?: NonNullable<CalendarSlotDto["teachingDaySwap"]>[] }) {
+  const meetings = options.meetings ?? defaultMeetings();
+  return (
+    <TermCalendar
+      term={options.term ?? term()}
+      course={course}
+      siblingTerms={[term()]}
+      today={options.today}
+      timeZone={ZONE}
+      calendarSlots={options.slots ?? slots}
+      teachingDaySwaps={options.teachingDaySwaps}
+      exceptions={[]}
+      termActivities={meetings.map((meeting) => meeting.activity)}
+      revisionsByTermActivityId={Object.fromEntries(meetings.map((meeting) => [meeting.activity.id, meeting.pair]))}
+      learningModuleLabels={new Map()}
+      topicLabels={new Map()}
+      onApplied={options.onApplied ?? (async () => {})}
+    />
+  );
+}
+
+async function renderCalendar(options: { today: string; term?: TermDto; onApplied?: () => Promise<void>; meetings?: Meetings; slots?: CalendarSlotDto[]; teachingDaySwaps?: NonNullable<CalendarSlotDto["teachingDaySwap"]>[] }) {
+  const view = render(calendarElement(options));
+  await act(async () => {});
+  return view;
+}
+
+beforeEach(() => {
+  setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []) });
+});
+afterEach(() => {
+  cleanup();
+  setMockBackend(null);
+});
+
+describe("times in the Term's zone, not the browser's", () => {
+  const originalZone = process.env.TZ;
+  beforeEach(() => { process.env.TZ = "Pacific/Honolulu"; });
+  afterEach(() => { if (originalZone === undefined) delete process.env.TZ; else process.env.TZ = originalZone; });
+
+  async function openInspector() {
+    const preview = vi.fn(async () => ({ previewToken: "tok", expectedCurrentRevisionId: "l6-p", impact: { issues: [], topicActionDuplicates: [] } }));
+    setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []), previewTermActivityRevision: preview as never });
+    await renderCalendar({ today: "2026-02-04" });
+    fireEvent.click(within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: /Lecture 06/ }));
+    await act(async () => {});
+    return { preview, dialog: screen.getByRole("dialog", { name: "Intro 6" }) };
+  }
+
+  it("runs the test with a browser zone that differs from the Term zone", () => {
+    expect(new Date("2026-02-03T15:00:00Z").getHours()).toBe(5);
+  });
+
+  it("shows the start and end in the Term zone with the zone beside the inputs", async () => {
+    const { dialog } = await openInspector();
+    expect((within(dialog).getByLabelText("Meeting start") as HTMLInputElement).value).toBe("2026-02-03T10:00");
+    expect((within(dialog).getByLabelText("Meeting end") as HTMLInputElement).value).toBe("2026-02-03T11:15");
+    expect(within(dialog).getByTestId("meeting-start-zone").textContent).toBe("America/New York (EST)");
+    expect(within(dialog).getByTestId("meeting-end-zone").textContent).toBe("America/New York (EST)");
+  });
+
+  it("previews an unchanged time as the exact recorded instants", async () => {
+    const { dialog, preview } = await openInspector();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview move" }));
+    await waitFor(() => expect(preview).toHaveBeenCalled());
+    const detail = (preview.mock.calls[0] as unknown as [string, { detail: { startsAt: string; endsAt: string; calendarSlotId: string | null } }])[1].detail;
+    expect(detail).toMatchObject({ startsAt: "2026-02-03T15:00:00.000Z", endsAt: "2026-02-03T16:15:00.000Z", calendarSlotId: "slot-2026-02-03" });
+  });
+
+  it("reads an edited time on the Term clock", async () => {
+    const { dialog, preview } = await openInspector();
+    fireEvent.change(within(dialog).getByLabelText("Meeting start"), { target: { value: "2026-02-05T13:00" } });
+    fireEvent.change(within(dialog).getByLabelText("Meeting end"), { target: { value: "2026-02-05T14:15" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview move" }));
+    await waitFor(() => expect(preview).toHaveBeenCalled());
+    const detail = (preview.mock.calls[0] as unknown as [string, { detail: { startsAt: string; endsAt: string; calendarSlotId: string | null } }])[1].detail;
+    expect(detail).toMatchObject({ startsAt: "2026-02-05T18:00:00.000Z", endsAt: "2026-02-05T19:15:00.000Z", calendarSlotId: "slot-2026-02-05" });
+  });
+
+  it("refuses a time the spring-forward change skips", async () => {
+    const { dialog, preview } = await openInspector();
+    fireEvent.change(within(dialog).getByLabelText("Meeting start"), { target: { value: "2026-03-08T02:30" } });
+    fireEvent.change(within(dialog).getByLabelText("Meeting end"), { target: { value: "2026-03-08T03:30" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview move" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toMatch(/America\/New York \(EST\)/);
+    expect(preview).not.toHaveBeenCalled();
+  });
+});
+
+describe("Topics link, weekend dates, and focus after delivery", () => {
+  it("links Topics to the course Topics browser", async () => {
+    await renderCalendar({ today: "2026-02-04" });
+    expect(screen.getByRole("link", { name: "Topics" }).getAttribute("href")).toBe("/courses/course-1#topics");
+  });
+
+  it("shows an explicit weekend date picked in Whole term", async () => {
+    await renderCalendar({ today: "2026-01-10", term: term({ status: "planned" }) });
+    fireEvent.click(screen.getByRole("button", { name: /^Sat, Feb 7/ }));
+    expect(screen.getByRole("button", { name: "Work week", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Sat, Feb 7" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Mon, Feb 2" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Sun, Feb 8" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("region", { name: "Mon, Feb 9" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    expect(screen.getByRole("region", { name: "Mon, Jan 26" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Sat, Feb 7" })).toBeNull();
+  });
+
+  it("still opens the coming work week when today is a weekend", async () => {
+    await renderCalendar({ today: "2026-02-07" });
+    expect(screen.getByRole("region", { name: "Mon, Feb 9" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Sat, Feb 7" })).toBeNull();
+  });
+
+  async function deliverFromAttention(moveTo: string | null) {
+    const preview = vi.fn(async () => ({ previewToken: "tok", expectedCurrentRevisionId: "l6-p", impact: { issues: [], topicActionDuplicates: [] } }));
+    const apply = vi.fn(async () => ({}));
+    setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []), previewTermActivityRevision: preview as never, applyTermActivityRevision: apply as never });
+    let rerender: (meetings: Meetings) => void = () => {};
+    const onApplied = vi.fn(async () => {
+      // The reload brings back the meeting as delivered, on its own date or on a later one.
+      const delivered = lecture("l6", 6, moveTo ?? "2026-02-03", "scheduled", true);
+      rerender([delivered, lecture("l7", 7, "2026-02-05", "canceled"), lecture("l8", 8, "2026-02-10")]);
+    });
+    const view = await renderCalendar({ today: "2026-02-04", onApplied });
+    rerender = (meetings) => view.rerender(calendarElement({ today: "2026-02-04", onApplied, meetings }));
+    const attention = within(screen.getByRole("region", { name: "Needs attention" }));
+    const trigger = attention.getByRole("button", { name: /Lecture 06/ });
+    trigger.focus();
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm delivery" }));
+    await screen.findByText(/adds a delivered revision/i);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    return trigger;
+  }
+
+  it("returns focus to the meeting's calendar entry when the attention item that opened it is gone", async () => {
+    const trigger = await deliverFromAttention(null);
+    expect(trigger.isConnected).toBe(false);
+    const entry = within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: /Lecture 06/ });
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+  });
+
+  it("returns focus to the calendar heading when the meeting is no longer on screen", async () => {
+    const trigger = await deliverFromAttention("2026-03-03");
+    expect(trigger.isConnected).toBe(false);
+    expect(screen.queryByRole("button", { name: /Lecture 06/ })).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1, name: "Spring 2026" })));
+  });
+});
+
+describe("TermCalendar", () => {
+  it("opens an upcoming Term on Whole term with every month and no Student view toggle", async () => {
+    await renderCalendar({ today: "2026-01-10", term: term({ status: "planned" }) });
+    expect(screen.getByRole("button", { name: "Whole term", pressed: true })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "February 2026" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "March 2026" })).toBeTruthy();
+    expect(screen.queryByText(/student view/i)).toBeNull();
+  });
+
+  it("opens an active Term on Friday on the current work week", async () => {
+    await renderCalendar({ today: "2026-02-06" });
+    expect(screen.getByRole("button", { name: "Work week", pressed: true })).toBeTruthy();
+    for (const label of ["Mon, Feb 2", "Tue, Feb 3", "Wed, Feb 4", "Thu, Feb 5", "Fri, Feb 6"]) {
+      expect(screen.getByRole("region", { name: label })).toBeTruthy();
+    }
+    expect(screen.queryByRole("region", { name: "Mon, Feb 9" })).toBeNull();
+  });
+
+  it("shows Friday and the following week in Rolling days and keeps the selected date across views", async () => {
+    await renderCalendar({ today: "2026-02-06" });
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    fireEvent.change(screen.getByLabelText("Rolling days duration"), { target: { value: "10" } });
+    expect(screen.getByRole("region", { name: "Fri, Feb 6" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Fri, Feb 13" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Work week" }));
+    expect(screen.getByRole("region", { name: "Mon, Feb 2" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByRole("region", { name: "Mon, Feb 9" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(screen.getByRole("region", { name: "Mon, Feb 2" })).toBeTruthy();
+  });
+
+  it("shows the scheduled lecture and the missing lab on the same day", async () => {
+    await renderCalendar({ today: "2026-02-02" });
+    const day = screen.getByRole("region", { name: "Tue, Feb 3" });
+    expect(within(day).getByText("Lecture 06")).toBeTruthy();
+    expect(within(day).getByText(/no lab scheduled/i)).toBeTruthy();
+  });
+
+  it("keeps a cancelled meeting's number and date and does not renumber the next lecture", async () => {
+    await renderCalendar({ today: "2026-02-02" });
+    const thursday = screen.getByRole("region", { name: "Thu, Feb 5" });
+    expect(within(thursday).getByText("Lecture 07")).toBeTruthy();
+    expect(within(thursday).getByText("Cancelled")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(within(screen.getByRole("region", { name: "Tue, Feb 10" })).getByText("Lecture 08")).toBeTruthy();
+  });
+
+  it("shows a tentative number before the Term is activated and marks it as tentative", async () => {
+    await renderCalendar({
+      today: "2026-02-02",
+      term: term({ status: "planned" }),
+      meetings: [lecture("a", null, "2026-02-05"), lecture("b", null, "2026-02-03")],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Work week" }));
+    const tuesday = screen.getByRole("region", { name: "Tue, Feb 3" });
+    expect(within(tuesday).getByText("Lecture 01")).toBeTruthy();
+    expect(within(tuesday).getByText("tentative")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Thu, Feb 5" })).getByText("Lecture 02")).toBeTruthy();
+  });
+
+  it("flags a past meeting that is awaiting confirmation and lists it for attention", async () => {
+    await renderCalendar({ today: "2026-02-04" });
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    expect(within(attention).getByText("Awaiting confirmation")).toBeTruthy();
+    expect(within(attention).getByRole("button", { name: /Lecture 06/ })).toBeTruthy();
+  });
+
+  it("opens an accessible inspector, closes on Escape, and returns focus to the event", async () => {
+    await renderCalendar({ today: "2026-02-04" });
+    const event = within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: /Lecture 06/ });
+    event.focus();
+    fireEvent.click(event);
+    const dialog = screen.getByRole("dialog", { name: "Intro 6" });
+    expect(within(dialog).getByText("Bring the worked examples.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Confirm delivery" })).toBeTruthy();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(event));
+  });
+
+  it("confirms delivery through preview and apply, as a delivered revision", async () => {
+    const preview = vi.fn(async () => ({ previewToken: "tok", expectedCurrentRevisionId: "l6-p", impact: { issues: [], topicActionDuplicates: [] } }));
+    const apply = vi.fn(async () => ({}));
+    setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []), previewTermActivityRevision: preview as never, applyTermActivityRevision: apply as never });
+    const onApplied = vi.fn(async () => {});
+    await renderCalendar({ today: "2026-02-04", onApplied });
+    fireEvent.click(within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: /Lecture 06/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delivery" }));
+    await screen.findByText(/adds a delivered revision/i);
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(apply).toHaveBeenCalled());
+    expect(apply).toHaveBeenCalledWith("l6", expect.objectContaining({ advancePointer: "delivered", previewToken: "tok" }));
+    await waitFor(() => expect(onApplied).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("surfaces the next meeting with its notes and controls for phones", async () => {
+    await renderCalendar({ today: "2026-02-04" });
+    const card = screen.getByRole("region", { name: "Today or next meeting" });
+    expect(within(card).getByText(/Next meeting/)).toBeTruthy();
+    expect(within(card).getByText("Bring the worked examples.")).toBeTruthy();
+    expect(within(card).getByRole("button", { name: /delivery controls/i })).toBeTruthy();
+  });
+});
+
+describe("explicit weekend selection", () => {
+  it("survives view switches and clears on Today", async () => {
+    await renderCalendar({ today: "2026-01-10", term: term({ status: "planned" }) });
+    fireEvent.click(screen.getByRole("button", { name: /^Sat, Feb 7/ }));
+    expect(screen.getByRole("region", { name: "Sat, Feb 7" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    fireEvent.click(screen.getByRole("button", { name: "Work week" }));
+    expect(screen.getByRole("region", { name: "Mon, Feb 2" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Sat, Feb 7" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Sun, Feb 8" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(screen.queryByRole("region", { name: "Sat, Feb 7" })).toBeNull();
+  });
+
+  it("clears on Today from Whole term", async () => {
+    await renderCalendar({ today: "2026-02-04", term: term({ status: "planned" }) });
+    fireEvent.click(screen.getByRole("button", { name: /^Sat, Feb 7/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
+    fireEvent.click(screen.getByRole("button", { name: "Today" }));
+    expect(screen.getByRole("button", { name: "Work week", pressed: true })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Sat, Feb 7" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Wed, Feb 4" })).toBeTruthy();
+  });
+});
+
+describe("inspector focus around the review panel", () => {
+  async function openLecture() {
+    setMockBackend({
+      listArtifactsForTopicVersion: vi.fn(async () => []),
+      previewTermActivityRevision: vi.fn(async () => ({ previewToken: "tok", expectedCurrentRevisionId: "l6-p", impact: { issues: [], topicActionDuplicates: [] } })) as never,
+    });
+    await renderCalendar({ today: "2026-02-04" });
+    fireEvent.click(within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: /Lecture 06/ }));
+    await act(async () => {});
+    return screen.getByRole("dialog", { name: "Intro 6" });
+  }
+
+  it.each([
+    ["Confirm delivery", "Confirm delivery"],
+    ["Mark cancelled", "Mark cancelled"],
+    ["Preview move", "Preview move"],
+  ])("focuses the review panel after %s and returns focus to that control on Keep editing", async (name, label) => {
+    const dialog = await openLecture();
+    const control = within(dialog).getByRole("button", { name });
+    control.focus();
+    fireEvent.click(control);
+    const review = await within(dialog).findByRole("group", { name: "Review delivery change" });
+    await waitFor(() => expect(document.activeElement).toBe(review));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: label })));
+  });
+});
+
+describe("teaching-day swap on the Term calendar", () => {
+  // Tuesday 2026-02-10 follows Monday's schedule. The course meets Monday only.
+  const swapSlots: CalendarSlotDto[] = ["2026-02-09", "2026-02-10", "2026-02-11"].map((date) => ({
+    id: `slot-${date}`, termId: "term-1", academicCalendarEventId: date === "2026-02-10" ? "event-swap" : null, date,
+    effectiveWeekday: date === "2026-02-10" ? 1 : new Date(`${date}T12:00:00Z`).getUTCDay(),
+    teachingDaySwap: date === "2026-02-10"
+      ? { sourceEventId: "event-swap", actualDate: date, actualWeekday: 2, effectiveWeekday: 1, label: "Monday schedule" }
+      : null,
+    slotType: "class_day", label: null, source: null, instructionalCapacity: "normal", capacitySource: "baseline", capacityReason: null,
+  }));
+  const mondayOnly = term({
+    meetingPatterns: [{ id: "p-mon", termId: "term-1", activityTypeVersionId: LECTURE, label: "Lecture", daysOfWeek: ["monday"], startTimeLocal: "10:00", endTimeLocal: "11:00", timeZone: ZONE, startsOn: "2026-02-02", endsOn: "2026-03-31" }],
+  });
+
+  it("puts the missing Monday lecture in the Tuesday date cell and labels the swap", async () => {
+    await renderCalendar({ today: "2026-02-10", term: mondayOnly, slots: swapSlots, meetings: [lecture("l1", 1, "2026-02-09")] });
+    const tuesday = screen.getByRole("region", { name: "Tue, Feb 10" });
+    expect(within(tuesday).getByText("Follows Monday schedule")).toBeTruthy();
+    expect(within(tuesday).getByText(/no lecture scheduled/i)).toBeTruthy();
+    expect(within(tuesday).getByText("(10:00)")).toBeTruthy();
+    // The unswapped Wednesday expects nothing, and the Monday meeting is not a gap.
+    expect(within(screen.getByRole("region", { name: "Wed, Feb 11" })).queryByText(/no lecture scheduled/i)).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Mon, Feb 9" })).queryByText(/no lecture scheduled/i)).toBeNull();
+  });
+
+  it("fills the swap-date gap with a lecture held on that Tuesday", async () => {
+    await renderCalendar({ today: "2026-02-10", term: mondayOnly, slots: swapSlots, meetings: [lecture("l1", 1, "2026-02-09"), lecture("l2", 2, "2026-02-10")] });
+    const tuesday = screen.getByRole("region", { name: "Tue, Feb 10" });
+    expect(within(tuesday).queryByText(/no lecture scheduled/i)).toBeNull();
+    expect(within(tuesday).getByRole("button", { name: /Lec(ture)? 0?2\b/ })).toBeTruthy();
+  });
+});
+
+describe("a time that fits two pattern zones", () => {
+  // 2026-02-17T03:30Z is Monday Feb 16 22:30 in New York and Tuesday Feb 17 16:30 in Auckland.
+  const zonePattern = (id: string, day: string, timeZone: string): TermMeetingPatternDto => ({
+    id, termId: "term-1", activityTypeVersionId: LECTURE, label: "Lecture", daysOfWeek: [day],
+    startTimeLocal: "10:00", endTimeLocal: "11:00", timeZone, startsOn: "2026-02-02", endsOn: "2026-03-31",
+  });
+  // The Auckland pattern sorts first, so a move with no date preference lands on Tuesday.
+  const twoZones = term({ meetingPatterns: [zonePattern("p-a", "tuesday", "Pacific/Auckland"), zonePattern("p-z", "monday", ZONE)] });
+  const twoSlots: CalendarSlotDto[] = ["2026-02-16", "2026-02-17"].map((date) => ({ ...slots[0]!, id: `slot-${date}`, date }));
+  const held = () => {
+    const entry = lecture("l1", 1, "2026-02-16");
+    entry.pair.planned!.detail = createMeetingRevisionDetail({ startsAt: "2026-02-17T03:30:00Z", endsAt: "2026-02-17T04:30:00Z", status: "scheduled", calendarSlotId: "slot-2026-02-16" });
+    return entry;
+  };
+
+  it("sends the slot of the date the instructor typed", async () => {
+    const preview = vi.fn(async () => ({ previewToken: "tok", expectedCurrentRevisionId: "l1-p", impact: { issues: [], topicActionDuplicates: [] } }));
+    setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []), previewTermActivityRevision: preview as never });
+    await renderCalendar({ today: "2026-02-16", term: twoZones, slots: twoSlots, meetings: [held()] });
+    fireEvent.click(within(screen.getByRole("region", { name: "Mon, Feb 16" })).getByRole("button", { name: /Lecture/ }));
+    await act(async () => {});
+    const dialog = screen.getByRole("dialog");
+    expect((within(dialog).getByLabelText("Meeting start") as HTMLInputElement).value).toBe("2026-02-16T22:30");
+    fireEvent.change(within(dialog).getByLabelText("Meeting start"), { target: { value: "2026-02-16T22:45" } });
+    fireEvent.change(within(dialog).getByLabelText("Meeting end"), { target: { value: "2026-02-16T23:45" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Preview move" }));
+    await waitFor(() => expect(preview).toHaveBeenCalled());
+    const detail = (preview.mock.calls[0] as unknown as [string, { detail: { startsAt: string; calendarSlotId: string | null } }])[1].detail;
+    expect(detail).toMatchObject({ startsAt: "2026-02-17T03:45:00.000Z", calendarSlotId: "slot-2026-02-16" });
+  });
+});
+
+describe("a pinned swap that disagrees with the slot's swap", () => {
+  it("labels the date with the pinned swap's weekday", async () => {
+    // The slot says Monday's schedule; the pinned calendar says Wednesday's.
+    const stale: CalendarSlotDto[] = slots.map((entry) => entry.date === "2026-02-10"
+      ? { ...entry, teachingDaySwap: { sourceEventId: "old", actualDate: "2026-02-10", actualWeekday: 2, effectiveWeekday: 1, label: "Monday schedule" } }
+      : entry);
+    const pinned = { sourceEventId: "new", actualDate: "2026-02-10", actualWeekday: 2, effectiveWeekday: 3, label: "Wednesday schedule" };
+    await renderCalendar({ today: "2026-02-09", slots: stale, teachingDaySwaps: [pinned] });
+    const tuesday = screen.getByRole("region", { name: "Tue, Feb 10" });
+    expect(within(tuesday).getByText("Follows Wednesday schedule")).toBeTruthy();
+    expect(within(tuesday).queryByText("Follows Monday schedule")).toBeNull();
+  });
+});

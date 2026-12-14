@@ -1444,3 +1444,21 @@ describe("Learning Module Activities Membership", () => {
     expect(result.success).toBe(false);
   });
 });
+
+describe("Term Meeting Pattern dates", () => {
+  const base = {
+    activityTypeVersionId: validUUID,
+    daysOfWeek: ["Monday"],
+    startTimeLocal: "09:00",
+    timeZone: "America/New_York",
+  };
+  it.each([
+    ["start", { startsOn: "2027-02-30", endsOn: "2027-03-05" }],
+    ["end", { startsOn: "2027-03-01", endsOn: "2027-13-01" }],
+  ])("rejects an impossible %s date in calendar preview and apply", (_label, dates) => {
+    const pattern = { ...base, ...dates };
+    expect(upsertTermMeetingPatternSchema.safeParse(pattern).success).toBe(false);
+    expect(termCalendarPreviewRequestSchema.safeParse({ meetingPatterns: [pattern] }).success).toBe(false);
+    expect(termCalendarApplyRequestSchema.safeParse({ previewToken: "t", expectedCurrentCalendarSlotCount: 0, meetingPatterns: [pattern] }).success).toBe(false);
+  });
+});

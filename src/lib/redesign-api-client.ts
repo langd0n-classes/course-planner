@@ -29,6 +29,7 @@ import type {
   ArtifactDto,
   AssessmentDto,
   CalendarSlotDto,
+  CalendarSlotTeachingDaySwapDto,
   CloneTermApplyResponse,
   CloneTermPreviewResponse,
   CourseActivityTypeVersionDto,
@@ -102,7 +103,28 @@ import type {
   UpdateActivityTypeRequest,
   UpdateActivityTypeResponse,
   MeetingPatternDto,
+  InstitutionTermDto,
+  ListInstitutionTermsResponse,
+  FindOrCreateInstitutionTermRequest,
+  FindOrCreateInstitutionTermResponse,
+  CreateInstitutionTermOfferingRequest,
 } from "./redesign-contract";
+
+
+// Saved dates plus a role pattern (existing callers), or a named institution
+// term plus meeting patterns.
+export type TermCreationInput =
+  | {
+      courseId: Id;
+      institutionId: Id;
+      academicCalendarId: Id;
+      code: string;
+      name: string;
+      startDate: string;
+      endDate: string;
+      meetingPattern: MeetingPatternDto;
+    }
+  | Omit<CreateInstitutionTermOfferingRequest, "mode">;
 
 // ---------------------------------------------------------------------------
 // HTTP helpers
@@ -388,6 +410,17 @@ const _api = {
       input,
     ),
 
+  listInstitutionTerms: (academicCalendarId: Id): Promise<InstitutionTermDto[]> =>
+    get<ListInstitutionTermsResponse>(`/api/academic-calendars/${academicCalendarId}/terms`).then(
+      (d) => d.terms,
+    ),
+
+  findOrCreateInstitutionTerm: (
+    academicCalendarId: Id,
+    input: FindOrCreateInstitutionTermRequest,
+  ): Promise<FindOrCreateInstitutionTermResponse> =>
+    post<FindOrCreateInstitutionTermResponse>(`/api/academic-calendars/${academicCalendarId}/terms`, input),
+
   getAcademicCalendarVersion: (versionId: Id): Promise<CreateAcademicCalendarVersionResponse> =>
     get<CreateAcademicCalendarVersionResponse>(`/api/academic-calendar-versions/${versionId}`),
 
@@ -561,28 +594,10 @@ const _api = {
   getTerm: (id: Id): Promise<TermDto> =>
     get<{ term: TermDto }>(`/api/terms/${id}`).then((d) => d.term),
 
-  previewTermCreation: (input: {
-    courseId: Id;
-    institutionId: Id;
-    academicCalendarId: Id;
-    code: string;
-    name: string;
-    startDate: string;
-    endDate: string;
-    meetingPattern: MeetingPatternDto;
-  }): Promise<CreateTermPreviewResponse> =>
+  previewTermCreation: (input: TermCreationInput): Promise<CreateTermPreviewResponse> =>
     post<CreateTermPreviewResponse>("/api/terms", { ...input, mode: "preview" }),
 
-  applyTermCreation: (input: {
-    courseId: Id;
-    institutionId: Id;
-    academicCalendarId: Id;
-    code: string;
-    name: string;
-    startDate: string;
-    endDate: string;
-    meetingPattern: MeetingPatternDto;
-  }): Promise<CreateTermApplyResponse> =>
+  applyTermCreation: (input: TermCreationInput): Promise<CreateTermApplyResponse> =>
     post<CreateTermApplyResponse>("/api/terms", { ...input, mode: "apply" }),
 
   transitionTerm: (id: Id, transition: TermLifecycleTransition, expectedStatus: TermStatus): Promise<TermDto> =>
@@ -700,6 +715,12 @@ const _api = {
   listCalendarSlots: (termId: Id): Promise<CalendarSlotDto[]> =>
     get<{ calendarSlots: CalendarSlotDto[] }>(`/api/terms/${termId}/calendar-slots`).then(
       (d) => d.calendarSlots,
+    ),
+
+  // Teaching-day swaps of the pinned calendar, including dates with no class slot.
+  listTeachingDaySwaps: (termId: Id): Promise<CalendarSlotTeachingDaySwapDto[]> =>
+    get<{ teachingDaySwaps?: CalendarSlotTeachingDaySwapDto[] }>(`/api/terms/${termId}/calendar-slots`).then(
+      (d) => d.teachingDaySwaps ?? [],
     ),
 
   // Term learning modules (planned + delivered) -----------------------------

@@ -6,7 +6,7 @@ import { ok, badRequest, notFound, unauthorized, conflict } from "@/lib/api-help
 import { getAuthenticatedInstructor } from "@/lib/redesign-auth";
 import { toTermDto, toTermMeetingPatternDto } from "@/lib/redesign-serializers";
 import { updateTermSchema } from "@/lib/redesign-schemas";
-import { DomainInvariantError, getOwnedTermForInstructor } from "@/services/redesign";
+import { DomainInvariantError, getOwnedTermForInstructor, loadTermCalendarSource } from "@/services/redesign";
 import { archiveTerm, updateTerm } from "@/services/redesign/term-service";
 import type { GetTermResponse, UpdateTermRequest, UpdateTermResponse } from "@/lib/redesign-contract";
 import type { RedesignTx } from "@/services/redesign/types";
@@ -20,19 +20,22 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
   let term;
   let meetingPatterns;
+  let calendarSource;
   try {
     const loaded = await prisma.$transaction(async (tx: RedesignTx) => {
       const owned = await getOwnedTermForInstructor(tx, instructor.id, id);
-      const patterns = await tx.termMeetingPattern.findMany({ where: { termId: id }, orderBy: [{ startsOn: "asc" }, { id: "asc" }] });
-      return { owned, patterns };
+      const patterns = await tx.termMeetingPattern.findMany({ where: { termId: id }, include: { activityTypeVersion: { select: { activityTypeId: true } } }, orderBy: [{ startsOn: "asc" }, { id: "asc" }] });
+      const source = await loadTermCalendarSource(tx, owned);
+      return { owned, patterns, source };
     });
     term = loaded.owned;
     meetingPatterns = loaded.patterns;
+    calendarSource = loaded.source;
   } catch (error) {
     if (error instanceof DomainInvariantError) return notFound(error.message);
     throw error;
   }
-  return ok({ term: { ...toTermDto(term), meetingPatterns: meetingPatterns.map(toTermMeetingPatternDto) } } satisfies GetTermResponse);
+  return ok({ term: { ...toTermDto(term), calendarSource, meetingPatterns: meetingPatterns.map(toTermMeetingPatternDto) } } satisfies GetTermResponse);
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {

@@ -1,3 +1,4 @@
+import { collectTeachingDaySwaps, WEEKDAY_NAMES } from "./calendar-day-map";
 import { DomainInvariantError } from "./errors";
 import type { RedesignTx } from "./types";
 
@@ -61,6 +62,8 @@ export type CalendarMaterializationPreview = {
   conflicts: CalendarMaterializationConflict[];
   warnings: string[];
   classDayDatesByRoleKey: Map<string, Date[]>;
+  // The one version whose events produced this preview; null for legacy input.
+  academicCalendarVersionId: string | null;
 };
 
 type PreviewInput = {
@@ -69,6 +72,9 @@ type PreviewInput = {
   startDate: Date;
   endDate: Date;
   meetingPattern: unknown;
+  // Explicit version to read. Omitted: the calendar's current version, or the
+  // unversioned (legacy) events when the calendar has no version.
+  academicCalendarVersionId?: string | null;
 };
 
 type AcademicCalendarEventRow = {
@@ -77,6 +83,7 @@ type AcademicCalendarEventRow = {
   startsOn: Date;
   endsOn: Date;
   label: string;
+  effectiveWeekday?: number | null;
 };
 
 type InstructorOverrideRow = {
@@ -419,24 +426,46 @@ export function resolveSessionMeetingRole(
   session: {
     sessionType: "lecture" | "lab";
     date: Date | null;
+    /** Weekday (0=Sunday) whose schedule the session's date followed, when it was a teaching-day swap date. */
+    effectiveWeekday?: number | null;
   },
 ) {
   if (!session.date) return null;
+  const weekday = session.effectiveWeekday ?? session.date.getUTCDay();
 
   const exactMatches = meetingRoles.filter(
     (role) =>
       role.sessionType === session.sessionType &&
-      role.days.includes(session.date?.getUTCDay() ?? -1),
+      role.days.includes(weekday),
   );
   if (exactMatches.length > 0) return exactMatches[0]!.roleKey;
 
   const typeMatches = meetingRoles.filter((role) => role.sessionType === session.sessionType);
   if (typeMatches.length > 0) return typeMatches[0]!.roleKey;
 
-  const dayMatches = meetingRoles.filter((role) => role.days.includes(session.date?.getUTCDay() ?? -1));
+  const dayMatches = meetingRoles.filter((role) => role.days.includes(weekday));
   if (dayMatches.length > 0) return dayMatches[0]!.roleKey;
 
   return null;
+}
+
+// Exactly one version feeds a materialization. An explicit version must belong
+// to the calendar. Otherwise use the current version; a calendar with no
+// version keeps reading its unversioned (legacy) events.
+async function resolveCalendarVersionId(
+  tx: RedesignTx,
+  academicCalendarId: string,
+  requested: string | null | undefined,
+): Promise<string | null> {
+  if (requested) {
+    const version = await tx.academicCalendarVersion.findUnique({
+      where: { id_academicCalendarId: { id: requested, academicCalendarId } },
+    });
+    if (!version) throw new DomainInvariantError("Academic Calendar version not found");
+    return version.id;
+  }
+  const calendar = await tx.academicCalendar.findUnique({ where: { id: academicCalendarId } });
+  return calendar?.currentVersionId ?? null;
 }
 
 export async function previewCalendarMaterialization(
@@ -447,11 +476,13 @@ export async function previewCalendarMaterialization(
   const limited = input.endDate > limitEnd;
   if (limited) input = { ...input, endDate: limitEnd };
   const meetingRoles = normalizeMeetingRolePatterns(input.meetingPattern);
+  const versionId = await resolveCalendarVersionId(tx, input.academicCalendarId, input.academicCalendarVersionId);
 
   const [events, boundaries, overrides] = await Promise.all([
     tx.academicCalendarEvent.findMany({
       where: {
         academicCalendarId: input.academicCalendarId,
+        academicCalendarVersionId: versionId,
         startsOn: { lte: input.endDate },
         endsOn: { gte: input.startDate },
       },
@@ -460,6 +491,7 @@ export async function previewCalendarMaterialization(
     tx.academicCalendarEvent.findMany({
       where: {
         academicCalendarId: input.academicCalendarId,
+        academicCalendarVersionId: versionId,
         eventType: { in: ["term_start", "term_end"] },
       },
       orderBy: [{ startsOn: "asc" }, { endsOn: "asc" }],
@@ -550,9 +582,15 @@ export async function previewCalendarMaterialization(
     classDayDatesByRoleKey.set(role.roleKey, []);
   }
 
+  // A teaching-day swap date follows another weekday's roles but keeps its date.
+  const { swaps, conflicts: swapConflicts } = collectTeachingDaySwaps(events, { startDate: input.startDate, endDate: input.endDate });
+  conflicts.push(...swapConflicts);
+
   for (const date of eachDateInclusive(input.startDate, input.endDate)) {
     const key = toDateKey(date);
-    const matchingRoles = meetingRoles.filter((role) => role.days.includes(date.getUTCDay()));
+    const swap = swaps.get(key) ?? null;
+    const weekday = swap?.effectiveWeekday ?? date.getUTCDay();
+    const matchingRoles = meetingRoles.filter((role) => role.days.includes(weekday));
     if (matchingRoles.length === 0) continue;
 
     const existing = dayMap.get(key);
@@ -572,11 +610,12 @@ export async function previewCalendarMaterialization(
       date,
       slotType: "class_day",
       label:
-        matchingRoles.length === 1
+        (matchingRoles.length === 1
           ? `${matchingRoles[0]!.label} class day`
-          : `${matchingRoles.map((role) => role.label).join(" / ")} class day`,
+          : `${matchingRoles.map((role) => role.label).join(" / ")} class day`) +
+        (swap ? ` (follows ${WEEKDAY_NAMES[swap.effectiveWeekday]} schedule)` : ""),
       source: `meeting_roles:${matchingRoles.map((role) => role.roleKey).join(",")}`,
-      academicCalendarEventId: null,
+      academicCalendarEventId: swap?.eventId ?? null,
       meetingRoleKeys: matchingRoles.map((role) => role.roleKey),
       meetingRoleLabels: matchingRoles.map((role) => role.label),
       instructionalCapacity: "normal",
@@ -605,5 +644,6 @@ export async function previewCalendarMaterialization(
     conflicts,
     warnings,
     classDayDatesByRoleKey,
+    academicCalendarVersionId: versionId,
   };
 }

@@ -24,6 +24,7 @@ enum CalendarEventType {
   reading_day
   finals_start
   finals_end
+  teaching_day_swap
   other
 }
 
@@ -177,6 +178,8 @@ model Institution {
   name         String
   shortName    String?   @map("short_name")
   canonicalUri String?   @map("canonical_uri")
+  // Default IANA zone for meeting times at this institution; null when unset.
+  timeZone     String?   @map("time_zone")
   archivedAt   DateTime? @map("archived_at")
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
@@ -238,6 +241,11 @@ model AcademicCalendarEvent {
   startsOn                DateTime          @map("starts_on") @db.Date
   endsOn                  DateTime          @map("ends_on") @db.Date
   label                   String
+  // Institution term this event belongs to; null for calendar-wide events.
+  termName                String?           @map("term_name")
+  // teaching_day_swap only: the weekday (0=Sunday..6=Saturday) whose course
+  // meeting patterns apply on startsOn.
+  effectiveWeekday        Int?              @map("effective_weekday")
   sourceUri               String?           @map("source_uri")
   createdAt               DateTime          @default(now()) @map("created_at")
   updatedAt               DateTime          @updatedAt @map("updated_at")
@@ -344,6 +352,8 @@ model AcademicCalendarPeriod {
   academicCalendarVersionId String @map("academic_calendar_version_id") @db.Uuid
   kind                    AcademicCalendarPeriodKind
   label                   String
+  // Institution term this period belongs to (instructional dates and finals).
+  termName                String?  @map("term_name")
   startsOn                DateTime @map("starts_on") @db.Date
   endsOn                  DateTime @map("ends_on") @db.Date
   createdAt               DateTime @default(now()) @map("created_at")
@@ -366,6 +376,7 @@ model ActivityType {
   instructor     Instructor                 @relation(fields: [instructorId], references: [id], onDelete: Restrict)
   currentVersion ActivityTypeVersion?       @relation("CurrentActivityTypeVersion", fields: [currentVersionId], references: [id], onDelete: Restrict)
   versions       ActivityTypeVersion[]      @relation("ActivityTypeVersions")
+  meetingSeries  TermMeetingSeries[]
 
   @@unique([id, instructorId])
   @@index([instructorId, behaviorFamily])
@@ -719,6 +730,8 @@ model Term {
   institutionId           String    @map("institution_id") @db.Uuid
   academicCalendarId      String    @map("academic_calendar_id") @db.Uuid
   academicCalendarVersionId String? @map("academic_calendar_version_id") @db.Uuid
+  // Named institution term this Term was created from; null for saved-dates Terms.
+  institutionTermName     String?   @map("institution_term_name")
   code                    String
   name                    String
   startDate               DateTime  @map("start_date") @db.Date
@@ -740,6 +753,7 @@ model Term {
   learningModules        TermLearningModule[]
   activities             TermActivity[]
   meetingPatterns        TermMeetingPattern[]
+  meetingSeries          TermMeetingSeries[]
   calendarExceptions     TermCalendarException[]
   sessions               Session[]
   assessments            Assessment[]
@@ -785,6 +799,8 @@ model TermActivity {
   adoptedLabel            String    @map("adopted_label")
   termLearningModuleId    String?   @map("term_learning_module_id") @db.Uuid
   ordinal                 Int?
+  meetingSeriesId         String?   @map("meeting_series_id") @db.Uuid
+  seriesNumber            Int?      @map("series_number")
   lifecycleState          String?   @map("lifecycle_state")
   plannedRevisionId       String?   @unique @map("planned_revision_id") @db.Uuid
   deliveredRevisionId     String?   @unique @map("delivered_revision_id") @db.Uuid
@@ -797,12 +813,14 @@ model TermActivity {
   plannedActivityVersion ActivityVersion      @relation(fields: [plannedActivityVersionId, activityId], references: [id, activityId], onDelete: Restrict)
   activityTypeVersion    ActivityTypeVersion  @relation(fields: [activityTypeVersionId], references: [id], onDelete: Restrict)
   termLearningModule     TermLearningModule?  @relation(fields: [termLearningModuleId, termId], references: [id, termId], onDelete: Restrict)
+  meetingSeries          TermMeetingSeries?   @relation(fields: [meetingSeriesId, termId], references: [id, termId], onDelete: NoAction)
   plannedRevision        TermActivityRevision?  @relation("PlannedTermActivityRevisionPointer", fields: [plannedRevisionId], references: [id], onDelete: SetNull)
   deliveredRevision      TermActivityRevision?  @relation("DeliveredTermActivityRevisionPointer", fields: [deliveredRevisionId], references: [id], onDelete: SetNull)
   revisions              TermActivityRevision[] @relation("TermActivityRevisions")
   linkedMilestones       TermActivityMilestone[] @relation("LinkedTermActivityMilestones")
 
   @@unique([termId, activityId])
+  @@unique([meetingSeriesId, seriesNumber])
   @@index([termId, activityTypeVersionId, ordinal])
   @@index([termLearningModuleId, ordinal])
   @@map("term_activities")
@@ -915,6 +933,30 @@ model TermActivityMilestone {
   @@index([linkedTermActivityId])
   @@index([occursAt])
   @@map("term_activity_milestones")
+}
+
+// One numbered series of meetings in a Term. A series belongs to an Activity
+// Type (not a version), so every version of the type shares it. `key` leaves
+// room for a second series of the same type later. `nextNumber` is the counter
+// that assigns durable numbers; the row lock taken when it is updated
+// serializes concurrent assignment.
+model TermMeetingSeries {
+  id             String   @id @default(uuid()) @db.Uuid
+  termId         String   @map("term_id") @db.Uuid
+  courseId       String   @map("course_id") @db.Uuid
+  activityTypeId String   @map("activity_type_id") @db.Uuid
+  key            String   @default("default")
+  nextNumber     Int      @default(1) @map("next_number")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  term         Term           @relation(fields: [termId, courseId], references: [id, courseId], onDelete: Cascade)
+  activityType ActivityType   @relation(fields: [activityTypeId], references: [id], onDelete: Restrict)
+  activities   TermActivity[]
+
+  @@unique([termId, activityTypeId, key])
+  @@unique([id, termId])
+  @@map("term_meeting_series")
 }
 
 model TermMeetingPattern {

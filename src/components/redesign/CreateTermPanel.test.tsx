@@ -173,6 +173,7 @@ describe("CreateTermPanel", () => {
     await waitFor(() => {
       expect(screen.getByLabelText("Academic Calendar")).toHaveValue("cal-2");
     });
+    fireEvent.click(screen.getByRole("button", { name: "Enter dates manually instead" }));
 
     fireEvent.change(screen.getByLabelText("Term Code"), { target: { value: "SP27" } });
     fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "Spring 2027" } });
@@ -256,6 +257,7 @@ describe("CreateTermPanel", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Enter dates manually instead" }));
     fireEvent.change(screen.getByLabelText("Term Code"), { target: { value: "FA27" } });
     fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "Fall 2027" } });
     fireEvent.change(screen.getByLabelText("Start Date"), { target: { value: "2027-12-01" } });
@@ -370,7 +372,245 @@ describe("CreateTermPanel", () => {
 
   it("shows the missing meeting-days reason beside the disabled preview control", () => {
     render(<CreateTermPanel courseId="course-1" institutions={institutions} calendars={calendars} onTermCreated={onTermCreated} />);
+    fireEvent.click(screen.getByRole("button", { name: "Enter dates manually instead" }));
     expect(screen.getByText(/select at least one meeting day/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Preview term" })).toBeDisabled();
+  });
+});
+
+describe("CreateTermPanel with a shared institution term", () => {
+  const onTermCreated = vi.fn();
+  const springTerm = {
+    name: "Spring 2027",
+    academicCalendarId: "cal-1",
+    academicCalendarName: "2026-27",
+    academicCalendarVersionId: "ver-3",
+    version: 3,
+    academicYear: "2026-27",
+    instructionalStart: "2027-02-08",
+    instructionalEnd: "2027-02-26",
+    finalsStart: "2027-03-01",
+    finalsEnd: "2027-03-02",
+    breaks: [{ id: "b1", label: "Spring recess", startsOn: "2027-02-22", endsOn: "2027-02-23" }],
+    holidays: [{ id: "h1", label: "Presidents Day", startsOn: "2027-02-15", endsOn: "2027-02-15" }],
+    swaps: [{ id: "s1", date: "2027-02-16", effectiveWeekday: 1, label: "Monday schedule" }],
+  };
+  const meetingTypes = [
+    { activityTypeVersionId: "type-lecture", label: "Lecture" },
+    { activityTypeVersionId: "type-lab", label: "Lab" },
+  ];
+  const listInstitutionTerms = vi.fn();
+  const findOrCreateInstitutionTerm = vi.fn();
+  const previewTermCreation = vi.fn();
+  const applyTermCreation = vi.fn();
+
+  beforeEach(() => {
+    listInstitutionTerms.mockResolvedValue([springTerm]);
+    previewTermCreation.mockResolvedValue({
+      kind: "preview",
+      calendarSlotCandidates: [],
+      conflicts: [],
+      warnings: [],
+      calendarSource: springTerm,
+      scheduleEffects: [
+        { date: "2027-02-16", label: "Monday schedule", actualWeekday: 2, effectiveWeekday: 1, meets: ["Lecture"], gained: ["Lecture"], skipped: [], blockedBy: null },
+      ],
+      skippedMeetings: [{ date: "2027-02-15", reason: "Meeting pattern on 2027-02-15 is blocked by holiday" }],
+    });
+    applyTermCreation.mockResolvedValue({ kind: "applied", term: {}, calendarSlotCount: 3, warnings: [] });
+    setMockBackend({
+      listInstitutionTerms,
+      findOrCreateInstitutionTerm,
+      previewTermCreation,
+      applyTermCreation,
+      listAcademicCalendarVersions: vi.fn().mockResolvedValue([]),
+      getAcademicCalendarVersion: vi.fn(),
+    });
+  });
+
+  afterEach(() => {
+    setMockBackend(null);
+    vi.clearAllMocks();
+  });
+
+  function renderPanel() {
+    return render(
+      <CreateTermPanel courseId="course-1" institutions={institutions} calendars={calendars} meetingTypes={meetingTypes} onTermCreated={onTermCreated} />,
+    );
+  }
+
+  it("shows inherited dates and source instead of asking for dates, and previews holidays and swaps", async () => {
+    renderPanel();
+    await waitFor(() => expect(screen.getByLabelText("Institution Term")).toHaveValue("Spring 2027"));
+    expect(screen.queryByLabelText("Start Date")).not.toBeInTheDocument();
+
+    const source = screen.getByLabelText("Institution term dates");
+    expect(within(source).getByText("Spring 2027: 2027-02-08 to 2027-02-26")).toBeInTheDocument();
+    expect(within(source).getByText(/Source: 2026-27 calendar, version 3/)).toBeInTheDocument();
+    expect(within(source).getByText(/Holiday: Presidents Day/)).toBeInTheDocument();
+    expect(within(source).getByText(/Break: Spring recess \(2027-02-22 to 2027-02-23\)/)).toBeInTheDocument();
+    expect(within(source).getByText(/2027-02-16 follows the Monday schedule/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Term Code"), { target: { value: "SP27" } });
+    fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "Spring 2027" } });
+    expect(screen.getByRole("button", { name: "Preview term" })).toBeDisabled();
+    fireEvent.click(screen.getByLabelText("Lecture Mon"));
+    fireEvent.change(screen.getByLabelText("Lecture start time"), { target: { value: "09:00" } });
+    fireEvent.change(screen.getByLabelText("Lecture end time"), { target: { value: "10:15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview term" }));
+
+    await waitFor(() => expect(previewTermCreation).toHaveBeenCalled());
+    const request = previewTermCreation.mock.calls[0]![0];
+    expect(request).toMatchObject({
+      courseId: "course-1",
+      institutionId: "inst-1",
+      academicCalendarId: "cal-1",
+      code: "SP27",
+      institutionTerm: { name: "Spring 2027", academicCalendarVersionId: "ver-3" },
+      meetingPatterns: [
+        { activityTypeVersionId: "type-lecture", label: "Lecture", daysOfWeek: ["monday"], startTimeLocal: "09:00", endTimeLocal: "10:15" },
+      ],
+    });
+    expect(request.startDate).toBeUndefined();
+
+    const effects = await screen.findByLabelText("Holidays and swaps for this offering");
+    expect(within(effects).getByText(/2027-02-16 \(Tuesday\) follows the Monday schedule: adds Lecture/)).toBeInTheDocument();
+    expect(within(effects).getByText(/blocked by holiday/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText("Confirm and create term"));
+    await waitFor(() => expect(applyTermCreation).toHaveBeenCalledWith(request));
+    expect(onTermCreated).toHaveBeenCalled();
+  });
+
+  it("adds a new institution term once and selects it for this course", async () => {
+    listInstitutionTerms.mockResolvedValue([]);
+    findOrCreateInstitutionTerm.mockResolvedValue({ term: { ...springTerm, name: "Fall 2027", instructionalStart: "2027-09-01", instructionalEnd: "2027-12-10", breaks: [], holidays: [], swaps: [] }, created: true });
+    renderPanel();
+    await waitFor(() => expect(screen.getByLabelText("Institution Term")).toBeDisabled());
+
+    fireEvent.click(screen.getByRole("button", { name: "Add a new institution term" }));
+    fireEvent.change(screen.getByLabelText("Term name"), { target: { value: "Fall 2027" } });
+    fireEvent.change(screen.getByLabelText("Instructional start"), { target: { value: "2027-09-01" } });
+    fireEvent.change(screen.getByLabelText("Instructional end"), { target: { value: "2027-12-10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add teaching-day swap" }));
+    fireEvent.change(screen.getByLabelText("Swap 1 date"), { target: { value: "2027-10-12" } });
+    fireEvent.change(screen.getByLabelText("Swap 1 weekday"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save institution term" }));
+
+    await waitFor(() => expect(findOrCreateInstitutionTerm).toHaveBeenCalled());
+    expect(findOrCreateInstitutionTerm).toHaveBeenCalledWith("cal-1", {
+      name: "Fall 2027",
+      instructionalStart: "2027-09-01",
+      instructionalEnd: "2027-12-10",
+      finals: null,
+      holidays: [],
+      breaks: [],
+      swaps: [{ date: "2027-10-12", effectiveWeekday: 1 }],
+    });
+    await waitFor(() => expect(screen.getByLabelText("Institution Term")).toHaveValue("Fall 2027"));
+    expect(screen.getByText("Added Fall 2027 to the institution calendar.")).toBeInTheDocument();
+  });
+
+  it("tells the instructor when the named term already existed", async () => {
+    findOrCreateInstitutionTerm.mockResolvedValue({ term: springTerm, created: false });
+    renderPanel();
+    await waitFor(() => expect(screen.getByLabelText("Institution Term")).toHaveValue("Spring 2027"));
+    fireEvent.click(screen.getByRole("button", { name: "Add a new institution term" }));
+    fireEvent.change(screen.getByLabelText("Term name"), { target: { value: "Spring 2027" } });
+    fireEvent.change(screen.getByLabelText("Instructional start"), { target: { value: "2027-02-01" } });
+    fireEvent.change(screen.getByLabelText("Instructional end"), { target: { value: "2027-05-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save institution term" }));
+    expect(await screen.findByText("Spring 2027 already exists. Using its saved dates.")).toBeInTheDocument();
+    expect(screen.getAllByRole("option", { name: /Spring 2027/ })).toHaveLength(1);
+  });
+
+  it("rejects an end time that is not after the start time", async () => {
+    renderPanel();
+    await waitFor(() => expect(screen.getByLabelText("Institution Term")).toHaveValue("Spring 2027"));
+    fireEvent.click(screen.getByLabelText("Lab Fri"));
+    fireEvent.change(screen.getByLabelText("Lab start time"), { target: { value: "14:00" } });
+    fireEvent.change(screen.getByLabelText("Lab end time"), { target: { value: "13:00" } });
+    expect(screen.getByText("Enter a start time and a later end time.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Preview term" })).toBeDisabled();
+  });
+
+  async function openNewTermForm() {
+    renderPanel();
+    await waitFor(() => expect(screen.getByLabelText("Institution Term")).toHaveValue("Spring 2027"));
+    fireEvent.click(screen.getByRole("button", { name: "Add a new institution term" }));
+    fireEvent.change(screen.getByLabelText("Term name"), { target: { value: "Fall 2027" } });
+    fireEvent.change(screen.getByLabelText("Instructional start"), { target: { value: "2027-09-01" } });
+    fireEvent.change(screen.getByLabelText("Instructional end"), { target: { value: "2027-12-10" } });
+  }
+
+  it.each([
+    ["finals with only a start", () => fireEvent.change(screen.getByLabelText("Finals start"), { target: { value: "2027-12-13" } }), /Finals need both/],
+    [
+      "a holiday with no end date",
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add holiday" }));
+        fireEvent.change(screen.getByLabelText("Holiday 1 label"), { target: { value: "Columbus Day" } });
+        fireEvent.change(screen.getByLabelText("Holiday 1 start"), { target: { value: "2027-10-11" } });
+      },
+      /Holiday 1 needs a label, a start date, and an end date/,
+    ],
+    [
+      "a break with no label",
+      () => {
+        fireEvent.click(screen.getByRole("button", { name: "Add break" }));
+        fireEvent.change(screen.getByLabelText("Break 1 start"), { target: { value: "2027-11-22" } });
+        fireEvent.change(screen.getByLabelText("Break 1 end"), { target: { value: "2027-11-26" } });
+      },
+      /Break 1 needs a label/,
+    ],
+    ["a swap with no date", () => fireEvent.click(screen.getByRole("button", { name: "Add teaching-day swap" })), /Teaching-day swap 1 needs a date/],
+  ])("does not save %s", async (_label, fill, message) => {
+    await openNewTermForm();
+    fill();
+    fireEvent.click(screen.getByRole("button", { name: "Save institution term" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(findOrCreateInstitutionTerm).not.toHaveBeenCalled();
+  });
+
+  it("lets the instructor remove a half-filled row and then save, including a break range", async () => {
+    findOrCreateInstitutionTerm.mockResolvedValue({ term: { ...springTerm, name: "Fall 2027" }, created: true });
+    await openNewTermForm();
+    fireEvent.click(screen.getByRole("button", { name: "Add holiday" }));
+    fireEvent.change(screen.getByLabelText("Holiday 1 label"), { target: { value: "Columbus Day" } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(screen.queryByLabelText("Holiday 1 label")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add break" }));
+    fireEvent.change(screen.getByLabelText("Break 1 label"), { target: { value: "Thanksgiving" } });
+    fireEvent.change(screen.getByLabelText("Break 1 start"), { target: { value: "2027-11-22" } });
+    fireEvent.change(screen.getByLabelText("Break 1 end"), { target: { value: "2027-11-26" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save institution term" }));
+    await waitFor(() => expect(findOrCreateInstitutionTerm).toHaveBeenCalled());
+    expect(findOrCreateInstitutionTerm.mock.calls[0]![1]).toMatchObject({
+      holidays: [],
+      breaks: [{ label: "Thanksgiving", startsOn: "2027-11-22", endsOn: "2027-11-26" }],
+    });
+  });
+
+  it("shows an editable meeting time zone, defaulting to the institution zone, and sends it", async () => {
+    const withZone = [{ ...institutions[0]!, timeZone: "America/Chicago" }, institutions[1]!];
+    render(<CreateTermPanel courseId="course-1" institutions={withZone} calendars={calendars} meetingTypes={meetingTypes} onTermCreated={onTermCreated} />);
+    await waitFor(() => expect(screen.getByLabelText("Institution Term")).toHaveValue("Spring 2027"));
+    const zone = screen.getByLabelText("Meeting time zone");
+    expect(zone).toHaveValue("America/Chicago");
+    expect(screen.getByText(/saved in America\/Chicago \(institution default\)/)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Term Code"), { target: { value: "SP27" } });
+    fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "Spring 2027" } });
+    fireEvent.click(screen.getByLabelText("Lecture Mon"));
+    fireEvent.change(screen.getByLabelText("Lecture start time"), { target: { value: "09:00" } });
+    fireEvent.change(screen.getByLabelText("Lecture end time"), { target: { value: "10:15" } });
+
+    fireEvent.change(zone, { target: { value: "Not/AZone" } });
+    expect(screen.getByRole("button", { name: "Preview term" })).toBeDisabled();
+    fireEvent.change(zone, { target: { value: "Europe/Paris" } });
+    expect(screen.getByText(/saved in Europe\/Paris \(edited\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Preview term" }));
+    await waitFor(() => expect(previewTermCreation).toHaveBeenCalled());
+    expect(previewTermCreation.mock.calls[0]![0].meetingPatterns[0].timeZone).toBe("Europe/Paris");
   });
 });

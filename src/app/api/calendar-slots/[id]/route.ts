@@ -47,6 +47,7 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       capacitySource: parsed.data.capacitySource,
       capacityReason: parsed.data.capacityReason ?? null,
     },
+    include: { academicCalendarEvent: { select: { id: true, eventType: true, label: true, effectiveWeekday: true } } },
   });
   return ok({ calendarSlot: toCalendarSlotDto(calendarSlot) } satisfies UpdateCalendarSlotCapacityResponse);
 }
