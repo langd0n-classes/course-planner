@@ -15,6 +15,7 @@ import type {
 import {
   addDays,
   buildTermWorkspaceModel,
+  clipWorkWindows,
   defaultCalendarView,
   DEFAULT_ROLLING_DAYS,
   meetingSeriesLabel,
@@ -27,6 +28,7 @@ import {
   visibleRange,
   type CalendarMeeting,
   type CalendarView,
+  type ClippedWorkWindow,
 } from "@/lib/term-calendar";
 import LifecycleBadge from "./LifecycleBadge";
 import MeetingInspector, { useMeetingMaterials } from "./MeetingInspector";
@@ -128,6 +130,83 @@ function MobileNextMeeting(props: {
   );
 }
 
+const WINDOW_COLORS = [
+  "border-emerald-700 bg-emerald-50 text-emerald-950",
+  "border-blue-700 bg-blue-50 text-blue-950",
+  "border-violet-700 bg-violet-50 text-violet-950",
+  "border-amber-700 bg-amber-50 text-amber-950",
+  "border-rose-700 bg-rose-50 text-rose-950",
+];
+
+function workWindowColor(typeKey: string) {
+  const hash = [...typeKey].reduce((value, character) => Math.imul(31, value) + character.charCodeAt(0) | 0, 0);
+  return WINDOW_COLORS[Math.abs(hash) % WINDOW_COLORS.length];
+}
+
+function WorkWindows({ windows, dates }: { windows: ClippedWorkWindow[]; dates: string[] }) {
+  if (windows.length === 0) return null;
+  return (
+    <section aria-label="Work windows" className="mb-3 space-y-2">
+      <h2 className="text-sm font-semibold text-[#1a1c1b]">Work windows</h2>
+      <ul aria-label="Visible work windows" className="space-y-2 md:hidden">
+        {windows.map(({ activity, title, typeKey, start, end, phases, continuesBefore, continuesAfter }) => (
+          <li key={activity.id} className={`break-words rounded-lg border p-2 text-sm ${workWindowColor(typeKey)}`}>
+            <p className="font-semibold">{title} · {activity.adoptedLabel}</p>
+            <p>Starts {formatLongDate(start.date)} · Due {formatLongDate(end.date)}</p>
+            {continuesBefore ? <p>Continues before this range</p> : null}
+            {continuesAfter ? <p>Continues after this range</p> : null}
+            {phases.length > 0 ? (
+              <ul className="ml-4 list-disc">
+                {phases.map(({ date, milestone }) => <li key={milestone.id}>{milestone.label} · {formatLongDate(date)}</li>)}
+              </ul>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+      {windows.map((workWindow) => {
+        const { activity, title, typeKey, start, end, phases, visibleStart, visibleEnd, continuesBefore, continuesAfter } = workWindow;
+        const firstColumn = dates.indexOf(visibleStart);
+        const visibleDates = dates.slice(firstColumn, dates.indexOf(visibleEnd) + 1);
+        return (
+          <div key={activity.id} className="hidden gap-3 md:grid md:[grid-template-columns:var(--day-tracks)]">
+            <div
+              role="group"
+              aria-label={`${title}, starts ${formatLongDate(start.date)}, due ${formatLongDate(end.date)}`}
+              style={{ gridColumn: `${firstColumn + 1} / ${firstColumn + visibleDates.length + 1}` }}
+              className={`min-w-0 rounded-lg border text-sm ${workWindowColor(typeKey)} ${continuesBefore ? "rounded-l-none" : ""} ${continuesAfter ? "rounded-r-none" : ""}`}
+            >
+              <div className="break-words px-2 py-1">
+                <span className="font-semibold">{title}</span> · {activity.adoptedLabel}
+                {continuesBefore ? <span className="ml-2 text-xs"><span aria-hidden="true">← </span>Continues before</span> : null}
+                {continuesAfter ? <span className="ml-2 text-xs">Continues after<span aria-hidden="true"> →</span></span> : null}
+              </div>
+              <div
+                className="grid gap-3"
+                style={{ gridTemplateColumns: `repeat(${visibleDates.length}, minmax(0, 1fr))` }}
+              >
+                {visibleDates.map((date, index) => {
+                  const splits = phases.filter((phase) => phase.date === date);
+                  if (splits.length === 0) return null;
+                  const label = splits.map(({ milestone }) => milestone.label).join(", ");
+                  return (
+                    <span
+                      key={date}
+                      style={{ gridColumn: index + 1 }}
+                      className="break-words border-l-2 border-current px-1 text-xs"
+                    >
+                      {label}<span className="sr-only"> · {formatLongDate(date)}</span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
 export default function TermCalendar(props: Props) {
   const { term, today, timeZone } = props;
   const [view, setView] = useState<CalendarView>(() => defaultCalendarView(term.status));
@@ -217,7 +296,8 @@ export default function TermCalendar(props: Props) {
     return map;
   }, [props.calendarSlots, props.teachingDaySwaps]);
   const entryProps = { timeZone, learningModuleLabels: props.learningModuleLabels, onOpenMeeting: open };
-  const attentionCount = model.awaitingConfirmation.length + model.gaps.length + model.undatedMeetings.length;
+  const incompleteWorkWindows = range ? model.incompleteWorkWindows : [];
+  const attentionCount = model.awaitingConfirmation.length + model.gaps.length + model.undatedMeetings.length + incompleteWorkWindows.length;
   const pastGaps = model.gaps.filter((gap) => gap.date < today);
 
   return (
@@ -352,35 +432,37 @@ export default function TermCalendar(props: Props) {
         </div>
       ) : range ? (
         <div
-          className={`grid gap-3 ${view === "work_week" ? (range.dates.length === 7 ? "md:grid-cols-7" : "md:grid-cols-5") : ""}`}
-          style={view === "rolling_days" ? { gridTemplateColumns: "repeat(auto-fit, minmax(11rem, 1fr))" } : undefined}
-          aria-label={`${VIEW_LABEL[view]} calendar`}
+          className="min-w-0 md:overflow-x-auto"
+          style={{ "--day-tracks": `repeat(${range.dates.length}, minmax(${view === "rolling_days" ? "11rem" : "7rem"}, 1fr))` } as React.CSSProperties}
         >
-          {range.dates.map((date) => {
-            const entries = model.entriesByDate.get(date) ?? [];
-            const isToday = date === today;
-            const outside = date < term.startDate || date > term.endDate;
-            return (
-              <section
-                key={date}
-                aria-label={formatLongDate(date)}
-                className={`rounded-xl border bg-white p-2.5 ${isToday ? "border-[#00362a] shadow-md" : "border-[#c0c8c4]"} ${outside ? "opacity-60" : ""}`}
-              >
-                <h2 className={`text-sm font-semibold tabular-nums ${isToday ? "text-[#00362a]" : "text-[#1a1c1b]"}`}>
-                  {formatLongDate(date)}{isToday ? <span className="ml-1 rounded-full bg-[#00362a] px-1.5 py-0.5 text-[10px] font-semibold text-white">Today</span> : null}
-                </h2>
-                {swapByDate.has(date) ? (
-                  <p className="mt-1 text-xs font-medium text-[#1e4d40]" data-entry="teaching-day-swap">
-                    Follows {WEEKDAY_LABEL[swapByDate.get(date)!.effectiveWeekday]} schedule
-                  </p>
-                ) : null}
-                <div className="mt-2 space-y-1.5">
-                  {entries.length === 0 ? <p className="text-xs text-[#717975]">{outside ? "Outside the term" : "Nothing scheduled"}</p> : null}
-                  {entries.map((entry) => <CalendarEntryView key={entry.key} entry={entry} {...entryProps} />)}
-                </div>
-              </section>
-            );
-          })}
+          <WorkWindows windows={clipWorkWindows(model.workWindows, range)} dates={range.dates} />
+          <div className="grid gap-3 md:[grid-template-columns:var(--day-tracks)]" aria-label={`${VIEW_LABEL[view]} calendar`}>
+            {range.dates.map((date) => {
+              const entries = model.entriesByDate.get(date) ?? [];
+              const isToday = date === today;
+              const outside = date < term.startDate || date > term.endDate;
+              return (
+                <section
+                  key={date}
+                  aria-label={formatLongDate(date)}
+                  className={`rounded-xl border bg-white p-2.5 ${isToday ? "border-[#00362a] shadow-md" : "border-[#c0c8c4]"} ${outside ? "opacity-60" : ""}`}
+                >
+                  <h2 className={`text-sm font-semibold tabular-nums ${isToday ? "text-[#00362a]" : "text-[#1a1c1b]"}`}>
+                    {formatLongDate(date)}{isToday ? <span className="ml-1 rounded-full bg-[#00362a] px-1.5 py-0.5 text-[10px] font-semibold text-white">Today</span> : null}
+                  </h2>
+                  {swapByDate.has(date) ? (
+                    <p className="mt-1 text-xs font-medium text-[#1e4d40]" data-entry="teaching-day-swap">
+                      Follows {WEEKDAY_LABEL[swapByDate.get(date)!.effectiveWeekday]} schedule
+                    </p>
+                  ) : null}
+                  <div className="mt-2 space-y-1.5">
+                    {entries.length === 0 ? <p className="text-xs text-[#717975]">{outside ? "Outside the term" : "Nothing scheduled"}</p> : null}
+                    {entries.map((entry) => <CalendarEntryView key={entry.key} entry={entry} {...entryProps} />)}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
         </div>
       ) : null}
 
@@ -414,6 +496,11 @@ export default function TermCalendar(props: Props) {
                 {props.onPlaceMeetings ? <button type="button" onClick={props.onPlaceMeetings} className="font-medium text-[#1e4d40] underline">Place meetings on the calendar</button> : null}
               </li>
             ) : null}
+            {incompleteWorkWindows.map(({ activity, title, reason }) => (
+              <li key={activity.id} className="text-[#404945]">
+                {title} · {reason === "missing_due" ? "No dated due milestone" : "Due date is before the work window starts"}
+              </li>
+            ))}
             {model.undatedMilestones.length > 0 ? (
               <li className="text-[#404945]">{model.undatedMilestones.length} milestone{model.undatedMilestones.length === 1 ? "" : "s"} without a date. Date them in the setup controls below.</li>
             ) : null}

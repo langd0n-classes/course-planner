@@ -153,6 +153,17 @@ from the nullable parent columns: `learningModuleVersionId`, `topicVersionId`,
 - `Term` owns Calendar Slots, meeting patterns, and calendar exceptions.
   Meeting revisions can reference those slots.
 
+## Term calendar
+
+`src/lib/term-calendar.ts` builds the workspace calendar from Term slots,
+meeting patterns, exceptions, and effective Activity revisions. Work windows
+for coursework and assessments use the same displayed dates as the milestone
+markers. Each start, due date, and interior phase retains its source milestone.
+A pure range helper clips windows for Work week and Rolling days and flags
+continuation at either edge. Those views show the bars above the day cards
+and report incomplete windows in Needs attention. The stacked layout shows
+the same Activities as a dated list.
+
 ## Authentication
 
 

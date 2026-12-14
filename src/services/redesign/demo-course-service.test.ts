@@ -122,11 +122,26 @@ describe("loadDemoCourse", () => {
       academicCalendarVersion: { findFirst: vi.fn(async () => ({ id: "version-existing" })) },
       courseActivityTypeVersion: { findFirst: vi.fn(async () => ({ activityTypeVersionId: "type-1" })) },
       learningModule: { findMany: vi.fn(async () => modules) },
+      termActivity: { findMany: vi.fn<() => Promise<{ plannedRevisionId: string; activity: { stableCode: string } }[]>>(async () => []) },
+      termActivityMilestone: { createMany: vi.fn(async () => ({ count: 2 })) },
     };
     const db = { $transaction: async <T>(fn: (arg: typeof tx) => Promise<T>) => fn(tx) };
     const importer = { apply: vi.fn(async (): Promise<{ ambiguities: Array<{ path: string }> }> => ({ ambiguities: [] })) };
     return { courses, otherBefore, terms, calendars, courseInstitutions, modules, tx, db, importer };
   }
+
+  it("dates the demo project against the new semester start", async () => {
+    const { tx, db, importer } = fixture();
+    tx.termActivity.findMany.mockResolvedValue([
+      { plannedRevisionId: "project-revision", activity: { stableCode: "ACT-DEMO-WINDOW-PROJECT" } },
+    ]);
+    await loadDemoCourse(db, "owner", importer as never, new Date("2026-10-04"));
+    expect(tx.termActivityMilestone.createMany).toHaveBeenCalledOnce();
+    expect(tx.termActivityMilestone.createMany).toHaveBeenCalledWith({ data: [
+      expect.objectContaining({ termActivityRevisionId: "project-revision", role: "release", occursAt: new Date("2026-09-03T10:00:00Z") }),
+      expect.objectContaining({ termActivityRevisionId: "project-revision", role: "due", occursAt: new Date("2026-09-10T17:00:00Z") }),
+    ] });
+  });
 
   /** An Instructor who loaded the demo earlier and holds only the Terms in `codes`. */
   function existingDemo(codes: string[]) {

@@ -6,10 +6,11 @@ import type {
   TermCalendarExceptionDto,
   TermMeetingPatternDto,
 } from "@/lib/redesign-contract";
-import { createMeetingRevisionDetail, createTermActivity, createTermActivityRevision } from "@/lib/redesign-fixtures";
+import { createCourseworkRevisionDetail, createTermActivityMilestone, createMeetingRevisionDetail, createTermActivity, createTermActivityRevision } from "@/lib/redesign-fixtures";
 import {
   addDays,
   buildTermCalendarModel,
+  clipWorkWindows,
   defaultCalendarView,
   effectiveWeekdayMap,
   meetingSeriesLabel,
@@ -518,5 +519,78 @@ describe("effectiveWeekdayMap with pinned swaps", () => {
     // Monday-first indices: Friday 4, Wednesday 2. The pinned Friday beats the slot's Monday.
     expect(map.get("2027-02-16")).toBe(4);
     expect(map.get("2027-03-02")).toBe(2);
+  });
+});
+
+function workItem(points: [TermActivityRevisionDto["milestones"][number]["role"], string][], delivered?: [TermActivityRevisionDto["milestones"][number]["role"], string][]) {
+  const makeRevision = (milestones: typeof points) => createTermActivityRevision({
+    detail: createCourseworkRevisionDetail(),
+    milestones: milestones.map(([role, date], index) => createTermActivityMilestone({
+      id: `point-${index}`, role, occursAt: `${date}T02:00:00Z`, timeZone: null,
+    })),
+  });
+  return build({ meetings: [{
+    activity: createTermActivity({ activityTypeId: "practice-type" }),
+    pair: { planned: makeRevision(points), delivered: delivered ? makeRevision(delivered) : null },
+  }] });
+}
+
+describe("work windows", () => {
+  it.each(["release", "work"] as const)("uses a dated %s and due, with source milestones and the same local dates as markers", (role) => {
+    const model = workItem([[role, "2026-02-04"], ["due", "2026-02-11"]]);
+    expect(model.workWindows).toMatchObject([{
+      typeKey: "practice-type",
+      start: { date: "2026-02-03", milestone: { role } },
+      end: { date: "2026-02-10", milestone: { role: "due" } },
+    }]);
+    expect(model.entriesByDate.get("2026-02-10")).toContainEqual(expect.objectContaining({ role: "due" }));
+  });
+
+  it("takes the earliest start and latest due, with ordered interior phases", () => {
+    const model = workItem([
+      ["release", "2026-02-05"], ["due", "2026-02-08"], ["work", "2026-02-03"],
+      ["review", "2026-02-07"], ["phase_release", "2026-02-06"],
+      ["review", "2026-02-11"], ["due", "2026-02-10"],
+    ]);
+    expect(model.workWindows).toMatchObject([{
+      start: { date: "2026-02-02" }, end: { date: "2026-02-09" },
+      phases: [{ date: "2026-02-05", milestone: { role: "phase_release" } }, { date: "2026-02-06", milestone: { role: "review" } }],
+    }]);
+  });
+
+  it("leaves a due-only deadline on the calendar without an attention item", () => {
+    const model = workItem([["due", "2026-02-05"]]);
+    expect(model.workWindows).toEqual([]);
+    expect(model.incompleteWorkWindows).toEqual([]);
+    expect(model.entriesByDate.get("2026-02-04")).toContainEqual(expect.objectContaining({ role: "due" }));
+  });
+
+  it.each([
+    [[], "missing_due"],
+    [[["due", "2026-02-03"]], "due_before_start"],
+  ] as const)("reports incomplete dates (%j)", (extra, reason) => {
+    const model = workItem([["release", "2026-02-04"], ...extra.map(([role, date]): ["due", string] => [role, date])]);
+    expect(model.workWindows).toEqual([]);
+    expect(model.incompleteWorkWindows).toMatchObject([{ reason }]);
+  });
+
+  it("uses the delivered revision in full", () => {
+    const model = workItem([["release", "2026-02-04"], ["due", "2026-02-07"]], [["work", "2026-02-06"], ["due", "2026-02-10"]]);
+    expect(model.workWindows).toMatchObject([{ start: { date: "2026-02-05" }, end: { date: "2026-02-09" } }]);
+  });
+});
+
+describe("clipping work windows", () => {
+  const windows = () => workItem([["release", "2026-02-04"], ["due", "2026-02-11"]]).workWindows;
+  it.each([
+    ["2026-02-02", "2026-02-11", "2026-02-03", "2026-02-10", false, false],
+    ["2026-02-05", "2026-02-11", "2026-02-05", "2026-02-10", true, false],
+    ["2026-02-02", "2026-02-05", "2026-02-03", "2026-02-05", false, true],
+  ])("clips to %s through %s", (start, end, visibleStart, visibleEnd, continuesBefore, continuesAfter) => {
+    expect(clipWorkWindows(windows(), { start, end })).toMatchObject([{ visibleStart, visibleEnd, continuesBefore, continuesAfter }]);
+  });
+
+  it("omits windows outside the range", () => {
+    expect(clipWorkWindows(windows(), { start: "2026-02-11", end: "2026-02-15" })).toEqual([]);
   });
 });

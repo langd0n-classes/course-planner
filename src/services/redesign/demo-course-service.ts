@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { seedDemoEffort } from "./demo-effort";
 import { ExemplarImportService, genericDemoExemplarSnapshot } from "./exemplar-import-service";
 import { createAcademicCalendarVersion, previewTermCalendar, applyTermCalendar } from "./academic-calendar-service";
@@ -195,6 +196,49 @@ async function adoptDemoCourseContent(context: DemoTermContext, termId: string, 
   });
 }
 
+// These examples use Term dates so they are visible before meeting placement.
+const DEMO_WORK_MILESTONES = {
+  "ACT-DEMO-WINDOW-PROJECT": [
+    { role: "release", label: "Project opens", day: 1, hour: 10 },
+    { role: "due", label: "Project due", day: 8, hour: 17 },
+  ],
+  "ACT-DEMO-WINDOW-PHASES": [
+    { role: "release", label: "Inspection opens", day: 0, hour: 10 },
+    { role: "phase_release", label: "Cleaning opens", day: 1, hour: 10 },
+    { role: "due", label: "Clean table due", day: 2, hour: 17 },
+  ],
+  "ACT-DEMO-WINDOW-DUE": [
+    { role: "due", label: "Table reading due", day: 2, hour: 17 },
+  ],
+  "ACT-DEMO-WINDOW-OPEN": [
+    { role: "release", label: "Practice opens", day: 2, hour: 10 },
+  ],
+} satisfies Record<string, { role: Prisma.TermActivityMilestoneCreateManyInput["role"]; label: string; day: number; hour: number }[]>;
+
+async function seedDemoWorkWindows(tx: RedesignTx, termId: string, startDate: Date) {
+  const activities: { plannedRevisionId: string | null; activity: { stableCode: string } }[] =
+    await tx.termActivity.findMany({
+      where: { termId, activity: { stableCode: { in: Object.keys(DEMO_WORK_MILESTONES) } } },
+      select: { plannedRevisionId: true, activity: { select: { stableCode: true } } },
+    });
+  const data: Prisma.TermActivityMilestoneCreateManyInput[] = [];
+  for (const { plannedRevisionId, activity } of activities) {
+    if (!plannedRevisionId) continue;
+    const milestones = DEMO_WORK_MILESTONES[activity.stableCode as keyof typeof DEMO_WORK_MILESTONES];
+    for (const { role, label, day, hour } of milestones) {
+      data.push({
+        termActivityRevisionId: plannedRevisionId,
+        role,
+        label,
+        occursAt: new Date(startDate.getTime() + day * DAY_MS + hour * 3_600_000),
+        timeZone: "UTC",
+        anchorPolicy: "fixed_instant",
+      });
+    }
+  }
+  if (data.length > 0) await tx.termActivityMilestone.createMany({ data });
+}
+
 /**
  * Gives a demo Course the Terms that are current and next on `today`. A Term
  * that the Course already has, matched by code, is left as it is. Runs inside
@@ -212,7 +256,10 @@ export async function ensureDemoTerms(
   // The current Term is populated so pacing views have content. The next Term
   // has its calendar only, so adoption is still there for the instructor to do.
   const currentTermId = await ensureDemoTerm(context, current);
-  if (currentTermId) await adoptDemoCourseContent(context, currentTermId, input.requireEveryModule);
+  if (currentTermId) {
+    await adoptDemoCourseContent(context, currentTermId, input.requireEveryModule);
+    await seedDemoWorkWindows(tx, currentTermId, current.startDate);
+  }
   await ensureDemoTerm(context, next);
 }
 
