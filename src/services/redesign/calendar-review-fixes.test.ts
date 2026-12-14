@@ -6,6 +6,7 @@ function fixture() {
   const pattern = (type: string, days: string[]) => ({ activityTypeVersionId: type, daysOfWeek: days, startTimeLocal: "09:00", endTimeLocal: "10:00", timeZone: "America/New_York", startsOn: "2027-03-01", endsOn: "2027-03-05" });
   const lecture = pattern("lecture", ["monday", "wednesday"]), lab = pattern("lab", ["friday"]);
   const tx: any = {
+    $queryRaw: vi.fn(async () => []),
     term: { findUnique: async () => ({ id: "t", startDate: new Date("2027-03-01"), endDate: new Date("2027-03-05"), academicCalendarId: "c", academicCalendarVersionId: "v", course: { instructorId: "i" } }) },
     academicCalendarVersion: { findUnique: async () => ({ id: "v" }) },
     academicCalendarEvent: { findMany: async () => [] }, academicCalendarPeriod: { findMany: async () => [] },

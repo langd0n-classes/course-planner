@@ -83,4 +83,9 @@ describe("meeting type choices for a course", () => {
     const archived = { ...type("t3", "t3-v1"), archivedAt: "2026-01-01T00:00:00.000Z" } as ActivityTypeDto;
     expect(meetingTypeOptions([type("t2", "t2-v1", "assessment"), archived], versions, new Set(["t2-v1", "t3-v1"]))).toEqual([]);
   });
+
+  it("shows a focus ring on the weekday pill when its checkbox has focus", () => {
+    render(<MeetingPatternFields types={[{ activityTypeVersionId: "t", label: "Lecture" }]} rows={{}} timeZone="UTC" onChange={() => {}} />);
+    expect(screen.getByLabelText("Lecture Mon").closest("label")?.className).toContain("focus-within:outline");
+  });
 });

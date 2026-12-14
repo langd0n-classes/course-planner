@@ -11,6 +11,7 @@ const input = { instructorId: "i", courseId: "c", institutionId: "inst", academi
 function fixture() {
   const term = { id: "source", ...input, status: "planned", course: { instructorId: "i" }, learningModules: [], sessions: [], assessments: [], calendarSlots: [] };
   const tx: any = {
+    $queryRaw: vi.fn(async () => []),
     course: { findUnique: vi.fn(async () => ({ id: "c", instructorId: "i" })) },
     courseInstitution: { findMany: vi.fn(async () => [{ institutionId: "inst" }]), findUnique: vi.fn(async () => ({})) },
     instructorInstitution: { findUnique: vi.fn(async () => ({ status: "active" })) },

@@ -59,11 +59,15 @@ export type TeachingDaySwap = {
   label: string;
 };
 
+/** A course exception that sets the final outcome of a swap date. */
+export type SwapCourseOverride = { action: "add" | "replace"; label: string; movedTo: string | null };
+
 export type SwapScheduleEffect = TeachingDaySwap & {
   meets: string[];
   skipped: string[];
   gained: string[];
   blockedBy: string | null;
+  courseOverride: SwapCourseOverride | null;
 };
 
 export const WEEKDAY_NAMES = [
@@ -296,6 +300,7 @@ export function describeSwapEffects(
   swaps: Map<string, TeachingDaySwap>,
   patterns: DayMapPattern[],
   blocked: Map<string, string>,
+  overrides: Map<string, SwapCourseOverride> = new Map(),
 ): SwapScheduleEffect[] {
   return [...swaps.values()]
     .sort((left, right) => left.date.localeCompare(right.date))
@@ -310,6 +315,7 @@ export function describeSwapEffects(
         skipped: usual.filter((pattern) => !meets.includes(pattern)).map(label),
         gained: meets.filter((pattern) => !usual.includes(pattern)).map(label),
         blockedBy: blocked.get(swap.date) ?? null,
+        courseOverride: overrides.get(swap.date) ?? null,
       };
     });
 }

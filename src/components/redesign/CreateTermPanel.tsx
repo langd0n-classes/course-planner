@@ -15,7 +15,8 @@ import type {
 } from "@/lib/redesign-contract";
 import { redesignApi, type TermCreationInput } from "@/lib/redesign-api-client";
 import { isValidTimeZone } from "@/lib/time-zone";
-import InstitutionTermPicker, { InstitutionTermSource, WEEKDAY_NAMES } from "./InstitutionTermPicker";
+import InstitutionTermPicker, { InstitutionTermSource } from "./InstitutionTermPicker";
+import ScheduleEffectList from "./ScheduleEffectList";
 import MeetingPatternFields, {
   buildMeetingPatterns,
   patternsComplete,
@@ -313,26 +314,7 @@ export default function CreateTermPanel({
             <InstitutionTermSource term={preview.calendarSource} />
             <div aria-label="Holidays and swaps for this offering" className="mt-3 rounded-xl border border-slate-200 p-3 text-sm">
               <p className="font-medium text-slate-800">Holidays and swaps for this offering</p>
-              {preview.scheduleEffects && preview.scheduleEffects.length > 0 ? (
-                <ul className="mt-2 list-disc pl-4 text-xs text-slate-700">
-                  {preview.scheduleEffects.map((effect) => (
-                    <li key={effect.date}>
-                      {effect.date} ({WEEKDAY_NAMES[effect.actualWeekday]}) follows the {WEEKDAY_NAMES[effect.effectiveWeekday]} schedule:{" "}
-                      {effect.blockedBy
-                        ? `no meetings (${effect.blockedBy})`
-                        : [
-                            effect.gained.length > 0 ? `adds ${effect.gained.join(", ")}` : null,
-                            effect.skipped.length > 0 ? `skips the usual ${effect.skipped.join(", ")}` : null,
-                            effect.gained.length === 0 && effect.skipped.length === 0
-                              ? effect.meets.length > 0 ? `${effect.meets.join(", ")} as usual` : "no meetings"
-                              : null,
-                          ].filter(Boolean).join("; ")}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mt-1 text-xs text-slate-500">No teaching-day swaps in this term.</p>
-              )}
+              <ScheduleEffectList effects={preview.scheduleEffects ?? []} />
               {preview.skippedMeetings && preview.skippedMeetings.length > 0 ? (
                 <ul className="mt-2 list-disc pl-4 text-xs text-slate-700">
                   {preview.skippedMeetings.map((skipped, index) => (

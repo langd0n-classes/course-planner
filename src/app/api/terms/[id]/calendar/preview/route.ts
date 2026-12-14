@@ -7,7 +7,7 @@ import {
   toCalendarSlotCandidateDto,
 } from "@/lib/redesign-serializers";
 import { termCalendarPreviewRequestSchema } from "@/lib/redesign-schemas";
-import { CalendarSlotRemovalError, DomainInvariantError, NotFoundError, previewTermCalendar } from "@/services/redesign";
+import { CalendarSlotRemovalError, ConcurrencyConflictError, DomainInvariantError, NotFoundError, previewTermCalendar } from "@/services/redesign";
 import type { TermCalendarPreviewRequest, TermCalendarPreviewResponse } from "@/lib/redesign-contract";
 
 export type { TermCalendarPreviewRequest, TermCalendarPreviewResponse };
@@ -27,6 +27,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       instructorId: instructor.id,
       termId: id,
       meetingPatterns: parsed.data.meetingPatterns,
+      expectedPatternIds: parsed.data.expectedPatternIds,
     });
     return ok({
       kind: "preview",
@@ -36,9 +37,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       calendarSlotCandidates: preview.calendarSlotCandidates.map(toCalendarSlotCandidateDto),
       conflicts: preview.conflicts.map(toCalendarMaterializationConflictDto),
       warnings: preview.warnings,
+      scheduleEffects: preview.scheduleEffects.map((effect) => ({
+        date: effect.date,
+        label: effect.label,
+        actualWeekday: effect.actualWeekday,
+        effectiveWeekday: effect.effectiveWeekday,
+        meets: effect.meets,
+        gained: effect.gained,
+        skipped: effect.skipped,
+        blockedBy: effect.blockedBy,
+        courseOverride: effect.courseOverride,
+      })),
     } satisfies TermCalendarPreviewResponse);
   } catch (error) {
-    if (error instanceof CalendarSlotRemovalError) return conflict(error.message);
+    if (error instanceof CalendarSlotRemovalError || error instanceof ConcurrencyConflictError) return conflict(error.message);
     if (error instanceof NotFoundError) return notFound(error.message);
     if (error instanceof DomainInvariantError) return notFound(error.message);
     throw error;

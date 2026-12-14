@@ -755,6 +755,8 @@ export type TermScheduleEffectDto = {
   gained: string[];
   skipped: string[];
   blockedBy: string | null;
+  // A course Add or Replace that sets the date's final meeting; absent for ordinary swaps.
+  courseOverride?: { action: "add" | "replace"; label: string; movedTo: string | null } | null;
 };
 export type CreateTermPreviewResponse = {
   kind: "preview";
@@ -1261,6 +1263,7 @@ export type UpdateTermCalendarExceptionResponse = { exception: TermCalendarExcep
 
 export type TermCalendarPreviewRequest = {
   meetingPatterns: UpsertTermMeetingPatternRequest[];
+  expectedPatternIds?: Id[];
 };
 export type TermCalendarPreviewResponse = {
   affectedMeetingCount: number;
@@ -1270,6 +1273,8 @@ export type TermCalendarPreviewResponse = {
   calendarSlotCandidates: CalendarSlotCandidateDto[];
   conflicts: CalendarMaterializationConflictDto[];
   warnings: string[];
+  // What each teaching-day swap gains or skips under the patterns being previewed.
+  scheduleEffects: TermScheduleEffectDto[];
 };
 export type TermCalendarApplyRequest = {
   previewToken: string;
