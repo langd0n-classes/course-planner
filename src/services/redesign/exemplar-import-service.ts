@@ -201,6 +201,22 @@ export const genericDemoExemplarSnapshot = {
       title: "Model Comparison Studio", summary: "Compare predictions using invented examples.",
       topicActions: [],
     },
+    {
+      stableCode: "ACT-DEMO-WINDOW-PROJECT", typeKey: "practice", learningModuleCode: "LM-DATA",
+      title: "Dataset Summary Project", summary: "Compare patterns in two invented datasets.",
+    },
+    {
+      stableCode: "ACT-DEMO-WINDOW-PHASES", typeKey: "practice", learningModuleCode: "LM-DATA",
+      title: "Data Cleaning Exercise", summary: "Inspect a messy table before preparing a clean copy.",
+    },
+    {
+      stableCode: "ACT-DEMO-WINDOW-DUE", typeKey: "check", learningModuleCode: "LM-DATA",
+      title: "Table Reading Check", summary: "Interpret values in a small table.",
+    },
+    {
+      stableCode: "ACT-DEMO-WINDOW-OPEN", typeKey: "practice", learningModuleCode: "LM-DATA",
+      title: "Variable Types Practice", summary: "Identify variable types in a sample dataset.",
+    },
   ],
 } satisfies ExemplarSnapshot;
 

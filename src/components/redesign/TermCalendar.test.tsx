@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMockBackend } from "@/lib/redesign-api-client";
 import type { CalendarSlotDto, CourseDto, TermDto, TermMeetingPatternDto } from "@/lib/redesign-contract";
-import { createMeetingRevisionDetail, createTermActivity, createTermActivityRevision } from "@/lib/redesign-fixtures";
+import { createCourseworkRevisionDetail, createTermActivityMilestone, createMeetingRevisionDetail, createTermActivity, createTermActivityRevision } from "@/lib/redesign-fixtures";
 import TermCalendar from "./TermCalendar";
 
 const ZONE = "America/New_York";
@@ -439,5 +439,59 @@ describe("a pinned swap that disagrees with the slot's swap", () => {
     const tuesday = screen.getByRole("region", { name: "Tue, Feb 10" });
     expect(within(tuesday).getByText("Follows Wednesday schedule")).toBeTruthy();
     expect(within(tuesday).queryByText("Follows Monday schedule")).toBeNull();
+  });
+});
+
+describe("calendar work windows", () => {
+  const release = createTermActivityMilestone({ role: "release", occursAt: "2026-02-05T15:00:00Z" });
+  const phase = createTermActivityMilestone({ role: "phase_release", label: "Analysis opens", occursAt: "2026-02-06T15:00:00Z" });
+  const due = createTermActivityMilestone({ role: "due", occursAt: "2026-02-10T15:00:00Z" });
+  function coursework(id: string, title: string, milestones: typeof release[]) {
+    const item = lecture(id, null, "2026-02-05");
+    return {
+      ...item,
+      pair: { ...item.pair, planned: { ...item.pair.planned, title, detail: createCourseworkRevisionDetail(), milestones } },
+    };
+  }
+
+  async function renderWindows() {
+    await renderCalendar({ today: "2026-02-04", meetings: [
+      coursework("project", "Data project", [release, phase, due]),
+      coursework("draft", "Draft exercise", [release]),
+    ] });
+  }
+
+  it("shows a named, clipped bar in Work week and Rolling days", async () => {
+    await renderWindows();
+    const band = screen.getByRole("region", { name: "Work windows" });
+    const bar = within(band).getByRole("group", { name: "Data project, starts Thu, Feb 5, due Tue, Feb 10" });
+    expect(bar.style.gridColumn).toBe("4 / 6");
+    expect(within(bar).getByText("Continues after")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    expect(bar.style.gridColumn).toBe("2 / 8");
+    expect(within(bar).queryByText("Continues after")).toBeNull();
+    expect(within(screen.getByRole("region", { name: "Tue, Feb 10" })).getByText("Due date", { exact: false })).toBeTruthy();
+  });
+
+  it("provides a stacked list with dates and phases at the calendar breakpoint", async () => {
+    await renderWindows();
+    const list = within(screen.getByRole("region", { name: "Work windows" })).getByRole("list", { name: "Visible work windows" });
+    expect(list.classList.contains("md:hidden")).toBe(true);
+    const item = list.firstElementChild;
+    expect(item?.tagName).toBe("LI");
+    expect(item?.textContent).toContain("Data project");
+    expect(item?.textContent).toContain("Starts Thu, Feb 5");
+    expect(item?.textContent).toContain("Due Tue, Feb 10");
+    expect(item?.textContent).toContain("Analysis opens · Fri, Feb 6");
+  });
+
+  it("lists the reason for a missing due date and keeps Whole term unchanged", async () => {
+    await renderWindows();
+    const attention = screen.getByRole("region", { name: "Needs attention" });
+    expect(within(attention).getByText("Draft exercise · No dated due milestone")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
+    expect(screen.queryByRole("region", { name: "Work windows" })).toBeNull();
+    expect(within(attention).queryByText(/Draft exercise/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Tue, Feb 10.*1 milestone/ })).toBeTruthy();
   });
 });

@@ -4,6 +4,7 @@ import type {
   Id,
   MilestoneRole,
   TermActivityDto,
+  TermActivityMilestoneDto,
   TermActivityRevisionDto,
   TermCalendarExceptionDto,
   TermMeetingPatternDto,
@@ -177,6 +178,47 @@ export type CalendarEntry =
   | CalendarCancelledOccurrence
   | CalendarMilestone;
 
+type WorkWindowPoint = { date: string; milestone: TermActivityMilestoneDto };
+
+export type CalendarWorkWindow = {
+  activity: TermActivityDto;
+  title: string;
+  typeKey: string;
+  start: WorkWindowPoint;
+  end: WorkWindowPoint;
+  phases: WorkWindowPoint[];
+};
+
+type IncompleteWorkWindow = Pick<CalendarWorkWindow, "activity" | "title"> & {
+  reason: "missing_due" | "due_before_start";
+};
+
+export type ClippedWorkWindow = CalendarWorkWindow & {
+  visibleStart: string;
+  visibleEnd: string;
+  continuesBefore: boolean;
+  continuesAfter: boolean;
+};
+
+export function clipWorkWindows(
+  windows: readonly CalendarWorkWindow[],
+  range: { start: string; end: string },
+): ClippedWorkWindow[] {
+  return windows
+    .filter(({ start, end }) => start.date <= range.end && end.date >= range.start)
+    .map((workWindow) => {
+      const continuesBefore = workWindow.start.date < range.start;
+      const continuesAfter = workWindow.end.date > range.end;
+      return {
+        ...workWindow,
+        visibleStart: continuesBefore ? range.start : workWindow.start.date,
+        visibleEnd: continuesAfter ? range.end : workWindow.end.date,
+        continuesBefore,
+        continuesAfter,
+      };
+    });
+}
+
 export type TermCalendarModel = {
   entriesByDate: Map<string, CalendarEntry[]>;
   meetings: CalendarMeeting[];
@@ -185,6 +227,8 @@ export type TermCalendarModel = {
   /** Planned meetings with neither a date nor a slot; reachable from the attention list. */
   undatedMeetings: { activity: TermActivityDto; revision: TermActivityRevisionDto }[];
   undatedMilestones: CalendarMilestone[];
+  workWindows: CalendarWorkWindow[];
+  incompleteWorkWindows: IncompleteWorkWindow[];
 };
 
 const CANCELED = /^(canceled|cancelled)$/i;
@@ -324,15 +368,7 @@ type Occurrence = {
   startTimeLocal: string | null;
 };
 
-/**
- * Builds the Term calendar from Calendar Slots, meeting patterns, exceptions,
- * Term Activities, and their planned and delivered revisions.
- *
- * Every expected meeting occurrence (a pattern day on a class day) needs a
- * meeting of the same activity type. A meeting of another type on that date
- * does not satisfy it, so a lecture cannot hide a missing lab.
- */
-export function buildTermCalendarModel(args: {
+export type TermCalendarInput = {
   today: string;
   timeZone: string;
   termStart: string;
@@ -345,7 +381,54 @@ export function buildTermCalendarModel(args: {
   revisionsByTermActivityId: Record<Id, RevisionPair>;
   /** Learning Module sequence by Term Learning Module id; breaks ties between undated meetings. */
   learningModuleSequences?: ReadonlyMap<Id, number>;
-}): TermCalendarModel {
+};
+
+function milestoneDate(milestone: TermActivityMilestoneDto, timeZone: string): string | null {
+  return milestone.occursAt ? safeLocalDate(milestone.occursAt, milestone.timeZone, timeZone) : null;
+}
+
+export function buildWorkWindows(args: TermCalendarInput): Pick<TermCalendarModel, "workWindows" | "incompleteWorkWindows"> {
+  const typeKeyOf = activityTypeKeyResolver(args.termActivities, args.meetingPatterns, args.exceptions);
+  const workWindows: CalendarWorkWindow[] = [];
+  const incompleteWorkWindows: IncompleteWorkWindow[] = [];
+
+  for (const activity of args.termActivities) {
+    if (activity.archivedAt) continue;
+    const revision = effectiveRevision(args.revisionsByTermActivityId[activity.id]);
+    const family = revision?.detail.behaviorFamily;
+    if (!revision || (family !== "coursework" && family !== "assessment")) continue;
+
+    const points = revision.milestones.flatMap((milestone) => {
+      const date = milestoneDate(milestone, args.timeZone);
+      return date ? [{ date, milestone }] : [];
+    }).sort((a, b) => a.date.localeCompare(b.date));
+    const start = points.find(({ milestone }) => milestone.role === "release" || milestone.role === "work");
+    if (!start) continue;
+
+    const end = points.filter(({ milestone }) => milestone.role === "due").at(-1);
+    const item = { activity, title: revision.title || activity.adoptedLabel };
+    if (!end || end.date < start.date) {
+      incompleteWorkWindows.push({ ...item, reason: end ? "due_before_start" : "missing_due" });
+      continue;
+    }
+    const phases = points.filter(({ date, milestone }) =>
+      date > start.date && date < end.date && (milestone.role === "phase_release" || milestone.role === "review"));
+    workWindows.push({ ...item, typeKey: typeKeyOf(activity.activityTypeVersionId)!, start, end, phases });
+  }
+
+  workWindows.sort((a, b) => a.start.date.localeCompare(b.start.date) || a.title.localeCompare(b.title));
+  return { workWindows, incompleteWorkWindows };
+}
+
+/**
+ * Builds the Term calendar from Calendar Slots, meeting patterns, exceptions,
+ * Term Activities, and their planned and delivered revisions.
+ *
+ * Every expected meeting occurrence (a pattern day on a class day) needs a
+ * meeting of the same activity type. A meeting of another type on that date
+ * does not satisfy it, so a lecture cannot hide a missing lab.
+ */
+export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarModel {
   const { today, timeZone } = args;
   const entriesByDate = new Map<string, CalendarEntry[]>();
   const push = (entry: CalendarEntry) => {
@@ -434,7 +517,7 @@ export function buildTermCalendarModel(args: {
         undatedMilestones.push({ ...row, date: "", occursAt: "" });
         return;
       }
-      const date = safeLocalDate(milestone.occursAt, milestone.timeZone, timeZone);
+      const date = milestoneDate(milestone, timeZone)!;
       const entry = { ...row, date, occursAt: milestone.occursAt };
       milestoneRows.push(entry);
       push(entry);
@@ -618,6 +701,7 @@ export function buildTermCalendarModel(args: {
     awaitingConfirmation: meetingRows.filter((meeting) => meeting.state === "awaiting_confirmation"),
     undatedMeetings,
     undatedMilestones,
+    ...buildWorkWindows(args),
   };
 }
 

@@ -91,13 +91,26 @@ async function main() {
     assert.equal(currentTerm.activities.length, course.activities.length);
     assert.ok(currentTerm.activities.length > 0);
     const milestones = await db.termActivityMilestone.findMany({
-      where: { termActivityRevision: { termActivity: { termId: currentTerm.id } } },
+      where: { sourceTemplateId: { not: null }, termActivityRevision: { termActivity: { termId: currentTerm.id } } },
     });
     assert.equal(milestones.length, 4);
     assert.equal(milestones.filter((row) => row.anchorPolicy === "follow_activity" && row.linkedTermActivityId).length, 4);
     // The unlinked demo template has nothing to follow, so adoption creates no milestone for it.
     assert.equal(milestones.filter((row) => row.anchorPolicy === "standalone").length, 0);
     assert.ok(milestones.every((row) => row.occursAt === null && row.sourceTemplateId && row.timeZone === "UTC"));
+    const workExamples = await db.termActivity.findMany({
+      where: { termId: currentTerm.id, activity: { stableCode: { startsWith: "ACT-DEMO-WINDOW-" } } },
+      include: { activity: true, plannedRevision: { include: { milestones: true } } },
+    });
+    const exampleDates = (code: string) => {
+      const example = workExamples.find((row) => row.activity.stableCode === `ACT-DEMO-WINDOW-${code}`);
+      assert.ok(example?.plannedRevision);
+      return Object.fromEntries(example.plannedRevision.milestones.map((row) => [row.role, row.occursAt?.toISOString().slice(0, 10)]));
+    };
+    assert.deepEqual(exampleDates("PROJECT"), { release: "2026-09-03", due: "2026-09-10" });
+    assert.deepEqual(exampleDates("PHASES"), { release: "2026-09-02", phase_release: "2026-09-03", due: "2026-09-04" });
+    assert.deepEqual(exampleDates("DUE"), { due: "2026-09-04" });
+    assert.deepEqual(exampleDates("OPEN"), { release: "2026-09-04" });
     const datingInput = { instructorId: owner.id, termId: currentTerm.id };
     const placementInput = { ...datingInput, now: () => currentTerm.startDate, defaultMeetingTime: { startTimeLocal: "10:00", endTimeLocal: "10:50", timeZone: "UTC" } };
     const placement = await previewMeetingPlacement(db, placementInput);
@@ -244,7 +257,7 @@ async function main() {
     const beforeStale = await datingState();
     await assert.rejects(applyMilestoneDating(db, { ...datingInput, previewToken: "stale" }), { name: "ConcurrencyConflictError" });
     assert.deepEqual(await datingState(), beforeStale);
-    const changedActivity = beforeStale.find(row => row.plannedRevisionId && row.revisions.some(revision => revision.milestones.length))!;
+    const changedActivity = beforeStale.find(row => row.plannedRevisionId && row.revisions.some(revision => revision.milestones.some(milestone => milestone.sourceTemplateId)))!;
     await db.termActivity.update({ where: { id: changedActivity.id }, data: { plannedRevisionId: null } });
     const afterConcurrentChange = await datingState();
     await assert.rejects(applyMilestoneDating(db, { ...datingInput, previewToken: dating.previewToken }), { name: "ConcurrencyConflictError" });
@@ -277,9 +290,9 @@ async function main() {
       "Model check opens": "2026-09-04T10:00:00.000Z",
       "Model check due": "2026-09-11T17:00:00.000Z",
     };
-    assert.deepEqual(Object.fromEntries(datedRows.flatMap(row => row.plannedRevision?.milestones ?? []).map(m => [m.label, m.occursAt?.toISOString()])), expectedInstants);
+    assert.deepEqual(Object.fromEntries(datedRows.flatMap(row => row.plannedRevision?.milestones ?? []).filter(m => m.sourceTemplateId).map(m => [m.label, m.occursAt?.toISOString()])), expectedInstants);
     const repeatedDating = await previewMilestoneDating(db, datingInput);
-    assert.equal(repeatedDating.alreadyDatedCount, 4);
+    assert.equal(repeatedDating.alreadyDatedCount, 11);
     const revisionCount = await db.termActivityRevision.count({ where: { termActivity: { termId: currentTerm.id } } });
     assert.deepEqual(await applyMilestoneDating(db, { ...datingInput, previewToken: repeatedDating.previewToken }), { kind: "applied", datedCount: 0, createdCount: 0 });
     assert.equal(await db.termActivityRevision.count({ where: { termActivity: { termId: currentTerm.id } } }), revisionCount);
