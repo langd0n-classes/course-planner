@@ -63,6 +63,7 @@ import type {
   ListActivityVersionsResponse,
   ListArtifactsResponse,
   LoadDemoCourseResponse,
+  InstructorOverviewResponse,
   ListCourseActivityTypeVersionsResponse,
   ListTermCalendarExceptionsResponse,
   ListAcademicCalendarVersionsResponse,
@@ -233,6 +234,9 @@ const _api = {
   reorderCourseEffortPartKinds: (courseId: Id, ids: Id[]): Promise<CourseEffortPartKindDto[]> => put<{ entries: CourseEffortPartKindDto[] }>(`/api/courses/${courseId}/effort-part-kinds`, { ids }).then((d) => d.entries),
 
   // Authenticated instructor --------------------------------------------------
+  getInstructorOverview: (timeZone: string): Promise<InstructorOverviewResponse> =>
+    get<InstructorOverviewResponse>(`/api/instructors/me/overview?${new URLSearchParams({ timeZone })}`),
+
   getCurrentInstructor: (): Promise<InstructorDto> =>
     get<{ instructor: InstructorDto }>("/api/instructors/me").then((d) => d.instructor),
 

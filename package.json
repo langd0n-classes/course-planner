@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
+    "test:home-overview-db": "tsx scripts/test-home-overview-db.ts",
     "test:demo-db": "tsx scripts/test-demo-course-db.ts",
     "test:series-db": "tsx scripts/test-meeting-series-db.ts",
     "test:institution-term-db": "tsx scripts/test-institution-term-db.ts",

@@ -20,7 +20,7 @@ export default async function RootLayout({
     <html lang="en">
       <body className="antialiased bg-gray-50 min-h-screen font-sans">
         <nav className="bg-white border-b border-gray-200 px-4 py-3">
-          <div className="max-w-7xl mx-auto flex items-center justify-between gap-4">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
             <div className="flex items-center gap-6">
               <Link href="/" className="font-bold text-lg text-gray-900">
                 Course Planner
@@ -35,8 +35,8 @@ export default async function RootLayout({
               </div>
             </div>
             {session?.user?.email ? (
-              <div className="flex items-center gap-3 text-sm text-gray-600">
-                <span>{session.user.email}</span>
+              <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm text-gray-600">
+                <span className="min-w-0 [overflow-wrap:anywhere]">{session.user.email}</span>
                 <form
                   action={async () => {
                     "use server";

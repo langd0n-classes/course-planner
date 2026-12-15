@@ -1638,3 +1638,43 @@ export type MilestoneDatingPreviewResponse = {
 };
 export type MilestoneDatingApplyRequest = { previewToken: string };
 export type MilestoneDatingApplyResponse = { kind: "applied"; datedCount: number; createdCount: number };
+
+export type OverviewMeeting = {
+  id: Id;
+  date: IsoDate;
+  startsAt: IsoDateTime | null;
+  endsAt: IsoDateTime | null;
+  timeZone: string;
+  seriesLabel: string;
+  title: string;
+  topics: string[];
+};
+
+export type OverviewAttentionGroup = { count: number; items: string[] };
+
+export type OverviewTermDetails = {
+  isToday: boolean;
+  meetings: OverviewMeeting[];
+  attention: {
+    awaitingConfirmation: OverviewAttentionGroup;
+    gaps: OverviewAttentionGroup;
+    undatedMeetings: OverviewAttentionGroup;
+    undatedMilestones: OverviewAttentionGroup;
+  };
+  setup: {
+    classDays: number;
+    activities: number;
+    placedMeetings: number;
+    totalMeetings: number;
+    undatedMilestones: number;
+  };
+};
+
+export type OverviewTerm = Pick<TermDto, "id" | "name" | "startDate" | "status"> & {
+  /** Null for closed Terms and when an open Term's calendar cannot be built. */
+  details: OverviewTermDetails | null;
+};
+
+export type InstructorOverviewResponse = {
+  courses: (Pick<CourseDto, "id" | "number" | "title"> & { terms: OverviewTerm[] })[];
+};
