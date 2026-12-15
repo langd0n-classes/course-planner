@@ -135,7 +135,7 @@ async function main() {
     assert.ok(source.plannedRevisionId);
     await db.termMeetingActivityRevision.update({
       where: { termActivityRevisionId: source.plannedRevisionId },
-      data: { startsAt: new Date("2026-11-17T16:00:00Z") },
+      data: { startsAt: new Date("2026-11-17T05:30:00Z") },
     });
     const upcoming = await assertCalendarParity(first.id, "UTC");
     assert.equal(upcoming.isToday, false);
