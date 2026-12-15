@@ -113,6 +113,29 @@ describe("Term workload", () => {
     expect(week.workEffort).toEqual(effort(1, 3));
   });
 
+  it.each([
+    { start: 1, end: 3, weekly: [effort(40, 60), effort(0)], outside: effort(20, 30) },
+    { start: 14, end: 17, weekly: [effort(0), effort(30, 45)], outside: effort(30, 45) },
+    { start: 16, end: 18, weekly: [effort(0), effort(0)], outside: effort(60, 90) },
+    { start: 1, end: 16, weekly: [effort(26, 39), effort(26, 39)], outside: effort(8, 11) },
+  ])("accounts for outside effort for a window from February $start to $end", ({ start, end, weekly, outside }) => {
+    const result = workload([work("Project", start, end)]);
+    expect(result.weeks.map((week) => week.total)).toEqual(weekly);
+    expect(result).toMatchObject({
+      outsideItems: [{ window: { title: "Project" }, share: outside }],
+    });
+    if (start > 15) {
+      expect(result.weeks.flatMap(({ openItems }) => openItems)).toEqual([]);
+      expect(result.undatedItems).toEqual([]);
+    }
+  });
+
+  it("lists a zero-length meeting with meetings without a duration", () => {
+    expect(workload([meeting("Zero-length meeting", instant(5))]).weeks[0]).toMatchObject({
+      meetingsWithoutDuration: [{ title: "Zero-length meeting" }], total: effort(0),
+    });
+  });
+
   it("includes partial first and last weeks and counts only Term dates", () => {
     const { weeks } = workload([work("Project", 2, 15, effort(140))], { start: "2026-02-05", end: "2026-02-11" });
     expect(weeks.map((week) => [week.weekStart, week.workEffort])).toEqual([

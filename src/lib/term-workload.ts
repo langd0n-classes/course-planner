@@ -13,6 +13,8 @@ import {
 
 type DateRange = { start: string; end: string };
 
+export type OutsideTermEffort = { window: CalendarWorkWindow; share: EffortRange };
+
 export type TermWeekWorkload = {
   weekStart: string;
   inClassMinutes: number;
@@ -54,7 +56,7 @@ function buildWeek(model: TermCalendarModel, weekStart: string, range: DateRange
         const duration = entry.startsAt && entry.endsAt
           ? (Date.parse(entry.endsAt) - Date.parse(entry.startsAt)) / MINUTE_MS
           : NaN;
-        if (Number.isFinite(duration) && duration >= 0) inClassMinutes += duration;
+        if (Number.isFinite(duration) && duration > 0) inClassMinutes += duration;
         else meetingsWithoutDuration.push(entry);
       }
     }
@@ -100,5 +102,16 @@ export function buildTermWorkload(model: TermCalendarModel, term: DateRange) {
       end: sunday > term.end ? term.end : sunday,
     }));
   }
-  return { weeks, undatedItems: model.workWithoutWindow.filter(({ dates }) => !dates.length) };
+  const termWindows = clipWorkWindows(model.workWindows, term);
+  const daysInTerm = new Map(termWindows.map(({ activity, visibleStart, visibleEnd }) =>
+    [activity.id, inclusiveDays(visibleStart, visibleEnd)]));
+  const outsideItems = model.workWindows.flatMap((window): OutsideTermEffort[] => {
+    if (!window.effort) return [];
+    const windowDays = inclusiveDays(window.start.date, window.end.date);
+    const outsideDays = windowDays - (daysInTerm.get(window.activity.id) ?? 0);
+    if (!outsideDays) return [];
+    const fraction = outsideDays / windowDays;
+    return [{ window, share: roundedRange(window.effort.minMinutes * fraction, window.effort.maxMinutes * fraction) }];
+  });
+  return { weeks, outsideItems, undatedItems: model.workWithoutWindow.filter(({ dates }) => !dates.length) };
 }

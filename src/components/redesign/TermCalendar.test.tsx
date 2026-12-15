@@ -497,7 +497,7 @@ describe("calendar work windows", () => {
 });
 
 describe("calendar workload", () => {
-  async function renderWorkload() {
+  async function renderWorkload(includeOutside = false) {
     const work = (id: string, start: string | null, end: string | null, sized: boolean) => {
       const item = lecture(id, null, "2026-02-05");
       const milestones = [
@@ -518,6 +518,10 @@ describe("calendar workload", () => {
       work("Unsized exercise", "2026-02-05T15:00:00Z", "2026-02-06T15:00:00Z", false),
       work("Dated quiz", null, "2026-02-10T15:00:00Z", true),
       work("Undated assignment", null, null, true),
+      ...(includeOutside ? [
+        work("Before term", "2026-01-30T15:00:00Z", "2026-02-01T15:00:00Z", true),
+        work("Spanning term start", "2026-02-01T15:00:00Z", "2026-02-02T15:00:00Z", true),
+      ] : []),
     ] });
   }
 
@@ -541,6 +545,33 @@ describe("calendar workload", () => {
     const second = within(screen.getByRole("region", { name: "Workload for Mon, Feb 9" }));
     expect(second.getByText("Dated quiz")).toBeTruthy();
     expect(screen.getAllByText("Undated assignment")).toHaveLength(1);
+  });
+
+  it("lists effort outside the Term once in Whole term and in the Workload panel", async () => {
+    await renderWorkload(true);
+    const name = "Effort outside this Term";
+    const expectOutsideEffort = () => {
+      const list = within(screen.getByRole("region", { name })).getAllByRole("listitem");
+      expect(list).toHaveLength(2);
+      expect(list[0].textContent).toContain("Before term");
+      expect(list[0].textContent).toContain("Fri, Jan 30");
+      expect(list[0].textContent).toContain("Sun, Feb 1");
+      expect(list[0].textContent).toContain("1 h to 2 h");
+      expect(list[1].textContent).toContain("Spanning term start");
+      expect(list[1].textContent).toContain("30 min to 1 h");
+    };
+
+    expect(screen.queryByRole("region", { name })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Workload" }));
+    expectOutsideEffort();
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    expect(screen.queryByRole("region", { name: "Work windows" })).toBeNull();
+    expect(screen.getAllByText("Before term")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    expectOutsideEffort();
+    fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
+    expectOutsideEffort();
+    expect(screen.getByRole("button", { name: "Sun, Feb 1: 1 milestone" })).toBeTruthy();
   });
 
   it("keeps the selected date and view when opening and closing Workload", async () => {

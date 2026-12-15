@@ -1,5 +1,5 @@
 import { formatEffortRange } from "@/lib/effort";
-import type { TermWeekWorkload } from "@/lib/term-workload";
+import type { OutsideTermEffort, TermWeekWorkload } from "@/lib/term-workload";
 import { formatLongDate } from "./TermCalendarParts";
 
 export function WorkloadItemList({ label, items }: {
@@ -14,6 +14,24 @@ export function WorkloadItemList({ label, items }: {
         {items.map(({ activity, title }) => <li key={activity.id}>{title}</li>)}
       </ul>
     </div>
+  );
+}
+
+export function OutsideTermEffortList({ items }: { items: readonly OutsideTermEffort[] }) {
+  if (!items.length) return null;
+  return (
+    <section aria-label="Effort outside this Term" className="rounded-xl border border-[#c0c8c4] bg-white p-4 text-sm">
+      <h2 className="font-semibold text-[#1a1c1b]">Effort outside this Term</h2>
+      <ul className="mt-2 list-disc pl-5">
+        {items.map(({ window, share }) => (
+          <li key={window.activity.id}>
+            <span className="font-medium">{window.title}</span>
+            {" · "}{formatLongDate(window.start.date)} – {formatLongDate(window.end.date)}
+            {" · "}{formatEffortRange(share)}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
