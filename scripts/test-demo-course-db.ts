@@ -1,3 +1,4 @@
+import { effectiveEffort } from "../src/lib/effort";
 import { previewTermCalendar, applyTermCalendar } from "../src/services/redesign/academic-calendar-service";
 import { assertSeedForceAllowed } from "../prisma/seed-guard";
 import assert from "node:assert/strict";
@@ -54,11 +55,23 @@ async function main() {
       { label: "Large", scale: "student", minMinutes: 180, maxMinutes: 300 },
     ]);
     assert.equal(await db.courseEffortPartKind.count({ where: { courseId: course.id } }), 2);
-    const versions = await db.activityVersion.findMany({ where: { activity: { courseId: course.id } }, include: { meetingDetail: true, courseworkDetail: true, assessmentDetail: true, effortParts: true } });
+    const readVersions = () => db.activityVersion.findMany({
+      where: { activity: { courseId: course.id } },
+      include: {
+        activity: { select: { stableCode: true } },
+        meetingDetail: true, courseworkDetail: true, assessmentDetail: true, effortParts: true,
+      },
+    });
+    const versions = await readVersions();
     let partsFound = false;
     for (const version of versions) {
       const detail = version.courseworkDetail ?? version.assessmentDetail;
       if (!detail) continue;
+      if (version.activity.stableCode === "ACT-DEMO-WINDOW-PHASES") {
+        assert.equal(effectiveEffort(detail, null), null);
+        assert.equal(version.effortParts.length, 0);
+        continue;
+      }
       assert.ok(detail.effortMinMinutes && detail.effortMaxMinutes);
       assert.ok(detail.effortMaxMinutes >= detail.effortMinMinutes);
       if (version.effortParts.length) {
@@ -100,17 +113,39 @@ async function main() {
     assert.ok(milestones.every((row) => row.occursAt === null && row.sourceTemplateId && row.timeZone === "UTC"));
     const workExamples = await db.termActivity.findMany({
       where: { termId: currentTerm.id, activity: { stableCode: { startsWith: "ACT-DEMO-WINDOW-" } } },
-      include: { activity: true, plannedRevision: { include: { milestones: true } } },
+      include: {
+        activity: true,
+        plannedRevision: {
+          include: {
+            milestones: true, courseworkDetail: true, assessmentDetail: true,
+            baseActivityVersion: { include: { courseworkDetail: true, assessmentDetail: true } },
+          },
+        },
+      },
     });
-    const exampleDates = (code: string) => {
+    const exampleRevision = (code: string) => {
       const example = workExamples.find((row) => row.activity.stableCode === `ACT-DEMO-WINDOW-${code}`);
       assert.ok(example?.plannedRevision);
-      return Object.fromEntries(example.plannedRevision.milestones.map((row) => [row.role, row.occursAt?.toISOString().slice(0, 10)]));
+      return example.plannedRevision;
+    };
+    const exampleDates = (code: string) => {
+      return Object.fromEntries(exampleRevision(code).milestones.map((row) => [row.role, row.occursAt?.toISOString().slice(0, 10)]));
     };
     assert.deepEqual(exampleDates("PROJECT"), { release: "2026-09-03", due: "2026-09-10" });
     assert.deepEqual(exampleDates("PHASES"), { release: "2026-09-02", phase_release: "2026-09-03", due: "2026-09-04" });
     assert.deepEqual(exampleDates("DUE"), { due: "2026-09-04" });
     assert.deepEqual(exampleDates("OPEN"), { release: "2026-09-04" });
+    const exampleEffort = (code: string) => {
+      const revision = exampleRevision(code);
+      const base = revision.baseActivityVersion;
+      return effectiveEffort(base.courseworkDetail ?? base.assessmentDetail, revision.courseworkDetail ?? revision.assessmentDetail);
+    };
+    assert.deepEqual(exampleEffort("PROJECT"), { minMinutes: 60, maxMinutes: 120 });
+    assert.equal(exampleEffort("PHASES"), null);
+    assert.deepEqual(exampleEffort("DUE"), { minMinutes: 30, maxMinutes: 45 });
+    const projectDates = exampleDates("PROJECT");
+    const phasesDates = exampleDates("PHASES");
+    assert.ok(projectDates.release! <= phasesDates.due! && phasesDates.release! <= projectDates.due!);
     const datingInput = { instructorId: owner.id, termId: currentTerm.id };
     const placementInput = { ...datingInput, now: () => currentTerm.startDate, defaultMeetingTime: { startTimeLocal: "10:00", endTimeLocal: "10:50", timeZone: "UTC" } };
     const placement = await previewMeetingPlacement(db, placementInput);
@@ -315,7 +350,7 @@ async function main() {
     ]);
     assert.deepEqual(countsAfter, countsBefore);
     assert.deepEqual(await db.courseEffortSize.findMany({ where: { courseId: course.id }, orderBy: { sequence: "asc" } }), effortBefore.sizes);
-    assert.deepEqual(await db.activityVersion.findMany({ where: { activity: { courseId: course.id } }, include: { meetingDetail: true, courseworkDetail: true, assessmentDetail: true, effortParts: true } }), effortBefore.versions);
+    assert.deepEqual(await readVersions(), effortBefore.versions);
 
     // A load at a later date adds the Terms that are then current and next,
     // and leaves the earlier Terms in place.

@@ -39,15 +39,17 @@ export async function seedDemoEffort(tx: RedesignTx, courseId: string) {
   });
   const versions: {
     id: string;
+    activity: { stableCode: string };
     courseworkDetail?: object | null;
     assessmentDetail?: object | null;
   }[] = await tx.activityVersion.findMany({
     where: { activity: { courseId } },
-    include: { courseworkDetail: true, assessmentDetail: true },
+    include: { courseworkDetail: true, assessmentDetail: true, activity: { select: { stableCode: true } } },
     orderBy: { id: "asc" },
   });
   let withParts = false;
   for (const version of versions) {
+    if (version.activity.stableCode === "ACT-DEMO-WINDOW-PHASES") continue;
     if (version.courseworkDetail) {
       await tx.courseworkActivityVersion.update({
         where: { activityVersionId: version.id },

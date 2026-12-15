@@ -164,6 +164,14 @@ continuation at either edge. Those views show the bars above the day cards
 and report incomplete windows in Needs attention. The stacked layout shows
 the same Activities as a dated list.
 
+`src/lib/term-workload.ts` derives Monday-through-Sunday totals from the
+same model. It sums elapsed meeting time and allocates effective effort
+across inclusive work-window dates. It also tracks overlapping windows,
+missing estimates or dates, holidays, and cancellations. Whole term
+shows the weekly totals beside the month rows. Work week and Rolling days
+can show the detailed workload alongside the calendar while retaining
+the selected date and view.
+
 ## Authentication
 
 

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import type {
   CalendarSlotDto,
   CalendarSlotTeachingDaySwapDto,
@@ -30,6 +30,8 @@ import {
   type CalendarView,
   type ClippedWorkWindow,
 } from "@/lib/term-calendar";
+import { buildTermWorkload } from "@/lib/term-workload";
+import TermWorkloadPanel, { formatWorkloadEffort, OutsideTermEffortList, WorkloadItemList } from "./TermWorkloadPanel";
 import LifecycleBadge from "./LifecycleBadge";
 import MeetingInspector, { useMeetingMaterials } from "./MeetingInspector";
 import {
@@ -212,6 +214,7 @@ export default function TermCalendar(props: Props) {
   const [view, setView] = useState<CalendarView>(() => defaultCalendarView(term.status));
   const [anchor, setAnchor] = useState(() => clamp(today, term.startDate, term.endDate));
   const [rollingDays, setRollingDays] = useState<number>(DEFAULT_ROLLING_DAYS);
+  const [showWorkload, setShowWorkload] = useState(false);
   const [explicitDate, setExplicitDate] = useState(false);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -232,6 +235,12 @@ export default function TermCalendar(props: Props) {
       }),
     [term, today, timeZone, props.calendarSlots, props.teachingDaySwaps, props.exceptions, props.termActivities, props.revisionsByTermActivityId, props.learningModuleSequences],
   );
+
+  const workload = useMemo(
+    () => buildTermWorkload(model, { start: term.startDate, end: term.endDate }),
+    [model, term.startDate, term.endDate],
+  );
+  const workloadByWeek = new Map(workload.weeks.map((week) => [week.weekStart, week]));
 
   const zoneForMeeting = useMemo(
     () => meetingZoneResolver({ termActivities: props.termActivities, meetingPatterns: term.meetingPatterns ?? [], exceptions: props.exceptions, calendarSlots: props.calendarSlots, teachingDaySwaps: props.teachingDaySwaps, timeZone }),
@@ -371,6 +380,16 @@ export default function TermCalendar(props: Props) {
         ) : (
           <button type="button" onClick={() => { setAnchor(clamp(today, term.startDate, term.endDate)); setExplicitDate(false); setView("work_week"); setAnnouncement("Showing today."); }} className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-1.5 text-sm font-medium hover:bg-[#f3f4f1]">Today</button>
         )}
+        {range ? (
+          <button
+            type="button"
+            aria-pressed={showWorkload}
+            onClick={() => setShowWorkload((shown) => !shown)}
+            className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${showWorkload ? "border-[#00362a] bg-[#00362a] text-white" : "border-[#c0c8c4] bg-white hover:bg-[#f3f4f1]"}`}
+          >
+            Workload
+          </button>
+        ) : null}
         <p className="text-sm font-semibold tabular-nums text-[#1a1c1b]" aria-live="polite">{rangeLabel}</p>
       </div>
 
@@ -379,48 +398,62 @@ export default function TermCalendar(props: Props) {
           {termMonths(term.startDate, term.endDate).map((monthStart) => (
             <section key={monthStart} aria-label={formatDate(monthStart, { month: "long", year: "numeric" })} className="rounded-xl border border-[#c0c8c4] bg-white p-3">
               <h2 className="text-sm font-semibold text-[#1a1c1b]">{formatDate(monthStart, { month: "long", year: "numeric" })}</h2>
-              <div className="mt-2 grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-[#50625b]" aria-hidden="true">
+              <div className="mt-2 grid grid-cols-[repeat(7,minmax(0,1fr))_minmax(4rem,1.5fr)] gap-1 text-center text-[11px] font-semibold text-[#50625b]" aria-hidden="true">
                 {WEEKDAY_HEADERS.map((name) => <span key={name}>{name}</span>)}
+                <span>Workload</span>
               </div>
-              <div className="mt-1 grid grid-cols-7 gap-1">
-                {monthWeeks(monthStart).flat().map((date) => {
-                  const inMonth = date.slice(0, 7) === monthStart.slice(0, 7);
-                  if (!inMonth) return <span key={date} aria-hidden="true" />;
-                  const inTerm = date >= term.startDate && date <= term.endDate;
-                  const entries = model.entriesByDate.get(date) ?? [];
-                  const meetings = entries.filter((entry) => entry.kind === "meeting");
-                  const gaps = entries.filter((entry) => entry.kind === "gap");
-                  const holiday = entries.find((entry) => entry.kind === "holiday");
-                  const milestones = entries.filter((entry) => entry.kind === "milestone");
-                  const flags = [
-                    meetings.length ? `${meetings.length} meeting${meetings.length === 1 ? "" : "s"}` : null,
-                    gaps.length ? `${gaps.length} gap${gaps.length === 1 ? "" : "s"}` : null,
-                    holiday && holiday.kind === "holiday" ? holiday.label : null,
-                    swapByDate.has(date) ? `follows ${WEEKDAY_LABEL[swapByDate.get(date)!.effectiveWeekday]} schedule` : null,
-                    milestones.length ? `${milestones.length} milestone${milestones.length === 1 ? "" : "s"}` : null,
-                    meetings.some((entry) => entry.kind === "meeting" && entry.state === "cancelled") ? "cancelled" : null,
-                    meetings.some((entry) => entry.kind === "meeting" && entry.state === "awaiting_confirmation") ? "awaiting confirmation" : null,
-                  ].filter(Boolean);
-                  const isToday = date === today;
-                  const isBoundary = date === term.startDate || date === term.endDate;
+              <div className="mt-1 grid grid-cols-[repeat(7,minmax(0,1fr))_minmax(4rem,1.5fr)] gap-1">
+                {monthWeeks(monthStart).map((dates) => {
+                  const week = workloadByWeek.get(dates[0]);
                   return (
-                    <button
-                      key={date}
-                      type="button"
-                      disabled={!inTerm}
-                      onClick={() => selectDate(date)}
-                      aria-label={`${formatLongDate(date)}${isBoundary ? (date === term.startDate ? ", first day of term" : ", last day of term") : ""}${flags.length ? `: ${flags.join(", ")}` : ""}`}
-                      className={`flex min-h-12 flex-col items-center justify-start rounded border px-0.5 py-1 text-xs tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00362a] ${
-                        !inTerm ? "border-transparent text-[#c0c8c4]" : isToday ? "border-[#00362a] bg-[#d3e7de] font-bold" : holiday ? "border-[#683a32]/30 bg-[#ffedea]" : "border-[#e2e3e0] hover:border-[#00362a]"
-                      } ${isBoundary ? "ring-1 ring-[#1e4d40]" : ""}`}
-                    >
-                      <span>{Number(date.slice(8))}</span>
-                      <span className="mt-0.5 flex flex-wrap justify-center gap-0.5 text-[9px] leading-none" aria-hidden="true">
-                        {meetings.length ? <span className="text-[#1e4d40]">●{meetings.length > 1 ? meetings.length : ""}</span> : null}
-                        {gaps.length ? <span className="font-bold text-[#8f4e00]">!</span> : null}
-                        {milestones.length ? <span className="text-[#683a32]">◆</span> : null}
-                      </span>
-                    </button>
+                    <Fragment key={dates[0]}>
+                      {dates.map((date) => {
+                        const inMonth = date.slice(0, 7) === monthStart.slice(0, 7);
+                        if (!inMonth) return <span key={date} aria-hidden="true" />;
+                        const inTerm = date >= term.startDate && date <= term.endDate;
+                        const entries = model.entriesByDate.get(date) ?? [];
+                        const meetings = entries.filter((entry) => entry.kind === "meeting");
+                        const gaps = entries.filter((entry) => entry.kind === "gap");
+                        const holiday = entries.find((entry) => entry.kind === "holiday");
+                        const milestones = entries.filter((entry) => entry.kind === "milestone");
+                        const flags = [
+                          meetings.length ? `${meetings.length} meeting${meetings.length === 1 ? "" : "s"}` : null,
+                          gaps.length ? `${gaps.length} gap${gaps.length === 1 ? "" : "s"}` : null,
+                          holiday && holiday.kind === "holiday" ? holiday.label : null,
+                          swapByDate.has(date) ? `follows ${WEEKDAY_LABEL[swapByDate.get(date)!.effectiveWeekday]} schedule` : null,
+                          milestones.length ? `${milestones.length} milestone${milestones.length === 1 ? "" : "s"}` : null,
+                          meetings.some((entry) => entry.kind === "meeting" && entry.state === "cancelled") ? "cancelled" : null,
+                          meetings.some((entry) => entry.kind === "meeting" && entry.state === "awaiting_confirmation") ? "awaiting confirmation" : null,
+                        ].filter(Boolean);
+                        const isToday = date === today;
+                        const isBoundary = date === term.startDate || date === term.endDate;
+                        return (
+                          <button
+                            key={date}
+                            type="button"
+                            disabled={!inTerm}
+                            onClick={() => selectDate(date)}
+                            aria-label={`${formatLongDate(date)}${isBoundary ? (date === term.startDate ? ", first day of term" : ", last day of term") : ""}${flags.length ? `: ${flags.join(", ")}` : ""}`}
+                            className={`flex min-h-12 flex-col items-center justify-start rounded border px-0.5 py-1 text-xs tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00362a] ${
+                              !inTerm ? "border-transparent text-[#c0c8c4]" : isToday ? "border-[#00362a] bg-[#d3e7de] font-bold" : holiday ? "border-[#683a32]/30 bg-[#ffedea]" : "border-[#e2e3e0] hover:border-[#00362a]"
+                            } ${isBoundary ? "ring-1 ring-[#1e4d40]" : ""}`}
+                          >
+                            <span>{Number(date.slice(8))}</span>
+                            <span className="mt-0.5 flex flex-wrap justify-center gap-0.5 text-[9px] leading-none" aria-hidden="true">
+                              {meetings.length ? <span className="text-[#1e4d40]">●{meetings.length > 1 ? meetings.length : ""}</span> : null}
+                              {gaps.length ? <span className="font-bold text-[#8f4e00]">!</span> : null}
+                              {milestones.length ? <span className="text-[#683a32]">◆</span> : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {week ? (
+                        <div role="group" aria-label={`Workload for ${formatLongDate(week.weekStart)}`} className="self-center text-center text-[11px] leading-tight tabular-nums text-[#404945]">
+                          <p className="font-semibold">{formatWorkloadEffort(week.total)}</p>
+                          {week.hasOverlap ? <p>Overlapping work</p> : null}
+                        </div>
+                      ) : <span aria-hidden="true" />}
+                    </Fragment>
                   );
                 })}
               </div>
@@ -464,6 +497,21 @@ export default function TermCalendar(props: Props) {
             })}
           </div>
         </div>
+      ) : null}
+
+      {range && showWorkload ? (
+        <div className="space-y-3">
+          {workload.weeks.filter(({ weekStart }) => weekStart <= range.end && addDays(weekStart, 6) >= range.start)
+            .map((week) => <TermWorkloadPanel key={week.weekStart} week={week} />)}
+          <OutsideTermEffortList items={workload.outsideItems.filter(({ window }) =>
+            window.start.date <= range.end && window.end.date >= range.start)} />
+        </div>
+      ) : null}
+      {!range ? <OutsideTermEffortList items={workload.outsideItems} /> : null}
+      {(!range || showWorkload) && workload.undatedItems.length ? (
+        <section aria-label="Term workload without dates" className="rounded-xl border border-[#c0c8c4] bg-white p-4 text-sm">
+          <WorkloadItemList label="Not dated in this Term" items={workload.undatedItems} />
+        </section>
       ) : null}
 
       <section aria-labelledby="calendar-attention" className="rounded-xl border border-[#c0c8c4] bg-white p-4">

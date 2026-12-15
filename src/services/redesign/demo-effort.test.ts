@@ -12,8 +12,9 @@ it("loads three student sizes, two kinds and estimates including a parts total",
       courseEffortPartKind: { create: kinds },
       activityVersion: {
         findMany: async () => [
-          { id: "cw", courseworkDetail: {} },
-          { id: "exam", assessmentDetail: {} },
+          { id: "phases", courseworkDetail: {}, activity: { stableCode: "ACT-DEMO-WINDOW-PHASES" } },
+          { id: "cw", courseworkDetail: {}, activity: { stableCode: "ACT-DEMO-WINDOW-PROJECT" } },
+          { id: "exam", assessmentDetail: {}, activity: { stableCode: "ACT-DEMO-WINDOW-DUE" } },
         ],
       },
       courseworkActivityVersion: { update: coursework },
@@ -28,6 +29,8 @@ it("loads three student sizes, two kinds and estimates including a parts total",
     { label: "Large", minMinutes: 180, maxMinutes: 300 },
   ]);
   expect(kinds).toHaveBeenCalledTimes(2);
+  expect(coursework).toHaveBeenCalledTimes(1);
+  expect(coursework.mock.calls[0][0].where).toEqual({ activityVersionId: "cw" });
   expect(coursework.mock.calls[0][0].data).toEqual({
     effortMinMinutes: 60,
     effortMaxMinutes: 120,
