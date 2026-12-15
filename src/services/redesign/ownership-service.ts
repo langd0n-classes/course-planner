@@ -307,6 +307,10 @@ export async function assertActivityTypeVersionEnabledForCourse(
   const enabled = await tx.courseActivityTypeVersion.findUnique({
     where: { courseId_activityTypeVersionId: { courseId, activityTypeVersionId } },
   });
+  assertEnabledActivityTypeVersion(Boolean(enabled));
+}
+
+export function assertEnabledActivityTypeVersion(enabled: boolean) {
   if (!enabled) {
     throw new DomainInvariantError("Activity Type version not enabled for the Term's Course");
   }

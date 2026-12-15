@@ -64,26 +64,24 @@ function fixture() {
   };
   const term = { startDate: new Date("2026-03-01"), endDate: new Date("2026-03-31"), id: "term", status: "active", course: { instructorId: "i" } };
   const tx: Record<string, any> = {
+    $executeRaw: vi.fn(async (query: { values: unknown[] }) => (query.values.length - 1) / 3),
     term: { findUnique: vi.fn(async () => term) },
     termActivity: {
       findMany: vi.fn(async () => [row]),
-      findUnique: vi.fn(async () => row),
-      updateMany: vi.fn(async () => ({ count: 1 })),
     },
     calendarSlot: {
       findMany: vi.fn(async () => [
         { id: "s", date: new Date("2026-03-06"), slotType: "class_day" },
       ]),
     },
-    termMeetingPattern: { findMany: vi.fn(async () => []), create: vi.fn() },
+    termMeetingPattern: { findMany: vi.fn(async () => []), createMany: vi.fn() },
     termCalendarException: { findMany: vi.fn(async () => []) },
     termActivityRevision: {
-      create: vi.fn(async () => ({ id: "new" })),
-      findUnique: vi.fn(async () => ({ id: "new" })),
+      createMany: vi.fn(),
     },
-    termMeetingActivityRevision: { create: vi.fn() },
-    termActivityRevisionTopicAction: { create: vi.fn() },
-    termActivityMilestone: { create: vi.fn() },
+    termMeetingActivityRevision: { createMany: vi.fn() },
+    termActivityRevisionTopicAction: { createMany: vi.fn() },
+    termActivityMilestone: { createMany: vi.fn() },
   };
   const db = {
     $transaction: vi.fn(async (fn: (tx: any) => Promise<any>) => fn(tx)),
@@ -105,15 +103,15 @@ describe("meeting placement service", () => {
     await expect(
       applyMeetingPlacement(f.db, { ...request, previewToken: "old" }),
     ).rejects.toThrow("Closed Terms are read-only");
-    expect(f.tx.termMeetingPattern.create).not.toHaveBeenCalled();
+    expect(f.tx.termMeetingPattern.createMany).not.toHaveBeenCalled();
   });
   it("rejects stale tokens", async () => {
     const f = fixture();
     await expect(
       applyMeetingPlacement(f.db, { ...request, previewToken: "old" }),
     ).rejects.toThrow("stale");
-    expect(f.tx.termMeetingPattern.create).not.toHaveBeenCalled();
-    expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
+    expect(f.tx.termMeetingPattern.createMany).not.toHaveBeenCalled();
+    expect(f.tx.termActivityRevision.createMany).not.toHaveBeenCalled();
   });
   it("detects a meeting changed since preview", async () => {
     const f = fixture();
@@ -125,7 +123,7 @@ describe("meeting placement service", () => {
         previewToken: preview.previewToken,
       }),
     ).rejects.toThrow("stale");
-    expect(f.tx.termMeetingPattern.create).not.toHaveBeenCalled();
+    expect(f.tx.termMeetingPattern.createMany).not.toHaveBeenCalled();
   });
   it("copies the snapshot, increments the highest revision and compares the pointer", async () => {
     const f = fixture();
@@ -137,20 +135,20 @@ describe("meeting placement service", () => {
         previewToken: preview.previewToken,
       }),
     ).toEqual({ kind: "applied", placedCount: 1, storedMeetingPatternCount: 1 });
-    expect(f.tx.termActivityRevision.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
+    expect(f.tx.termActivityRevision.createMany).toHaveBeenCalledWith({
+      data: [expect.objectContaining({
         title: "Title",
         summary: "Summary",
         revision: 6,
         changeReason: "Placed on the Term calendar",
-      }),
+      })],
     });
-    expect(f.tx.termActivity.updateMany).toHaveBeenCalledWith({
-      where: { id: "a", plannedRevisionId: "r", deliveredRevisionId: null },
-      data: { plannedRevisionId: "new" },
-    });
-    expect(f.tx.termActivityMilestone.create).toHaveBeenCalled();
-    expect(f.tx.termActivityRevisionTopicAction.create).toHaveBeenCalled();
+    expect(f.tx.$executeRaw).toHaveBeenCalledWith(expect.objectContaining({
+      values: [expect.stringMatching(/Z$/), "a", "r", f.tx.termActivityRevision.createMany.mock.calls[0][0].data[0].id],
+      sql: expect.stringContaining("AND target.delivered_revision_id IS NULL"),
+    }));
+    expect(f.tx.termActivityMilestone.createMany).toHaveBeenCalled();
+    expect(f.tx.termActivityRevisionTopicAction.createMany).toHaveBeenCalled();
     expect(f.db.$transaction).toHaveBeenLastCalledWith(expect.any(Function), {
       timeout: 300_000,
       maxWait: 30_000,
@@ -176,14 +174,14 @@ describe("meeting placement service", () => {
       ...request,
       previewToken: preview.previewToken,
     });
-    expect(f.tx.termActivityRevision.create).toHaveBeenCalledTimes(1);
+    expect(f.tx.termActivityRevision.createMany).toHaveBeenCalledTimes(1);
   });
   it.each(["pointer", "unique"])("maps a %s conflict", async (kind) => {
     const f = fixture();
     const preview = await previewMeetingPlacement(f.db, request);
     if (kind === "pointer")
-      f.tx.termActivity.updateMany.mockResolvedValue({ count: 0 });
-    else f.tx.termActivityRevision.create.mockRejectedValue({ code: "P2002" });
+      f.tx.$executeRaw.mockResolvedValue(0);
+    else f.tx.termActivityRevision.createMany.mockRejectedValue({ code: "P2002" });
     await expect(
       applyMeetingPlacement(f.db, {
         ...request,
@@ -238,7 +236,6 @@ it("stores one pattern per placed type with all distinct class weekdays in calen
   const f = fixture();
   const rows = [f.row, { ...f.row, id: "b", ordinal: 2 }, { ...f.row, id: "c", activityTypeVersionId: "lab" }];
   f.tx.termActivity.findMany.mockResolvedValue([...rows, { ...f.row, id: "unplaced", activityTypeVersionId: "unused", termLearningModule: null }]);
-  f.tx.termActivity.findUnique.mockImplementation(async ({ where }: any) => rows.find(r => r.id === where.id));
   f.tx.calendarSlot.findMany.mockResolvedValue([
     { id: "fri", date: new Date("2026-03-06"), slotType: "class_day" },
     { id: "mon", date: new Date("2026-03-09"), slotType: "class_day" },
@@ -249,16 +246,16 @@ it("stores one pattern per placed type with all distinct class weekdays in calen
   const preview = await previewMeetingPlacement(f.db, input);
   const result = await applyMeetingPlacement(f.db, { ...input, previewToken: preview.previewToken });
   expect(result.storedMeetingPatternCount).toBe(2);
-  expect(f.tx.termMeetingPattern.create).toHaveBeenCalledTimes(2);
+  expect(f.tx.termMeetingPattern.createMany).toHaveBeenCalledTimes(1);
   for (const activityTypeVersionId of ["type", "lab"]) {
-    expect(f.tx.termMeetingPattern.create).toHaveBeenCalledWith({ data: {
+    expect(f.tx.termMeetingPattern.createMany.mock.calls[0][0].data).toContainEqual({
       id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
       termId: "term", activityTypeVersionId, label: null,
       daysOfWeek: ["monday", "friday"], ...input.defaultMeetingTime,
       startsOn: f.term.startDate, endsOn: f.term.endDate,
-    } });
+    });
   }
-  expect(f.tx.termMeetingPattern.create.mock.invocationCallOrder[0]).toBeGreaterThan(f.tx.termActivity.updateMany.mock.invocationCallOrder.at(-1));
+  expect(f.tx.termMeetingPattern.createMany.mock.invocationCallOrder[0]).toBeGreaterThan(f.tx.$executeRaw.mock.invocationCallOrder.at(-1));
 });
 it("preserves an existing pattern and reports zero stored patterns", async () => {
   const f = fixture();
@@ -267,14 +264,14 @@ it("preserves an existing pattern and reports zero stored patterns", async () =>
   const input = { ...request, defaultMeetingTime: null };
   const preview = await previewMeetingPlacement(f.db, input);
   expect(await applyMeetingPlacement(f.db, { ...input, previewToken: preview.previewToken })).toEqual({ kind: "applied", placedCount: 1, storedMeetingPatternCount: 0 });
-  expect(f.tx.termMeetingPattern.create).not.toHaveBeenCalled();
+  expect(f.tx.termMeetingPattern.createMany).not.toHaveBeenCalled();
   await expect(f.tx.termMeetingPattern.findMany.mock.results[0].value).resolves.toEqual([pattern]);
 });
 it("reuses the saved time for a remaining undated meeting without a fallback", async () => {
   const f = fixture();
   const first = await previewMeetingPlacement(f.db, request);
-  f.tx.termMeetingPattern.create.mockImplementation(async ({ data }: any) => {
-    f.tx.termMeetingPattern.findMany.mockResolvedValue([{ id: "saved", ...data }]);
+  f.tx.termMeetingPattern.createMany.mockImplementation(async ({ data }: any) => {
+    f.tx.termMeetingPattern.findMany.mockResolvedValue(data);
   });
   await applyMeetingPlacement(f.db, { ...request, previewToken: first.previewToken });
   // A later adopted meeting uses the same available slot and saved time.
@@ -302,25 +299,24 @@ it("writes only meeting revisions and leaves coursework and assessment effort un
     plannedActivityVersion: { [`${family}Detail`]: { effortMinMinutes: 60, effortMaxMinutes: 120 } },
   }));
   const before = structuredClone(nonMeetings);
-  f.tx.termCourseworkActivityRevision = { create: vi.fn(), update: vi.fn() };
-  f.tx.termAssessmentActivityRevision = { create: vi.fn(), update: vi.fn() };
+  f.tx.termCourseworkActivityRevision = { createMany: vi.fn(), update: vi.fn() };
+  f.tx.termAssessmentActivityRevision = { createMany: vi.fn(), update: vi.fn() };
   // Include other families to exercise placement's meeting filter as well as its query.
   f.tx.termActivity.findMany.mockResolvedValue([f.row, ...nonMeetings]);
-  f.tx.termActivity.findUnique.mockImplementation(async ({ where }: any) =>
-    [f.row, ...nonMeetings].find((row) => row.id === where.id));
   const preview = await previewMeetingPlacement(f.db, request);
   await applyMeetingPlacement(f.db, { ...request, previewToken: preview.previewToken });
-  expect(f.tx.termActivityRevision.create).toHaveBeenCalledTimes(1);
-  expect(f.tx.termActivityRevision.create).toHaveBeenCalledWith({
-    data: expect.objectContaining({ termActivityId: "a" }),
+  expect(f.tx.termActivityRevision.createMany).toHaveBeenCalledTimes(1);
+  expect(f.tx.termActivityRevision.createMany).toHaveBeenCalledWith({
+    data: [expect.objectContaining({ termActivityId: "a" })],
   });
-  expect(f.tx.termMeetingActivityRevision.create).toHaveBeenCalledTimes(1);
-  expect(f.tx.termActivity.updateMany).toHaveBeenCalledTimes(1);
-  expect(f.tx.termActivity.updateMany).toHaveBeenCalledWith({
-    where: { id: "a", plannedRevisionId: "r", deliveredRevisionId: null }, data: { plannedRevisionId: "new" },
-  });
+  expect(f.tx.termMeetingActivityRevision.createMany).toHaveBeenCalledTimes(1);
+  expect(f.tx.$executeRaw).toHaveBeenCalledTimes(1);
+  expect(f.tx.$executeRaw).toHaveBeenCalledWith(expect.objectContaining({
+    values: [expect.stringMatching(/Z$/), "a", "r", f.tx.termActivityRevision.createMany.mock.calls[0][0].data[0].id],
+    sql: expect.stringContaining("AND target.delivered_revision_id IS NULL"),
+  }));
   for (const model of [f.tx.termCourseworkActivityRevision, f.tx.termAssessmentActivityRevision]) {
-    expect(model.create).not.toHaveBeenCalled();
+    expect(model.createMany).not.toHaveBeenCalled();
     expect(model.update).not.toHaveBeenCalled();
   }
   expect(nonMeetings).toEqual(before);
@@ -334,7 +330,7 @@ it.each(["canceled", "delivered", "moved"])("uses delivered %s details and never
   expect(p.placements).toEqual([]);
   expect(p.emptySlots).toHaveLength(status === "moved" ? 0 : 1);
   await expect(applyMeetingPlacement(f.db, { ...request, previewToken: p.previewToken })).rejects.toThrow("No meetings can be placed");
-  expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
+  expect(f.tx.termActivityRevision.createMany).not.toHaveBeenCalled();
 });
 it("keeps an unconfirmed past meeting in its planned slot", async () => {
   const f = fixture();
@@ -360,7 +356,7 @@ it("delivered cancellations release their planned slot for another meeting", asy
   const p = await previewMeetingPlacement(f.db, request);
   expect(p.placements.map(item => item.termActivityId)).toEqual(["a"]);
   await applyMeetingPlacement(f.db, { ...request, previewToken: p.previewToken });
-  expect(f.tx.termActivityRevision.create).toHaveBeenCalledOnce();
+  expect(f.tx.termActivityRevision.createMany).toHaveBeenCalledOnce();
 });
 
 it("reserves the planned slot if a delivered snapshot has no meeting detail", async () => {

@@ -1,8 +1,8 @@
+import { smallExemplarSnapshot } from "./exemplar-test-fixture";
 /* eslint-disable @typescript-eslint/no-explicit-any -- structural Prisma test doubles */
 import { describe, expect, it } from "vitest";
 import {
   ExemplarImportService,
-  genericDemoExemplarSnapshot,
 } from "./exemplar-import-service";
 
 function transactionalDb(tx: Record<string, any>) {
@@ -128,7 +128,7 @@ describe("ExemplarImportService", () => {
   it("imports release and due templates on two demo Activities with same-module meeting links and one unlinked template", async () => {
     const tx = createMemoryTx();
     const service = new ExemplarImportService();
-    const input = { instructorId: "instructor-1", courseId: "course-1", snapshot: genericDemoExemplarSnapshot };
+    const input = { instructorId: "instructor-1", courseId: "course-1", snapshot: smallExemplarSnapshot };
     await service.apply(transactionalDb(tx), input);
     const templates = tx.__state.activityVersionMilestoneTemplates;
     expect(templates).toHaveLength(5);
@@ -136,11 +136,11 @@ describe("ExemplarImportService", () => {
       const activity = tx.__state.activities.find((a: any) => a.stableCode === code);
       const linked = templates.filter((t: any) => t.activityVersionId === activity.currentVersionId && t.linkedActivityId);
       expect(linked.map((t: any) => t.role)).toEqual(["release", "due"]);
-      const snapshotActivity = genericDemoExemplarSnapshot.activities.find((a) => a.stableCode === code)!;
+      const snapshotActivity = smallExemplarSnapshot.activities.find((a) => a.stableCode === code)!;
       for (const template of linked) {
         expect(template).toMatchObject({ relativeDays: expect.any(Number), defaultTime: expect.any(String), timeZone: "UTC" });
         const anchor = tx.__state.activities.find((a: any) => a.id === template.linkedActivityId);
-        expect(genericDemoExemplarSnapshot.activities.find((a) => a.stableCode === anchor.stableCode)?.learningModuleCode).toBe(snapshotActivity.learningModuleCode);
+        expect(smallExemplarSnapshot.activities.find((a) => a.stableCode === anchor.stableCode)?.learningModuleCode).toBe(snapshotActivity.learningModuleCode);
       }
     }
     expect(templates.filter((t: any) => t.linkedActivityId === null)).toHaveLength(1);
@@ -150,9 +150,9 @@ describe("ExemplarImportService", () => {
 
   it("stages, previews deterministically, and carries provenance for generic content", () => {
     const service = new ExemplarImportService();
-    const staged = service.stage(genericDemoExemplarSnapshot);
+    const staged = service.stage(smallExemplarSnapshot);
     const preview = service.preview(staged);
-    expect(service.preview(service.stage(genericDemoExemplarSnapshot))).toEqual(
+    expect(service.preview(service.stage(smallExemplarSnapshot))).toEqual(
       preview,
     );
     expect(preview.creates.some((entry) => entry.kind === "activity")).toBe(
@@ -169,8 +169,8 @@ describe("ExemplarImportService", () => {
   });
 
   it("imports and saves Topics with no learningModuleCode", async () => {
-    const snapshot = { ...structuredClone(genericDemoExemplarSnapshot),
-      topics: genericDemoExemplarSnapshot.topics.map(({ stableCode, title }) => ({ stableCode, title })),
+    const snapshot = { ...structuredClone(smallExemplarSnapshot),
+      topics: smallExemplarSnapshot.topics.map(({ stableCode, title }) => ({ stableCode, title })),
     };
     const tx = createMemoryTx();
     await new ExemplarImportService().apply(transactionalDb(tx), {
@@ -182,7 +182,7 @@ describe("ExemplarImportService", () => {
 
   it("excludes grading fields before preview or persistence", async () => {
     const service = new ExemplarImportService();
-    const snapshot: any = structuredClone(genericDemoExemplarSnapshot);
+    const snapshot: any = structuredClone(smallExemplarSnapshot);
     snapshot.activities[0].topicActions[0].answerKey = "excluded";
     snapshot.activities[0].topicActions[0].studentScores = [
       { name: "Student A", score: 10 },
@@ -222,7 +222,7 @@ describe("ExemplarImportService", () => {
     await service.apply(db, {
       instructorId: "instructor-1",
       courseId: "course-1",
-      snapshot: genericDemoExemplarSnapshot,
+      snapshot: smallExemplarSnapshot,
     });
 
     expect(transactionOptions).toEqual(
@@ -237,7 +237,7 @@ describe("ExemplarImportService", () => {
 
   it("reports ambiguous references instead of guessing", () => {
     const service = new ExemplarImportService();
-    const snapshot: any = structuredClone(genericDemoExemplarSnapshot);
+    const snapshot: any = structuredClone(smallExemplarSnapshot);
     snapshot.topics.push({
       stableCode: "TOPIC-TABLES-ALT",
       learningModuleCode: "LM-DATA",
@@ -260,14 +260,14 @@ describe("ExemplarImportService", () => {
     await service.apply(transactionalDb(tx), {
       instructorId: "instructor-1",
       courseId: "course-1",
-      snapshot: genericDemoExemplarSnapshot,
+      snapshot: smallExemplarSnapshot,
     });
     const firstGraph = JSON.stringify(tx.__state);
 
     await service.apply(transactionalDb(tx), {
       instructorId: "instructor-1",
       courseId: "course-1",
-      snapshot: genericDemoExemplarSnapshot,
+      snapshot: smallExemplarSnapshot,
     });
     expect(JSON.stringify(tx.__state)).toEqual(firstGraph);
     expect(tx.__state.activityVersionTopicActions.length).toBeGreaterThan(0);
@@ -281,7 +281,7 @@ describe("ExemplarImportService", () => {
   it("applies a snapshot with a repeated learning module code", async () => {
     const service = new ExemplarImportService();
     const tx = createMemoryTx();
-    const snapshot = structuredClone(genericDemoExemplarSnapshot);
+    const snapshot = structuredClone(smallExemplarSnapshot);
     snapshot.learningModules.push({ ...snapshot.learningModules[0] });
 
     const result = await service.apply(transactionalDb(tx), {
@@ -305,7 +305,7 @@ describe("ExemplarImportService", () => {
     await service.apply(transactionalDb(tx), {
       instructorId: "instructor-1",
       courseId: "course-1",
-      snapshot: genericDemoExemplarSnapshot,
+      snapshot: smallExemplarSnapshot,
     });
 
     expect(tx.__state.activityVersionTopicActions[0]).toMatchObject({
@@ -398,7 +398,7 @@ describe("ExemplarImportService", () => {
     const input = {
       instructorId: "instructor-1",
       courseId: "course-1",
-      snapshot: structuredClone(genericDemoExemplarSnapshot),
+      snapshot: structuredClone(smallExemplarSnapshot),
     };
     await service.apply(transactionalDb(tx), input);
     const versions = structuredClone(tx.__state.activityVersions);
@@ -424,7 +424,7 @@ describe("ExemplarImportService", () => {
       new ExemplarImportService().apply(transactionalDb(tx), {
         instructorId: "other-instructor",
         courseId: "course-1",
-        snapshot: genericDemoExemplarSnapshot,
+        snapshot: smallExemplarSnapshot,
       }),
     ).rejects.toThrow("Course not found");
     expect(
@@ -438,7 +438,7 @@ describe("ExemplarImportService", () => {
     const input = {
       instructorId: "instructor-1",
       courseId: "course-1",
-      snapshot: genericDemoExemplarSnapshot,
+      snapshot: smallExemplarSnapshot,
     };
     await service.apply(transactionalDb(tx), input);
     tx.__state.activityVersionTopicActions.reverse();
@@ -451,7 +451,7 @@ describe("ExemplarImportService", () => {
 
 it("reports unknown milestone Activity references in the staged preview", () => {
   const service = new ExemplarImportService();
-  const snapshot = structuredClone(genericDemoExemplarSnapshot);
+  const snapshot = structuredClone(smallExemplarSnapshot);
   snapshot.activities[1].milestoneTemplates![0].linkedActivityCode = "UNKNOWN";
   expect(service.preview(service.stage(snapshot)).ambiguities).toContainEqual({
     path: "$.activities[1].milestoneTemplates[0].linkedActivityCode", reference: "UNKNOWN",
@@ -462,10 +462,10 @@ it("reports unknown milestone Activity references in the staged preview", () => 
 it("imports a new template linked to an Activity already in the Course", async () => {
   const tx = createMemoryTx();
   const service = new ExemplarImportService();
-  const input = { instructorId: "instructor-1", courseId: "course-1", snapshot: genericDemoExemplarSnapshot };
+  const input = { instructorId: "instructor-1", courseId: "course-1", snapshot: smallExemplarSnapshot };
   await service.apply(transactionalDb(tx), input);
   const anchor = tx.__state.activities.find((row: any) => row.stableCode === "ACT-INTRO-DATA");
-  const snapshot = structuredClone(genericDemoExemplarSnapshot);
+  const snapshot = structuredClone(smallExemplarSnapshot);
   const original = snapshot.activities.find((row) => row.stableCode === "ACT-SUMMARY-PRACTICE")!;
   snapshot.activities.push({ ...original, stableCode: "ACT-NEW-PRACTICE", title: "New practice" });
   expect(service.preview(service.stage(snapshot)).ambiguities).toEqual([]);

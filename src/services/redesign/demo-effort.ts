@@ -1,3 +1,6 @@
+import { Prisma } from "@prisma/client";
+import { batches, createInBatches } from "./db-batches";
+import { demoEffort, demoProjectEffortParts } from "./demo-exemplar-content";
 import type { RedesignTx } from "./types";
 
 // Only called for a newly imported demo, before Activity adoption. Repeat loads
@@ -47,44 +50,36 @@ export async function seedDemoEffort(tx: RedesignTx, courseId: string) {
     include: { courseworkDetail: true, assessmentDetail: true, activity: { select: { stableCode: true } } },
     orderBy: { id: "asc" },
   });
-  let withParts = false;
+  type Estimate = { id: string; min: number; max: number };
+  const coursework: Estimate[] = [];
+  const assessments: Estimate[] = [];
+  const parts = [];
   for (const version of versions) {
-    if (version.activity.stableCode === "ACT-DEMO-WINDOW-PHASES") continue;
-    if (version.courseworkDetail) {
-      await tx.courseworkActivityVersion.update({
-        where: { activityVersionId: version.id },
-        data: { effortMinMinutes: 60, effortMaxMinutes: 120 },
-      });
-      if (!withParts) {
-        await tx.activityVersionEffortPart.createMany({
-          data: [
-            {
-              activityVersionId: version.id,
-              sequence: 0,
-              label: "Reading",
-              partKindId: reading.id,
-              minMinutes: 15,
-              maxMinutes: 30,
-              note: "Read the instructions and examples.",
-            },
-            {
-              activityVersionId: version.id,
-              sequence: 1,
-              label: "Practice",
-              partKindId: practice.id,
-              minMinutes: 45,
-              maxMinutes: 90,
-              note: null,
-            },
-          ],
-        });
-        withParts = true;
-      }
-    } else if (version.assessmentDetail) {
-      await tx.assessmentActivityVersion.update({
-        where: { activityVersionId: version.id },
-        data: { effortMinMinutes: 30, effortMaxMinutes: 45 },
-      });
+    const effort = demoEffort.get(version.activity.stableCode);
+    if (!effort) continue;
+    const [min, max] = effort;
+    const estimate = { id: version.id, min, max };
+    if (version.courseworkDetail) coursework.push(estimate);
+    else if (version.assessmentDetail) assessments.push(estimate);
+    if (version.activity.stableCode === "ACT-TEAM-PROJECT") {
+      parts.push(...demoProjectEffortParts.map((part, sequence) => ({
+        ...part, sequence, activityVersionId: version.id, partKindId: sequence === 0 ? reading.id : practice.id,
+      })));
     }
   }
+  for (const { table, estimates } of [
+    { table: Prisma.sql`coursework_activity_versions`, estimates: coursework },
+    { table: Prisma.sql`assessment_activity_versions`, estimates: assessments },
+  ]) {
+    for (const batch of batches(estimates)) {
+      const values = Prisma.join(batch.map(row => Prisma.sql`(${row.id}::uuid, ${row.min}::integer, ${row.max}::integer)`));
+      await tx.$executeRaw(Prisma.sql`
+        UPDATE ${table} AS target
+        SET effort_min_minutes = source.min, effort_max_minutes = source.max
+        FROM (VALUES ${values}) AS source(id, min, max)
+        WHERE target.activity_version_id = source.id
+      `);
+    }
+  }
+  await createInBatches(tx.activityVersionEffortPart, parts);
 }

@@ -7,7 +7,9 @@ import {
 } from "./milestone-dating";
 import { getOwnedTermForInstructor } from "./ownership-service";
 import {
-  createRevisionSnapshot,
+  advancePlannedRevisions,
+  createRevisionSnapshots,
+  loadRevisionTargets,
   revisionInclude,
 } from "./term-activity-service";
 import type {
@@ -55,8 +57,7 @@ type Row = {
   activityTypeVersion?: { activityType: { behaviorFamily: string } };
   revisions: { revision: number }[];
 };
-const include = {
-  ...revisionInclude,
+const milestoneRelations = {
   milestones: {
     orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }],
     include: { sourceTemplate: true },
@@ -85,8 +86,8 @@ async function buildPreview(tx: RedesignTx, input: Input) {
             take: 1,
             select: { revision: true },
           },
-          plannedRevision: { include },
-          deliveredRevision: { include },
+          plannedRevision: { select: { ...milestoneRelations, meetingDetail: true } },
+          deliveredRevision: { select: { meetingDetail: true } },
           activityTypeVersion: { include: { activityType: true } },
         },
         orderBy: { id: "asc" },
@@ -148,17 +149,14 @@ export async function applyMilestoneDating(
         const ids = new Set(
           [...preview.dates, ...preview.creates].map((m) => m.termActivityId),
         );
-        for (const id of ids) {
-          const change = [...preview.dates, ...preview.creates].find(
-            (m) => m.termActivityId === id,
-          )!;
-          const row: Row | null = await tx.termActivity.findUnique({
-            where: { id },
-            include: {
-              plannedRevision: { include },
-              revisions: { orderBy: { revision: "desc" }, take: 1 },
-            },
-          });
+        const targets = await loadRevisionTargets<Row>(tx, [...ids], {
+          plannedRevision: { include: { ...revisionInclude, milestones: { orderBy: milestoneRelations.milestones.orderBy } } },
+        });
+        const expectedPointers = new Map<string, string | null>();
+        const snapshots = [...ids].map(id => {
+          const change = [...preview.dates, ...preview.creates].find(item => item.termActivityId === id)!;
+          expectedPointers.set(id, change.expectedPlannedRevisionId);
+          const row = targets.get(id);
           if (
             !row ||
             row.plannedRevisionId !== change.expectedPlannedRevisionId
@@ -187,7 +185,7 @@ export async function applyMilestoneDating(
             : current.courseworkDetail
               ? { ...current.courseworkDetail, behaviorFamily: "coursework" }
               : { ...current.assessmentDetail!, behaviorFamily: "assessment" };
-          const revision = await createRevisionSnapshot(tx, {
+          return {
             termActivityId: id,
             baseActivityVersionId: current.baseActivityVersionId,
             revision: (row.revisions[0]?.revision ?? 0) + 1,
@@ -199,13 +197,14 @@ export async function applyMilestoneDating(
             topicActions: current.topicActions,
             milestones,
             inheritedMilestones: current.milestones,
-          });
-          const updated = await tx.termActivity.updateMany({
-            where: { id, plannedRevisionId: change.expectedPlannedRevisionId },
-            data: { plannedRevisionId: revision.id },
-          });
-          if (updated.count !== 1) throw new ConcurrencyConflictError();
-        }
+          };
+        });
+        const revisions = await createRevisionSnapshots(tx, snapshots);
+        await advancePlannedRevisions(tx, revisions.map(revision => ({
+          termActivityId: revision.termActivityId,
+          expectedPlannedRevisionId: expectedPointers.get(revision.termActivityId)!,
+          plannedRevisionId: revision.id,
+        })));
         return {
           kind: "applied" as const,
           datedCount: preview.dates.length,

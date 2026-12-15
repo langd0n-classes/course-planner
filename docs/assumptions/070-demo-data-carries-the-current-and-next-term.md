@@ -16,9 +16,9 @@
   exemplar's source institution; that agreement is a check on plausibility, not
   a requirement.
 - **The current Term is populated; the next Term has its calendar only.**
-  Pacing views need an active Term with adopted Activities. The next Term keeps
-  adoption undone so the instructor can run the adoption preview and apply
-  themselves. This also keeps the load transaction near its earlier size.
+  Pacing views need an adopted plan. The full-Term demo places the current
+  Term’s meetings and dates its linked milestones. The next Term keeps adoption
+  undone so the instructor can run adoption preview and apply themselves.
 - **One Academic Calendar per academic year.** `(institutionId, academicYear,
   version)` is unique, so a Fall Term and the following Spring Term share one
   calendar. A Spring Term and the following Fall Term use two.
@@ -34,5 +34,5 @@
 - **The seeded foundation course keeps its fixed Spring 2026 Term.** That Term
   has hand-placed slots, sessions, and differing planned and delivered pins that
   tests depend on. It now serves as the past-Term example.
-- **The demo calendars carry no holidays or recesses.** Adding rule-based
-  events is a possible follow-up; it is outside #70.
+- **The full-Term demo calendars include rule-based holidays and recesses.**
+  See [the full-Term demo assumptions](133-demo-course-content.md) for the rules.
