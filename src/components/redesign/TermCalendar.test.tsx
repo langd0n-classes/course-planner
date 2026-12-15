@@ -495,3 +495,66 @@ describe("calendar work windows", () => {
     expect(screen.getByRole("button", { name: /Tue, Feb 10.*1 milestone/ })).toBeTruthy();
   });
 });
+
+describe("calendar workload", () => {
+  async function renderWorkload() {
+    const work = (id: string, start: string | null, end: string | null, sized: boolean) => {
+      const item = lecture(id, null, "2026-02-05");
+      const milestones = [
+        ...(start ? [createTermActivityMilestone({ role: "release", occursAt: start })] : []),
+        ...(end ? [createTermActivityMilestone({ role: "due", occursAt: end })] : []),
+      ];
+      return {
+        ...item,
+        pair: { ...item.pair, planned: {
+          ...item.pair.planned, title: id, detail: createCourseworkRevisionDetail(), milestones,
+          effectiveEffort: sized ? { minMinutes: 60, maxMinutes: 120 } : null,
+        } },
+      };
+    };
+    await renderCalendar({ today: "2026-02-04", meetings: [
+      lecture("meeting", 1, "2026-02-05"),
+      work("Project", "2026-02-05T15:00:00Z", "2026-02-10T15:00:00Z", true),
+      work("Unsized exercise", "2026-02-05T15:00:00Z", "2026-02-06T15:00:00Z", false),
+      work("Dated quiz", null, "2026-02-10T15:00:00Z", true),
+      work("Undated assignment", null, null, true),
+    ] });
+  }
+
+  it("labels the Whole term weekly total and overlapping work", async () => {
+    await renderWorkload();
+    fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
+    const week = within(screen.getByRole("group", { name: "Workload for Mon, Feb 2" }));
+    expect(week.getByText("1 h 55 min to 2 h 35 min")).toBeTruthy();
+    expect(week.getByText("Overlapping work")).toBeTruthy();
+  });
+
+  it("shows Work week and Rolling days panels with shares and missing work lists", async () => {
+    await renderWorkload();
+    fireEvent.click(screen.getByRole("button", { name: "Workload" }));
+    const first = within(screen.getByRole("region", { name: "Workload for Mon, Feb 2" }));
+    expect(first.getByText("1 h 15 min")).toBeTruthy();
+    expect(first.getByText("40 min to 1 h 20 min this week · 1 h to 2 h full estimate")).toBeTruthy();
+    expect(first.getByText("Unsized exercise")).toBeTruthy();
+    expect(first.getByText("Overlapping work", { exact: false })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    const second = within(screen.getByRole("region", { name: "Workload for Mon, Feb 9" }));
+    expect(second.getByText("Dated quiz")).toBeTruthy();
+    expect(screen.getAllByText("Undated assignment")).toHaveLength(1);
+  });
+
+  it("keeps the selected date and view when opening and closing Workload", async () => {
+    await renderWorkload();
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    const day = screen.getByRole("region", { name: "Wed, Feb 11" });
+    const toggle = screen.getByRole("button", { name: "Workload" });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("region", { name: "Workload for Mon, Feb 9" })).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("region", { name: "Wed, Feb 11" })).toBe(day);
+    expect(screen.getByRole("button", { name: "Rolling days" }).getAttribute("aria-pressed")).toBe("true");
+  });
+});
