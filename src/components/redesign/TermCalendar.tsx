@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useMemo, useRef, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import type {
   CalendarSlotDto,
   CalendarSlotTeachingDaySwapDto,
@@ -26,12 +26,17 @@ import {
   termMonths,
   todayOrNextMeetings,
   visibleRange,
+  workWindowDates,
   type CalendarMeeting,
+  type CalendarMilestone,
   type CalendarView,
   type ClippedWorkWindow,
 } from "@/lib/term-calendar";
+import { effectiveRevision } from "@/lib/term-revision-rules";
 import { buildTermWorkload } from "@/lib/term-workload";
 import TermWorkloadPanel, { formatWorkloadEffort, OutsideTermEffortList, WorkloadItemList } from "./TermWorkloadPanel";
+import { useCalendarItemInspector, type OpenCalendarItem, type ItemControl } from "./useCalendarItemInspector";
+import { WorkItemInspector } from "./WorkItemInspector";
 import LifecycleBadge from "./LifecycleBadge";
 import MeetingInspector, { useMeetingMaterials } from "./MeetingInspector";
 import {
@@ -82,7 +87,7 @@ function MobileNextMeeting(props: {
   timeZone: string;
   learningModuleLabels: Map<Id, string>;
   topicLabels: Map<Id, string>;
-  onOpen: (meeting: CalendarMeeting, trigger: HTMLElement) => void;
+  openItem: OpenCalendarItem;
 }) {
   const primary = props.meetings[0] ?? null;
   const materials = useMeetingMaterials(primary?.revision.topicActions.map((action) => action.topicVersionId) ?? []);
@@ -121,7 +126,8 @@ function MobileNextMeeting(props: {
           <button
             type="button"
             data-event-key={`phone:${meeting.key}`}
-            onClick={(event) => props.onOpen(meeting, event.currentTarget)}
+            data-event-activity-id={meeting.activity.id}
+            onClick={(event) => props.openItem(meeting.activity.id, event.currentTarget)}
             className="mt-3 w-full rounded-lg bg-[#00362a] px-4 py-3 text-sm font-medium text-white"
           >
             Open details and delivery controls
@@ -145,63 +151,77 @@ function workWindowColor(typeKey: string) {
   return WINDOW_COLORS[Math.abs(hash) % WINDOW_COLORS.length];
 }
 
-function WorkWindows({ windows, dates }: { windows: ClippedWorkWindow[]; dates: string[] }) {
+function WorkWindows({ windows, dates, itemControl }: {
+  windows: ClippedWorkWindow[];
+  dates: string[];
+  itemControl: ItemControl;
+}) {
   if (windows.length === 0) return null;
   return (
     <section aria-label="Work windows" className="mb-3 space-y-2">
       <h2 className="text-sm font-semibold text-[#1a1c1b]">Work windows</h2>
       <ul aria-label="Visible work windows" className="space-y-2 md:hidden">
-        {windows.map(({ activity, title, typeKey, start, end, phases, continuesBefore, continuesAfter }) => (
-          <li key={activity.id} className={`break-words rounded-lg border p-2 text-sm ${workWindowColor(typeKey)}`}>
-            <p className="font-semibold">{title} · {activity.adoptedLabel}</p>
-            <p>Starts {formatLongDate(start.date)} · Due {formatLongDate(end.date)}</p>
-            {continuesBefore ? <p>Continues before this range</p> : null}
-            {continuesAfter ? <p>Continues after this range</p> : null}
-            {phases.length > 0 ? (
-              <ul className="ml-4 list-disc">
-                {phases.map(({ date, milestone }) => <li key={milestone.id}>{milestone.label} · {formatLongDate(date)}</li>)}
-              </ul>
-            ) : null}
-          </li>
-        ))}
+        {windows.map(({ activity, title, typeKey, start, end, phases, continuesBefore, continuesAfter }) => {
+          const heading = `${title} · ${activity.adoptedLabel}`;
+          const datesLabel = `Starts ${formatLongDate(start.date)} · Due ${formatLongDate(end.date)}`;
+          const before = continuesBefore ? "Continues before this range" : null;
+          const after = continuesAfter ? "Continues after this range" : null;
+          const phaseLabels = phases.map(({ date, milestone }) => `${milestone.label} · ${formatLongDate(date)}`);
+          const visibleLabel = [heading, datesLabel, before, after, ...phaseLabels].filter(Boolean).join(" ");
+          return (
+            <li key={activity.id}>
+              <button {...itemControl(activity.id, "window-list", visibleLabel)} className={`block w-full break-words rounded-lg border p-2 text-left text-sm ${workWindowColor(typeKey)}`}>
+                <span className="block font-semibold">{heading}</span>
+                <span className="block">{datesLabel}</span>
+                {before ? <span className="block">{before}</span> : null}
+                {after ? <span className="block">{after}</span> : null}
+                {phases.map(({ milestone }, index) => <span className="block pl-4" key={milestone.id}>{phaseLabels[index]}</span>)}
+              </button>
+            </li>
+          );
+        })}
       </ul>
       {windows.map((workWindow) => {
-        const { activity, title, typeKey, start, end, phases, visibleStart, visibleEnd, continuesBefore, continuesAfter } = workWindow;
+        const { activity, title, typeKey, phases, visibleStart, visibleEnd, continuesBefore, continuesAfter } = workWindow;
         const firstColumn = dates.indexOf(visibleStart);
         const visibleDates = dates.slice(firstColumn, dates.indexOf(visibleEnd) + 1);
+        const splits = visibleDates.flatMap((date, index) => {
+          const labels = phases.filter((phase) => phase.date === date).map(({ milestone }) => milestone.label);
+          return labels.length ? [{ date, index, label: labels.join(", ") }] : [];
+        });
+        const visibleLabel = [
+          `${title} · ${activity.adoptedLabel}`,
+          continuesBefore && "Continues before",
+          continuesAfter && "Continues after",
+          ...splits.map(({ label }) => label),
+        ].filter(Boolean).join(" ");
         return (
           <div key={activity.id} className="hidden gap-3 md:grid md:[grid-template-columns:var(--day-tracks)]">
-            <div
-              role="group"
-              aria-label={`${title}, starts ${formatLongDate(start.date)}, due ${formatLongDate(end.date)}`}
+            <button
+              {...itemControl(activity.id, "window-bar", visibleLabel)}
               style={{ gridColumn: `${firstColumn + 1} / ${firstColumn + visibleDates.length + 1}` }}
-              className={`min-w-0 rounded-lg border text-sm ${workWindowColor(typeKey)} ${continuesBefore ? "rounded-l-none" : ""} ${continuesAfter ? "rounded-r-none" : ""}`}
+              className={`min-w-0 rounded-lg border text-left text-sm ${workWindowColor(typeKey)} ${continuesBefore ? "rounded-l-none" : ""} ${continuesAfter ? "rounded-r-none" : ""}`}
             >
-              <div className="break-words px-2 py-1">
+              <span className="block break-words px-2 py-1">
                 <span className="font-semibold">{title}</span> · {activity.adoptedLabel}
                 {continuesBefore ? <span className="ml-2 text-xs"><span aria-hidden="true">← </span>Continues before</span> : null}
                 {continuesAfter ? <span className="ml-2 text-xs">Continues after<span aria-hidden="true"> →</span></span> : null}
-              </div>
-              <div
+              </span>
+              <span
                 className="grid gap-3"
                 style={{ gridTemplateColumns: `repeat(${visibleDates.length}, minmax(0, 1fr))` }}
               >
-                {visibleDates.map((date, index) => {
-                  const splits = phases.filter((phase) => phase.date === date);
-                  if (splits.length === 0) return null;
-                  const label = splits.map(({ milestone }) => milestone.label).join(", ");
-                  return (
-                    <span
-                      key={date}
-                      style={{ gridColumn: index + 1 }}
-                      className="break-words border-l-2 border-current px-1 text-xs"
-                    >
-                      {label}<span className="sr-only"> · {formatLongDate(date)}</span>
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
+                {splits.map(({ date, index, label }) => (
+                  <span
+                    key={date}
+                    style={{ gridColumn: index + 1 }}
+                    className="break-words border-l-2 border-current px-1 text-xs"
+                  >
+                    {label}<span className="sr-only"> · {formatLongDate(date)}</span>
+                  </span>
+                ))}
+              </span>
+            </button>
           </div>
         );
       })}
@@ -216,9 +236,8 @@ export default function TermCalendar(props: Props) {
   const [rollingDays, setRollingDays] = useState<number>(DEFAULT_ROLLING_DAYS);
   const [showWorkload, setShowWorkload] = useState(false);
   const [explicitDate, setExplicitDate] = useState(false);
-  const [openKey, setOpenKey] = useState<string | null>(null);
+  const { openActivityId, openItem, close, calendarRef, headingRef } = useCalendarItemInspector();
   const [announcement, setAnnouncement] = useState("");
-  const returnFocusKey = useRef<string | null>(null);
 
   const model = useMemo(
     () =>
@@ -246,32 +265,39 @@ export default function TermCalendar(props: Props) {
     () => meetingZoneResolver({ termActivities: props.termActivities, meetingPatterns: term.meetingPatterns ?? [], exceptions: props.exceptions, calendarSlots: props.calendarSlots, teachingDaySwaps: props.teachingDaySwaps, timeZone }),
     [props.termActivities, term.meetingPatterns, props.exceptions, props.calendarSlots, props.teachingDaySwaps, timeZone],
   );
-  const openMeeting = openKey ? (model.meetings.find((meeting) => meeting.key === openKey) ?? null) : null;
+  const openMeeting = model.meetings.find(({ activity }) => activity.id === openActivityId);
+  const openActivity = props.termActivities.find(({ id, archivedAt }) => id === openActivityId && !archivedAt);
+  const openPair = openActivity && props.revisionsByTermActivityId[openActivity.id];
+  const openRevision = effectiveRevision(openPair);
   const focusTarget = todayOrNextMeetings(model, today);
 
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
-  const returnFocusMeetingKey = useRef<string | null>(null);
-
-  function open(meeting: CalendarMeeting, trigger: HTMLElement) {
-    returnFocusKey.current = trigger.getAttribute("data-event-key");
-    returnFocusMeetingKey.current = meeting.key;
-    setOpenKey(meeting.key);
+  function itemTitle(activity: TermActivityDto) {
+    return effectiveRevision(props.revisionsByTermActivityId[activity.id])?.title || activity.adoptedLabel;
   }
 
-  function close() {
-    setOpenKey(null);
-    const key = returnFocusKey.current;
-    const meetingKey = returnFocusMeetingKey.current;
-    // Wait for the dialog to unmount, then return focus to the control that opened it. A delivery
-    // action can remove that control (the item leaves the attention list, or the meeting moves
-    // out of view), so fall back to the same meeting's calendar entry, then to the calendar heading.
-    window.setTimeout(() => {
-      const nodes = [...document.querySelectorAll<HTMLElement>("[data-event-key]")];
-      const byKey = (wanted: string | null) => (wanted ? nodes.find((node) => node.getAttribute("data-event-key") === wanted) : undefined);
-      const target = byKey(key) ?? byKey(meetingKey);
-      (target ?? headingRef.current)?.focus();
-    }, 0);
-  }
+  const itemControl: ItemControl = (activityId, key, visibleLabel) => {
+    const revision = effectiveRevision(props.revisionsByTermActivityId[activityId]);
+    const workDates = revision && workWindowDates(revision, timeZone);
+    const endpoints = [
+      workDates?.start && { date: workDates.start.date, prefix: "starts " },
+      workDates?.end && { date: workDates.end.date, prefix: "due " },
+    ].filter((endpoint) => endpoint != null);
+    const dates = endpoints.length ? endpoints
+      : [...new Set(workDates?.points.map(({ date }) => date))].map((date) => ({ date, prefix: "" }));
+    const dateContext = dates.length
+      ? dates.map(({ date, prefix }) => ({ label: formatLongDate(date), prefix }))
+        .filter(({ label }) => !visibleLabel.includes(label))
+        .map(({ label, prefix }) => prefix + label)
+        .join(", ")
+      : "no dates";
+    return {
+      type: "button",
+      "aria-label": `${visibleLabel}${dateContext ? `, ${dateContext}` : ""}. Open details.`,
+      "data-event-key": `${key}:${activityId}`,
+      "data-event-activity-id": activityId,
+      onClick: (event) => openItem(activityId, event.currentTarget),
+    };
+  };
 
   const range = view === "whole_term" ? null : visibleRange({ view, anchor, rollingDays, explicitDate });
   const rangeLabel = range
@@ -304,13 +330,16 @@ export default function TermCalendar(props: Props) {
     for (const swap of props.teachingDaySwaps ?? []) map.set(swap.actualDate, swap);
     return map;
   }, [props.calendarSlots, props.teachingDaySwaps]);
-  const entryProps = { timeZone, learningModuleLabels: props.learningModuleLabels, onOpenMeeting: open };
+  const entryProps = {
+    timeZone, learningModuleLabels: props.learningModuleLabels, openItem,
+    milestoneTitle: (entry: CalendarMilestone) => itemTitle(entry.activity),
+  };
   const incompleteWorkWindows = range ? model.incompleteWorkWindows : [];
   const attentionCount = model.awaitingConfirmation.length + model.gaps.length + model.undatedMeetings.length + incompleteWorkWindows.length;
   const pastGaps = model.gaps.filter((gap) => gap.date < today);
 
   return (
-    <section aria-labelledby="term-calendar-heading" className="space-y-4 rounded-2xl border border-[#c0c8c4] bg-[#f9faf7] p-4 sm:p-6">
+    <section ref={calendarRef} aria-labelledby="term-calendar-heading" className="space-y-4 rounded-2xl border border-[#c0c8c4] bg-[#f9faf7] p-4 sm:p-6">
       <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
 
       <header className="space-y-3">
@@ -346,7 +375,7 @@ export default function TermCalendar(props: Props) {
         timeZone={timeZone}
         learningModuleLabels={props.learningModuleLabels}
         topicLabels={props.topicLabels}
-        onOpen={open}
+        openItem={openItem}
       />
 
       <div className="flex flex-wrap items-center gap-3" role="toolbar" aria-label="Calendar controls">
@@ -468,7 +497,7 @@ export default function TermCalendar(props: Props) {
           className="min-w-0 md:overflow-x-auto"
           style={{ "--day-tracks": `repeat(${range.dates.length}, minmax(${view === "rolling_days" ? "11rem" : "7rem"}, 1fr))` } as React.CSSProperties}
         >
-          <WorkWindows windows={clipWorkWindows(model.workWindows, range)} dates={range.dates} />
+          <WorkWindows windows={clipWorkWindows(model.workWindows, range)} dates={range.dates} itemControl={itemControl} />
           <div className="grid gap-3 md:[grid-template-columns:var(--day-tracks)]" aria-label={`${VIEW_LABEL[view]} calendar`}>
             {range.dates.map((date) => {
               const entries = model.entriesByDate.get(date) ?? [];
@@ -502,15 +531,15 @@ export default function TermCalendar(props: Props) {
       {range && showWorkload ? (
         <div className="space-y-3">
           {workload.weeks.filter(({ weekStart }) => weekStart <= range.end && addDays(weekStart, 6) >= range.start)
-            .map((week) => <TermWorkloadPanel key={week.weekStart} week={week} />)}
-          <OutsideTermEffortList items={workload.outsideItems.filter(({ window }) =>
+            .map((week) => <TermWorkloadPanel key={week.weekStart} week={week} itemControl={itemControl} />)}
+          <OutsideTermEffortList itemControl={itemControl} items={workload.outsideItems.filter(({ window }) =>
             window.start.date <= range.end && window.end.date >= range.start)} />
         </div>
       ) : null}
-      {!range ? <OutsideTermEffortList items={workload.outsideItems} /> : null}
+      {!range ? <OutsideTermEffortList itemControl={itemControl} items={workload.outsideItems} /> : null}
       {(!range || showWorkload) && workload.undatedItems.length ? (
         <section aria-label="Term workload without dates" className="rounded-xl border border-[#c0c8c4] bg-white p-4 text-sm">
-          <WorkloadItemList label="Not dated in this Term" items={workload.undatedItems} />
+          <WorkloadItemList label="Not dated in this Term" items={workload.undatedItems} itemControl={itemControl} />
         </section>
       ) : null}
 
@@ -523,7 +552,7 @@ export default function TermCalendar(props: Props) {
             {model.awaitingConfirmation.map((meeting) => (
               <li key={meeting.key} className="flex flex-wrap items-center gap-2">
                 <MeetingStateBadge state="awaiting_confirmation" />
-                <button type="button" data-event-key={`attention:${meeting.key}`} onClick={(event) => open(meeting, event.currentTarget)} className="font-medium text-[#1e4d40] underline">
+                <button type="button" data-event-key={`attention:${meeting.key}`} data-event-activity-id={meeting.activity.id} onClick={(event) => openItem(meeting.activity.id, event.currentTarget)} className="font-medium text-[#1e4d40] underline">
                   {meetingSeriesLabel(meeting)} · {formatShortDate(meeting.date)}
                 </button>
               </li>
@@ -544,11 +573,16 @@ export default function TermCalendar(props: Props) {
                 {props.onPlaceMeetings ? <button type="button" onClick={props.onPlaceMeetings} className="font-medium text-[#1e4d40] underline">Place meetings on the calendar</button> : null}
               </li>
             ) : null}
-            {incompleteWorkWindows.map(({ activity, title, reason }) => (
-              <li key={activity.id} className="text-[#404945]">
-                {title} · {reason === "missing_due" ? "No dated due milestone" : "Due date is before the work window starts"}
-              </li>
-            ))}
+            {incompleteWorkWindows.map(({ activity, title, reason }) => {
+              const label = `${title} · ${reason === "missing_due" ? "No dated due milestone" : "Due date is before the work window starts"}`;
+              return (
+                <li key={activity.id} className="text-[#404945]">
+                  <button {...itemControl(activity.id, "attention", label)} className="text-left font-medium text-[#1e4d40] underline">
+                    {label}
+                  </button>
+                </li>
+              );
+            })}
             {model.undatedMilestones.length > 0 ? (
               <li className="text-[#404945]">{model.undatedMilestones.length} milestone{model.undatedMilestones.length === 1 ? "" : "s"} without a date. Date them in the setup controls below.</li>
             ) : null}
@@ -574,6 +608,10 @@ export default function TermCalendar(props: Props) {
             close();
           }}
         />
+      ) : openActivity && openRevision ? (
+        <WorkItemInspector key={openActivity.id} activity={openActivity} revision={openRevision}
+          delivered={Boolean(openPair?.delivered)} timeZone={timeZone}
+          learningModuleLabels={props.learningModuleLabels} topicLabels={props.topicLabels} onClose={close} />
       ) : null}
     </section>
   );

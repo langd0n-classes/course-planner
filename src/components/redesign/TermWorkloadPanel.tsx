@@ -1,13 +1,16 @@
 import { formatEffortRange, type EffortRange } from "@/lib/effort";
 import type { OutsideTermEffort, TermWeekWorkload } from "@/lib/term-workload";
+import type { ItemControl } from "./useCalendarItemInspector";
 import { formatLongDate } from "./TermCalendarParts";
 
 export function formatWorkloadEffort({ minMinutes, maxMinutes }: EffortRange): string {
   return formatEffortRange({ minMinutes: Math.round(minMinutes), maxMinutes: Math.round(maxMinutes) });
 }
 
-export function WorkloadItemList({ label, items }: {
+export function WorkloadItemList({ label, items, itemControl, eventKey = label }: {
   label: string;
+  itemControl?: ItemControl;
+  eventKey?: string;
   items: readonly { activity: { id: string }; title: string }[];
 }) {
   if (!items.length) return null;
@@ -15,13 +18,15 @@ export function WorkloadItemList({ label, items }: {
     <div>
       <h3 className="font-medium">{label}</h3>
       <ul className="list-disc pl-5">
-        {items.map(({ activity, title }) => <li key={activity.id}>{title}</li>)}
+        {items.map(({ activity, title }) => <li key={activity.id}>
+          {itemControl ? <button {...itemControl(activity.id, eventKey, title)} className="text-left text-[#1e4d40] underline">{title}</button> : title}
+        </li>)}
       </ul>
     </div>
   );
 }
 
-export function OutsideTermEffortList({ items }: { items: readonly OutsideTermEffort[] }) {
+export function OutsideTermEffortList({ items, itemControl }: { items: readonly OutsideTermEffort[]; itemControl: ItemControl }) {
   if (!items.length) return null;
   return (
     <section aria-label="Effort outside this Term" className="rounded-xl border border-[#c0c8c4] bg-white p-4 text-sm">
@@ -29,7 +34,7 @@ export function OutsideTermEffortList({ items }: { items: readonly OutsideTermEf
       <ul className="mt-2 list-disc pl-5">
         {items.map(({ window, share }) => (
           <li key={window.activity.id}>
-            <span className="font-medium">{window.title}</span>
+            <button {...itemControl(window.activity.id, "outside-effort", window.title)} className="text-left font-medium text-[#1e4d40] underline">{window.title}</button>
             {" · "}{formatLongDate(window.start.date)} – {formatLongDate(window.end.date)}
             {" · "}{formatWorkloadEffort(share)}
           </li>
@@ -39,7 +44,7 @@ export function OutsideTermEffortList({ items }: { items: readonly OutsideTermEf
   );
 }
 
-export default function TermWorkloadPanel({ week }: { week: TermWeekWorkload }) {
+export default function TermWorkloadPanel({ week, itemControl }: { week: TermWeekWorkload; itemControl: ItemControl }) {
   const { weekStart, inClassMinutes, workEffort, total } = week;
   const title = `Workload for ${formatLongDate(weekStart)}`;
   return (
@@ -56,7 +61,7 @@ export default function TermWorkloadPanel({ week }: { week: TermWeekWorkload }) 
           <ul className="list-disc pl-5">
             {week.openItems.map(({ window, share }) => share && window.effort ? (
               <li key={window.activity.id}>
-                <span className="font-medium">{window.title}</span>{" "}
+                <button {...itemControl(window.activity.id, `open-work:${weekStart}`, window.title)} className="text-left font-medium text-[#1e4d40] underline">{window.title}</button>{" "}
                 <span>{formatWorkloadEffort(share)} this week · {formatEffortRange(window.effort)} full estimate</span>
               </li>
             ) : null)}
@@ -64,8 +69,8 @@ export default function TermWorkloadPanel({ week }: { week: TermWeekWorkload }) 
         </div>
       ) : null}
       {week.hasOverlap ? <p>Overlapping work: {week.overlappingItems.map(({ title }) => title).join(", ")}</p> : null}
-      <WorkloadItemList label="Not sized" items={week.notSized} />
-      <WorkloadItemList label="Not dated" items={week.notDated} />
+      <WorkloadItemList label="Not sized" items={week.notSized} itemControl={itemControl} eventKey={`not-sized:${weekStart}`} />
+      <WorkloadItemList label="Not dated" items={week.notDated} itemControl={itemControl} eventKey={`not-dated:${weekStart}`} />
       <WorkloadItemList label="Meetings without a duration" items={week.meetingsWithoutDuration} />
       {week.holidays.length || week.cancelledDays.length ? (
         <ul aria-label="Calendar context" className="list-disc pl-5">
