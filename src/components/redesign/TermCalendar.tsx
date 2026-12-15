@@ -30,9 +30,8 @@ import {
   type CalendarView,
   type ClippedWorkWindow,
 } from "@/lib/term-calendar";
-import { formatEffortRange } from "@/lib/effort";
 import { buildTermWorkload } from "@/lib/term-workload";
-import TermWorkloadPanel, { OutsideTermEffortList, WorkloadItemList } from "./TermWorkloadPanel";
+import TermWorkloadPanel, { formatWorkloadEffort, OutsideTermEffortList, WorkloadItemList } from "./TermWorkloadPanel";
 import LifecycleBadge from "./LifecycleBadge";
 import MeetingInspector, { useMeetingMaterials } from "./MeetingInspector";
 import {
@@ -241,9 +240,6 @@ export default function TermCalendar(props: Props) {
     () => buildTermWorkload(model, { start: term.startDate, end: term.endDate }),
     [model, term.startDate, term.endDate],
   );
-  const entirelyOutsideIds = new Set(workload.outsideItems
-    .filter(({ window }) => window.end.date < term.startDate || window.start.date > term.endDate)
-    .map(({ window }) => window.activity.id));
   const workloadByWeek = new Map(workload.weeks.map((week) => [week.weekStart, week]));
 
   const zoneForMeeting = useMemo(
@@ -419,7 +415,7 @@ export default function TermCalendar(props: Props) {
                         const meetings = entries.filter((entry) => entry.kind === "meeting");
                         const gaps = entries.filter((entry) => entry.kind === "gap");
                         const holiday = entries.find((entry) => entry.kind === "holiday");
-                        const milestones = entries.filter((entry) => entry.kind === "milestone" && !entirelyOutsideIds.has(entry.activity.id));
+                        const milestones = entries.filter((entry) => entry.kind === "milestone");
                         const flags = [
                           meetings.length ? `${meetings.length} meeting${meetings.length === 1 ? "" : "s"}` : null,
                           gaps.length ? `${gaps.length} gap${gaps.length === 1 ? "" : "s"}` : null,
@@ -453,7 +449,7 @@ export default function TermCalendar(props: Props) {
                       })}
                       {week ? (
                         <div role="group" aria-label={`Workload for ${formatLongDate(week.weekStart)}`} className="self-center text-center text-[11px] leading-tight tabular-nums text-[#404945]">
-                          <p className="font-semibold">{formatEffortRange(week.total)}</p>
+                          <p className="font-semibold">{formatWorkloadEffort(week.total)}</p>
                           {week.hasOverlap ? <p>Overlapping work</p> : null}
                         </div>
                       ) : <span aria-hidden="true" />}
@@ -472,11 +468,10 @@ export default function TermCalendar(props: Props) {
           className="min-w-0 md:overflow-x-auto"
           style={{ "--day-tracks": `repeat(${range.dates.length}, minmax(${view === "rolling_days" ? "11rem" : "7rem"}, 1fr))` } as React.CSSProperties}
         >
-          <WorkWindows windows={clipWorkWindows(model.workWindows, range).filter(({ activity }) => !entirelyOutsideIds.has(activity.id))} dates={range.dates} />
+          <WorkWindows windows={clipWorkWindows(model.workWindows, range)} dates={range.dates} />
           <div className="grid gap-3 md:[grid-template-columns:var(--day-tracks)]" aria-label={`${VIEW_LABEL[view]} calendar`}>
             {range.dates.map((date) => {
-              const entries = (model.entriesByDate.get(date) ?? [])
-                .filter((entry) => entry.kind !== "milestone" || !entirelyOutsideIds.has(entry.activity.id));
+              const entries = model.entriesByDate.get(date) ?? [];
               const isToday = date === today;
               const outside = date < term.startDate || date > term.endDate;
               return (
@@ -508,7 +503,8 @@ export default function TermCalendar(props: Props) {
         <div className="space-y-3">
           {workload.weeks.filter(({ weekStart }) => weekStart <= range.end && addDays(weekStart, 6) >= range.start)
             .map((week) => <TermWorkloadPanel key={week.weekStart} week={week} />)}
-          <OutsideTermEffortList items={workload.outsideItems} />
+          <OutsideTermEffortList items={workload.outsideItems.filter(({ window }) =>
+            window.start.date <= range.end && window.end.date >= range.start)} />
         </div>
       ) : null}
       {!range ? <OutsideTermEffortList items={workload.outsideItems} /> : null}

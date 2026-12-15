@@ -1,6 +1,10 @@
-import { formatEffortRange } from "@/lib/effort";
+import { formatEffortRange, type EffortRange } from "@/lib/effort";
 import type { OutsideTermEffort, TermWeekWorkload } from "@/lib/term-workload";
 import { formatLongDate } from "./TermCalendarParts";
+
+export function formatWorkloadEffort({ minMinutes, maxMinutes }: EffortRange): string {
+  return formatEffortRange({ minMinutes: Math.round(minMinutes), maxMinutes: Math.round(maxMinutes) });
+}
 
 export function WorkloadItemList({ label, items }: {
   label: string;
@@ -27,7 +31,7 @@ export function OutsideTermEffortList({ items }: { items: readonly OutsideTermEf
           <li key={window.activity.id}>
             <span className="font-medium">{window.title}</span>
             {" · "}{formatLongDate(window.start.date)} – {formatLongDate(window.end.date)}
-            {" · "}{formatEffortRange(share)}
+            {" · "}{formatWorkloadEffort(share)}
           </li>
         ))}
       </ul>
@@ -42,9 +46,9 @@ export default function TermWorkloadPanel({ week }: { week: TermWeekWorkload }) 
     <section aria-label={title} className="space-y-3 rounded-xl border border-[#c0c8c4] bg-white p-4 text-sm">
       <h2 className="font-semibold text-[#1a1c1b]">{title}</h2>
       <dl className="flex flex-wrap gap-x-8 gap-y-2 tabular-nums">
-        <div><dt>In class</dt><dd className="font-semibold">{formatEffortRange({ minMinutes: inClassMinutes, maxMinutes: inClassMinutes })}</dd></div>
-        <div><dt>Work effort</dt><dd className="font-semibold">{formatEffortRange(workEffort)}</dd></div>
-        <div><dt>Total</dt><dd className="font-semibold">{formatEffortRange(total)}</dd></div>
+        <div><dt>In class</dt><dd className="font-semibold">{formatWorkloadEffort({ minMinutes: inClassMinutes, maxMinutes: inClassMinutes })}</dd></div>
+        <div><dt>Work effort</dt><dd className="font-semibold">{formatWorkloadEffort(workEffort)}</dd></div>
+        <div><dt>Total</dt><dd className="font-semibold">{formatWorkloadEffort(total)}</dd></div>
       </dl>
       {week.openItems.some(({ share }) => share) ? (
         <div>
@@ -53,7 +57,7 @@ export default function TermWorkloadPanel({ week }: { week: TermWeekWorkload }) 
             {week.openItems.map(({ window, share }) => share && window.effort ? (
               <li key={window.activity.id}>
                 <span className="font-medium">{window.title}</span>{" "}
-                <span>{formatEffortRange(share)} this week · {formatEffortRange(window.effort)} full estimate</span>
+                <span>{formatWorkloadEffort(share)} this week · {formatEffortRange(window.effort)} full estimate</span>
               </li>
             ) : null)}
           </ul>

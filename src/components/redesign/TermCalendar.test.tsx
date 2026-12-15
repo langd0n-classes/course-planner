@@ -519,7 +519,8 @@ describe("calendar workload", () => {
       work("Dated quiz", null, "2026-02-10T15:00:00Z", true),
       work("Undated assignment", null, null, true),
       ...(includeOutside ? [
-        work("Before term", "2026-01-30T15:00:00Z", "2026-02-01T15:00:00Z", true),
+        work("Before term", "2026-01-29T15:00:00Z", "2026-01-30T15:00:00Z", true),
+        work("Earlier work", "2026-01-05T15:00:00Z", "2026-01-09T15:00:00Z", true),
         work("Spanning term start", "2026-02-01T15:00:00Z", "2026-02-02T15:00:00Z", true),
       ] : []),
     ] });
@@ -547,30 +548,52 @@ describe("calendar workload", () => {
     expect(screen.getAllByText("Undated assignment")).toHaveLength(1);
   });
 
-  it("lists effort outside the Term once in Whole term and in the Workload panel", async () => {
+  it("shows a sized window and its milestones before the Term with Workload off", async () => {
+    await renderWorkload(true);
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+
+    expect(screen.getByRole("button", { name: "Workload" }).getAttribute("aria-pressed")).toBe("false");
+    const windows = within(screen.getByRole("region", { name: "Work windows" }));
+    expect(windows.getByRole("group", { name: "Before term, starts Thu, Jan 29, due Fri, Jan 30" })).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Thu, Jan 29" })).getByText("release")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Fri, Jan 30" })).getByText("due")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Effort outside this Term" })).toBeNull();
+  });
+
+  it("limits the outside effort list to overlapping windows in Work week and Rolling days", async () => {
     await renderWorkload(true);
     const name = "Effort outside this Term";
-    const expectOutsideEffort = () => {
-      const list = within(screen.getByRole("region", { name })).getAllByRole("listitem");
-      expect(list).toHaveLength(2);
-      expect(list[0].textContent).toContain("Before term");
-      expect(list[0].textContent).toContain("Fri, Jan 30");
-      expect(list[0].textContent).toContain("Sun, Feb 1");
-      expect(list[0].textContent).toContain("1 h to 2 h");
-      expect(list[1].textContent).toContain("Spanning term start");
-      expect(list[1].textContent).toContain("30 min to 1 h");
-    };
-
-    expect(screen.queryByRole("region", { name })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Workload" }));
-    expectOutsideEffort();
+
+    let list = within(screen.getByRole("region", { name })).getAllByRole("listitem");
+    expect(list).toHaveLength(1);
+    expect(list[0].textContent).toContain("Spanning term start");
+    expect(list[0].textContent).toContain("30 min to 1 h");
+
     fireEvent.click(screen.getByRole("button", { name: "Previous" }));
-    expect(screen.queryByRole("region", { name: "Work windows" })).toBeNull();
-    expect(screen.getAllByText("Before term")).toHaveLength(1);
+    list = within(screen.getByRole("region", { name })).getAllByRole("listitem");
+    expect(list).toHaveLength(1);
+    expect(list[0].textContent).toContain("Before term");
+    expect(list[0].textContent).toContain("Thu, Jan 29 – Fri, Jan 30");
+    expect(list[0].textContent).toContain("1 h to 2 h");
+
     fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
-    expectOutsideEffort();
+    list = within(screen.getByRole("region", { name })).getAllByRole("listitem");
+    expect(list).toHaveLength(2);
+    expect(list.map((item) => item.textContent)).toEqual([
+      expect.stringContaining("Before term"),
+      expect.stringContaining("Spanning term start"),
+    ]);
+  });
+
+  it("lists all outside effort in Whole term", async () => {
+    await renderWorkload(true);
     fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
-    expectOutsideEffort();
+    const list = within(screen.getByRole("region", { name: "Effort outside this Term" }));
+    expect(list.getAllByRole("listitem")).toHaveLength(3);
+    expect(list.getByText("Earlier work")).toBeTruthy();
+    expect(list.getByText("Before term")).toBeTruthy();
+    expect(list.getByText("Spanning term start")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Sun, Feb 1: 1 milestone" })).toBeTruthy();
   });
 

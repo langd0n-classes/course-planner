@@ -37,10 +37,6 @@ function inclusiveDays(start: string, end: string): number {
   return (Date.parse(end) - Date.parse(start)) / DAY_MS + 1;
 }
 
-function roundedRange(minMinutes: number, maxMinutes: number): EffortRange {
-  return { minMinutes: Math.round(minMinutes), maxMinutes: Math.round(maxMinutes) };
-}
-
 function buildWeek(model: TermCalendarModel, weekStart: string, range: DateRange): TermWeekWorkload {
   const meetingsWithoutDuration: CalendarMeeting[] = [];
   const holidays: CalendarHoliday[] = [];
@@ -74,15 +70,15 @@ function buildWeek(model: TermCalendarModel, weekStart: string, range: DateRange
     const max = window.effort.maxMinutes * fraction;
     low += min;
     high += max;
-    return { window, share: roundedRange(min, max) };
+    return { window, share: { minMinutes: min, maxMinutes: max } };
   });
 
   return {
     weekStart,
-    inClassMinutes: Math.round(inClassMinutes),
+    inClassMinutes,
     meetingsWithoutDuration,
-    workEffort: roundedRange(low, high),
-    total: roundedRange(inClassMinutes + low, inClassMinutes + high),
+    workEffort: { minMinutes: low, maxMinutes: high },
+    total: { minMinutes: inClassMinutes + low, maxMinutes: inClassMinutes + high },
     openItems,
     hasOverlap: overlappingItems.length > 0,
     overlappingItems,
@@ -108,10 +104,16 @@ export function buildTermWorkload(model: TermCalendarModel, term: DateRange) {
   const outsideItems = model.workWindows.flatMap((window): OutsideTermEffort[] => {
     if (!window.effort) return [];
     const windowDays = inclusiveDays(window.start.date, window.end.date);
-    const outsideDays = windowDays - (daysInTerm.get(window.activity.id) ?? 0);
-    if (!outsideDays) return [];
-    const fraction = outsideDays / windowDays;
-    return [{ window, share: roundedRange(window.effort.minMinutes * fraction, window.effort.maxMinutes * fraction) }];
+    const inTermDays = daysInTerm.get(window.activity.id) ?? 0;
+    if (inTermDays === windowDays) return [];
+    const inTermFraction = inTermDays / windowDays;
+    return [{
+      window,
+      share: {
+        minMinutes: window.effort.minMinutes - window.effort.minMinutes * inTermFraction,
+        maxMinutes: window.effort.maxMinutes - window.effort.maxMinutes * inTermFraction,
+      },
+    }];
   });
   return { weeks, outsideItems, undatedItems: model.workWithoutWindow.filter(({ dates }) => !dates.length) };
 }

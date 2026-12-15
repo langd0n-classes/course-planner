@@ -107,17 +107,17 @@ describe("Term workload", () => {
     expect(undatedItems).toMatchObject([{ title: "Undated quiz" }]);
   });
 
-  it("adds the fractional shares before rounding", () => {
+  it("keeps fractional shares when adding weekly effort", () => {
     const week = workload([work("A", 8, 10, effort(1, 4)), work("B", 8, 10, effort(1, 4))]).weeks[0];
-    expect(week.openItems.map(({ share }) => share)).toEqual([effort(0, 1), effort(0, 1)]);
-    expect(week.workEffort).toEqual(effort(1, 3));
+    expect(week.openItems.map(({ share }) => share)).toEqual([effort(1 / 3, 4 / 3), effort(1 / 3, 4 / 3)]);
+    expect(week.workEffort).toEqual(effort(2 / 3, 8 / 3));
   });
 
   it.each([
     { start: 1, end: 3, weekly: [effort(40, 60), effort(0)], outside: effort(20, 30) },
     { start: 14, end: 17, weekly: [effort(0), effort(30, 45)], outside: effort(30, 45) },
     { start: 16, end: 18, weekly: [effort(0), effort(0)], outside: effort(60, 90) },
-    { start: 1, end: 16, weekly: [effort(26, 39), effort(26, 39)], outside: effort(8, 11) },
+    { start: 1, end: 16, weekly: [effort(26.25, 39.375), effort(26.25, 39.375)], outside: effort(7.5, 11.25) },
   ])("accounts for outside effort for a window from February $start to $end", ({ start, end, weekly, outside }) => {
     const result = workload([work("Project", start, end)]);
     expect(result.weeks.map((week) => week.total)).toEqual(weekly);
@@ -128,6 +128,21 @@ describe("Term workload", () => {
       expect(result.weeks.flatMap(({ openItems }) => openItems)).toEqual([]);
       expect(result.undatedItems).toEqual([]);
     }
+  });
+
+  it("adds unrounded in-Term and outside shares to the full estimate", () => {
+    const estimate = effort(1, 4);
+    const { weeks, outsideItems } = workload(
+      [work("Project", 6, 17, estimate)],
+      { start: "2026-02-07", end: "2026-02-09" },
+    );
+    const outside = outsideItems[0].share;
+    const inside = weeks.map(({ openItems }) => openItems[0].share!);
+
+    expect(outside.minMinutes).toBeCloseTo(3 / 4);
+    expect(outside.maxMinutes).toBeCloseTo(3);
+    expect(inside.reduce((sum, share) => sum + share.minMinutes, outside.minMinutes)).toBeCloseTo(estimate.minMinutes);
+    expect(inside.reduce((sum, share) => sum + share.maxMinutes, outside.maxMinutes)).toBeCloseTo(estimate.maxMinutes);
   });
 
   it("lists a zero-length meeting with meetings without a duration", () => {
