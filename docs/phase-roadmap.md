@@ -261,8 +261,9 @@ criteria, and progress are in
 
 - **Phase 1:** Term calendar and meeting inspector, merged in #123.
 - **Phase 2:** shared institution terms (#123) and **Edit calendar** for
-  existing offerings (#124) merged. Coursework bars, workload and Topic
-  overlays, and dated Learning Module browsing remain.
+  existing offerings (#124), work window bars (#125), and weekly workload
+  (#129) merged. The Topic overlay and dated Learning Module browsing
+  remain.
 - **Phases 3 and 4:** schedule-change resolution, Topic triage, and next-term
   notes. Not started.
 

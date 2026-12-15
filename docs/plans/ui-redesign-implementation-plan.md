@@ -1,6 +1,6 @@
 # Calendar-first UI redesign implementation plan
 
-## Progress as of 2026-12-14
+## Progress as of 2026-12-15
 
 Check open issues and pull requests before treating any item below as open.
 
@@ -9,7 +9,8 @@ Check open issues and pull requests before treating any item below as open.
 | Phase 1 calendar and inspector | Merged in #123. Opens from course → **Terms** → a Term. |
 | Phase 2 shared institution terms for new offerings | Merged in #123. New offerings pin an institution term and its calendar version. |
 | Phase 2 **Edit calendar** for existing offerings | Merged in #124. Edits saved meeting patterns on a Term with a pinned calendar version, with preview and stale-preview protection. Terms with saved dates only have no editor. |
-| Phase 2 remaining UI | Next: release-to-due bars for coursework. Then workload and Topic I/P/A overlays, then dated Learning Module browsing. |
+| Phase 2 coursework and workload | Merged: work window bars in #125, weekly workload in #129. Opening an item from the calendar is #126. Grading sizes, heavy-week spans, and iCal feeds remain in #89. |
+| Phase 2 remaining UI | Next: Topic I/P/A overlay, then dated Learning Module browsing. |
 | Shared calendar follow-ups (#116) | Several patterns of the same meeting type per offering, rebinding an existing offering to another institution term, impact preview for newer institution calendar versions, broader calendar administration, and named-term selection on clone and legacy standalone creation. |
 | Phases 3 and 4 | Schedule-change proposals and previews, Topic triage with completion evidence, and next-term notes. |
 
