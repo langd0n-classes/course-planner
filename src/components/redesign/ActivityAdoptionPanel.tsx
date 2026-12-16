@@ -63,7 +63,7 @@ export default function ActivityAdoptionPanel({ termId, selections, onAdopted }:
         {preview ? (
           <>
             {preview.alreadyAdopted.length ? <p>Already in this Term: {preview.alreadyAdopted.map((row) => row.adoptedLabel).join(", ")}</p> : null}
-            {preview.candidates.length === 0 ? <p>All selected Activities are already adopted. To adopt more, add them to a learning module in the Course first.</p> : (
+            {preview.candidates.length === 0 ? <p>The planned learning modules have no more Activities to adopt.</p> : (
               <>
                 <ul className="space-y-3">
                   {preview.candidates.map((candidate) => (

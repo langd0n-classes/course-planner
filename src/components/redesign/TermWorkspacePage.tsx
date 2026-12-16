@@ -169,6 +169,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     return !activity.archivedAt && revision?.detail.behaviorFamily === "meeting" && Boolean(revision.detail.startsAt || revision.detail.calendarSlotId);
   });
   const datingCount = datingPreview ? countMilestoneDatingChanges(datingPreview) : 0;
+  const blockedDatingCount = datingPreview?.undated.length ?? 0;
   useEffect(() => {
     if (datingAnnouncement) datingStatusRef.current?.focus();
   }, [datingAnnouncement]);
@@ -323,9 +324,10 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   useEffect(() => {
     if (loading || !term || !pendingStep.current) return;
     const target = STEP_TARGETS[pendingStep.current].map((id) => document.getElementById(id)).find(Boolean);
+    if (!target) return;
     pendingStep.current = undefined;
-    target?.focus({ preventScroll: true });
-    target?.scrollIntoView?.({ block: "start" });
+    target.focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: "start" });
   }, [loading, term]);
 
   const classDays = calendarSlots.filter((slot) => slot.slotType === "class_day");
@@ -631,10 +633,10 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           This Term does not use an Institution calendar, so its class days cannot be changed here. Create a Term from an Institution calendar to set class days.
         </p>
       ) : null}
-      {term.status !== "closed" && (datingCount > 0 || calendarModel.undatedMilestones.length > 0) ? <section id="term-step-milestones" tabIndex={-1} aria-label="Milestone dating" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {term.status !== "closed" && (datingCount > 0 || blockedDatingCount > 0) ? <section id="term-step-milestones" tabIndex={-1} aria-label="Milestone dating" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <p className="text-sm text-slate-700">{datingCount > 0
           ? `${datingCount} milestone(s) ready to date or create.`
-          : `${calendarModel.undatedMilestones.length} milestone(s) without a date. None can be dated from the calendar yet.`}</p>
+          : `${blockedDatingCount} milestone(s) cannot be dated from the calendar yet.`}</p>
         <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => { setDatingAnnouncement(""); setShowDateMilestones(true); }}>{datingCount > 0 ? "Date milestones" : "Show the reasons"}</button>
         {showDateMilestones ? <>
           <button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => setShowDateMilestones(false)}>Close milestone dating</button>

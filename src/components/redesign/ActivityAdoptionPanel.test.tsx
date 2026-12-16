@@ -41,7 +41,7 @@ it("has a labelled card and a live region before preview, and reports skipped Ac
   expect(screen.getByRole("region", { name: "Adopt Activities" })).toBeInTheDocument();
   expect(container.querySelector('[aria-live="polite"]')).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Preview Activity adoption" }));
-  expect(await screen.findByText(/^All selected Activities are already adopted\./)).toBeInTheDocument();
+  expect(await screen.findByText("The planned learning modules have no more Activities to adopt.")).toBeInTheDocument();
   expect(screen.getByText("Already in this Term: Existing practice")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Adopt Activities" })).not.toBeInTheDocument();
 });
