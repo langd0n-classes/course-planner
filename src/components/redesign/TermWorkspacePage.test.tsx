@@ -647,3 +647,44 @@ describe("Edit calendar entry point", () => {
     expect(screen.queryByRole("button", { name: "Edit calendar" })).toBeNull();
   });
 });
+
+describe("linked setup step", () => {
+  it("opens module adoption for the activities step and keeps focus where it is after a reload", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" step="activities" />);
+    expect(await screen.findByLabelText("Learning module")).toBeVisible();
+    const heading = screen.getByRole("heading", { name: "Planned vs. delivered learning modules" });
+    expect(heading).toHaveFocus();
+
+    // fireEvent does not move focus the way a real click does.
+    const adopt = screen.getByRole("button", { name: "Adopt learning module" });
+    adopt.focus();
+    fireEvent.click(adopt);
+    await screen.findByText("All course learning modules are already adopted for this term.");
+    expect(screen.getByRole("heading", { name: "Planned vs. delivered learning modules" })).not.toHaveFocus();
+  });
+
+  it("opens the calendar editor for the class days step", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    const baseTerm = await backend.getTerm();
+    backend.getTerm.mockImplementation(async () => ({ ...baseTerm, academicCalendarVersionId: "version-1" }));
+    setMockBackend({ ...backend, listActivityTypes: async () => [], listCourseActivityTypeVersions: async () => [], listActivityTypeVersions: async () => [] });
+    render(<TermWorkspacePage termId="term-1" step="class-days" />);
+    expect(await screen.findByRole("button", { name: "Edit calendar" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByRole("region", { name: "Edit calendar" })[0]).toHaveFocus();
+  });
+
+  it.each(["attention", "meetings", "milestones"] as const)("moves to Needs attention for the %s step when there is no panel to open", async (step) => {
+    setMockBackend(buildTermWorkspaceBackend().backend);
+    render(<TermWorkspacePage termId="term-1" step={step} />);
+    expect(await screen.findByRole("heading", { name: "Needs attention" })).toHaveFocus();
+  });
+
+  it("does not move focus without a step", async () => {
+    setMockBackend(buildTermWorkspaceBackend().backend);
+    render(<TermWorkspacePage termId="term-1" />);
+    await screen.findByText("Calendar timeline");
+    expect(document.body).toHaveFocus();
+  });
+});

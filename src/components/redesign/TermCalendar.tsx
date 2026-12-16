@@ -544,7 +544,7 @@ export default function TermCalendar(props: Props) {
       ) : null}
 
       <section aria-labelledby="calendar-attention" className="rounded-xl border border-[#c0c8c4] bg-white p-4">
-        <h2 id="calendar-attention" className="text-sm font-semibold text-[#1a1c1b]">Needs attention</h2>
+        <h2 id="calendar-attention" tabIndex={-1} className="scroll-mt-4 text-sm font-semibold text-[#1a1c1b]">Needs attention</h2>
         {attentionCount === 0 && model.undatedMilestones.length === 0 ? (
           <p className="mt-1 text-sm text-[#404945]">Nothing needs attention.</p>
         ) : (

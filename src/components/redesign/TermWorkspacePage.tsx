@@ -32,6 +32,7 @@ import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
 import DateMilestonesPanel from "./DateMilestonesPanel";
 import PlaceMeetingsPanel from "./PlaceMeetingsPanel";
 import EditCalendarPanel from "./EditCalendarPanel";
+import type { TermStep } from "@/lib/term-step";
 import AdoptLearningModulePanel from "./AdoptLearningModulePanel";
 import ActivityAdoptionPanel from "./ActivityAdoptionPanel";
 import DeliveredRevisionEditor from "./DeliveredRevisionEditor";
@@ -45,6 +46,8 @@ import LifecycleConfirmPanel from "./LifecycleConfirmPanel";
 
 type Props = {
   termId: string;
+  /** Setup step or list to open once the Term loads. */
+  step?: TermStep;
 };
 
 type ModuleWorkspace = {
@@ -84,7 +87,16 @@ function formatSlotTypeLabel(slotType: CalendarSlotDto["slotType"]) {
   }
 }
 
-export default function TermWorkspacePage({ termId }: Props) {
+/** The first element present receives focus, so a step that is already done still lands somewhere useful. */
+const STEP_TARGETS: Record<TermStep, string[]> = {
+  "class-days": ["term-step-class-days", "term-calendar-heading"],
+  activities: ["term-step-activities", "term-step-modules"],
+  meetings: ["term-step-meetings", "calendar-attention"],
+  milestones: ["term-step-milestones", "calendar-attention"],
+  attention: ["calendar-attention"],
+};
+
+export default function TermWorkspacePage({ termId, step }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [term, setTerm] = useState<Awaited<ReturnType<typeof redesignApi.getTerm>> | null>(null);
@@ -114,10 +126,10 @@ export default function TermWorkspacePage({ termId }: Props) {
   const [datingAnnouncement, setDatingAnnouncement] = useState("");
   const datingStatusRef = useRef<HTMLParagraphElement>(null);
   const [datingFailed, setDatingFailed] = useState(false);
-  const [showDateMilestones, setShowDateMilestones] = useState(false);
-  const [showPlaceMeetings, setShowPlaceMeetings] = useState(false);
-  const [showEditCalendar, setShowEditCalendar] = useState(false);
-  const [showAdoptPanel, setShowAdoptPanel] = useState(false);
+  const [showDateMilestones, setShowDateMilestones] = useState(step === "milestones");
+  const [showPlaceMeetings, setShowPlaceMeetings] = useState(step === "meetings");
+  const [showEditCalendar, setShowEditCalendar] = useState(step === "class-days");
+  const [showAdoptPanel, setShowAdoptPanel] = useState(step === "activities");
   const [pendingTransition, setPendingTransition] = useState<TermLifecycleTransition | null>(null);
   const [transitionBusy, setTransitionBusy] = useState(false);
   const [transitionError, setTransitionError] = useState<string | null>(null);
@@ -305,6 +317,16 @@ export default function TermWorkspacePage({ termId }: Props) {
   useEffect(() => {
     void loadFromEffect();
   }, [termId]);
+
+  // Later reloads keep the instructor's place: only the first load moves focus to the linked step.
+  const pendingStep = useRef(step);
+  useEffect(() => {
+    if (loading || !term || !pendingStep.current) return;
+    const target = STEP_TARGETS[pendingStep.current].map((id) => document.getElementById(id)).find(Boolean);
+    pendingStep.current = undefined;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView?.({ block: "start" });
+  }, [loading, term]);
 
   const classDays = calendarSlots.filter((slot) => slot.slotType === "class_day");
   const existingLearningModuleIds = useMemo(
@@ -594,17 +616,17 @@ export default function TermWorkspacePage({ termId }: Props) {
         </div>
       </section>
 
-      {term.status !== "closed" && undatedMeetings.length > 0 ? <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Meeting placement">
+      {term.status !== "closed" && undatedMeetings.length > 0 ? <section id="term-step-meetings" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Meeting placement">
         <p className="text-sm text-slate-700">{undatedMeetings.length} undated meeting(s).</p>
         <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => setShowPlaceMeetings(true)}>Place meetings on the calendar</button>
         {showPlaceMeetings ? <><button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => setShowPlaceMeetings(false)}>Close placement</button><PlaceMeetingsPanel termId={termId} onApplied={async () => { setShowPlaceMeetings(false); await loadWorkspace(); }} /></> : null}
       </section> : null}
-      {term.status !== "closed" && term.academicCalendarVersionId ? <section aria-label="Edit calendar" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {term.status !== "closed" && term.academicCalendarVersionId ? <section id="term-step-class-days" tabIndex={-1} aria-label="Edit calendar" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <p className="text-sm text-slate-700">Change the days and times this course meets, then preview the effect on the calendar.</p>
         <button type="button" aria-expanded={showEditCalendar} aria-controls="edit-calendar-panel" className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-sky-800 sm:w-auto" onClick={() => setShowEditCalendar((open) => !open)}>Edit calendar</button>
         {showEditCalendar ? <div id="edit-calendar-panel"><EditCalendarPanel term={term} onApplied={async () => { setShowEditCalendar(false); await loadWorkspace(); }} onReload={async () => { await loadWorkspace(); }} /></div> : null}
       </section> : null}
-      {term.status !== "closed" && datingCount > 0 ? <section aria-label="Milestone dating" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {term.status !== "closed" && datingCount > 0 ? <section id="term-step-milestones" tabIndex={-1} aria-label="Milestone dating" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <p className="text-sm text-slate-700">{datingCount} milestone(s) ready to date or create.</p>
         <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => { setDatingAnnouncement(""); setShowDateMilestones(true); }}>Date milestones</button>
         {showDateMilestones ? <>
@@ -892,7 +914,7 @@ export default function TermWorkspacePage({ termId }: Props) {
       <section className="space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-semibold text-slate-900">Planned vs. delivered learning modules</h2>
+            <h2 id="term-step-modules" tabIndex={-1} className="scroll-mt-4 text-lg font-semibold text-slate-900">Planned vs. delivered learning modules</h2>
             <p className="mt-1 text-sm text-slate-600">
               {term.status === "active"
                 ? "Active terms can record delivery changes as immutable revisions."
@@ -930,15 +952,17 @@ export default function TermWorkspacePage({ termId }: Props) {
         ) : null}
 
         {term.status !== "closed" && moduleWorkspaces.length > 0 ? (
-          <ActivityAdoptionPanel
-            key={moduleWorkspaces.map((row) => `${row.termLearningModule.id}:${row.termLearningModule.learningModuleVersionId}`).join(",")}
-            termId={term.id}
-            selections={moduleWorkspaces.flatMap((row) => row.termLearningModule.learningModuleVersionId ? [{
-              termLearningModuleId: row.termLearningModule.id,
-              learningModuleVersionId: row.termLearningModule.learningModuleVersionId,
-            }] : [])}
-            onAdopted={loadWorkspace}
-          />
+          <div id="term-step-activities" tabIndex={-1} className="scroll-mt-4">
+            <ActivityAdoptionPanel
+              key={moduleWorkspaces.map((row) => `${row.termLearningModule.id}:${row.termLearningModule.learningModuleVersionId}`).join(",")}
+              termId={term.id}
+              selections={moduleWorkspaces.flatMap((row) => row.termLearningModule.learningModuleVersionId ? [{
+                termLearningModuleId: row.termLearningModule.id,
+                learningModuleVersionId: row.termLearningModule.learningModuleVersionId,
+              }] : [])}
+              onAdopted={loadWorkspace}
+            />
+          </div>
         ) : null}
 
         {courseLearningModules.length === 0 ? (

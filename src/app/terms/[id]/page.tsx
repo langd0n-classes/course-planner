@@ -1,10 +1,13 @@
 import TermWorkspacePage from "@/components/redesign/TermWorkspacePage";
+import { parseTermStep } from "@/lib/term-step";
 
 export default async function TermPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ id: string }>;
+  searchParams: Promise<{ step?: string | string[] }>;
 }) {
-  const { id } = await params;
-  return <TermWorkspacePage termId={id} />;
+  const [{ id }, { step }] = await Promise.all([params, searchParams]);
+  return <TermWorkspacePage key={id} termId={id} step={parseTermStep(step)} />;
 }
