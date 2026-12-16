@@ -647,3 +647,77 @@ describe("Edit calendar entry point", () => {
     expect(screen.queryByRole("button", { name: "Edit calendar" })).toBeNull();
   });
 });
+
+describe("linked setup step", () => {
+  it("opens module adoption for the activities step and keeps focus where it is after a reload", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" step="activities" />);
+    expect(await screen.findByLabelText("Learning module")).toBeVisible();
+    const heading = screen.getByRole("heading", { name: "Planned vs. delivered learning modules" });
+    await waitFor(() => expect(heading).toHaveFocus());
+
+    // fireEvent does not move focus the way a real click does.
+    const adopt = screen.getByRole("button", { name: "Adopt learning module" });
+    adopt.focus();
+    fireEvent.click(adopt);
+    await screen.findByText("All course learning modules are already adopted for this term.");
+    expect(screen.getByRole("heading", { name: "Planned vs. delivered learning modules" })).not.toHaveFocus();
+  });
+
+  it("opens the calendar editor for the class days step", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    const baseTerm = await backend.getTerm();
+    backend.getTerm.mockImplementation(async () => ({ ...baseTerm, academicCalendarVersionId: "version-1" }));
+    setMockBackend({ ...backend, listActivityTypes: async () => [], listCourseActivityTypeVersions: async () => [], listActivityTypeVersions: async () => [] });
+    render(<TermWorkspacePage termId="term-1" step="class-days" />);
+    expect(await screen.findByRole("button", { name: "Edit calendar" })).toHaveAttribute("aria-expanded", "true");
+    await waitFor(() => expect(screen.getAllByRole("region", { name: "Edit calendar" })[0]).toHaveFocus());
+  });
+
+  it.each(["attention", "meetings", "milestones"] as const)("moves to Needs attention for the %s step when there is no panel to open", async (step) => {
+    setMockBackend(buildTermWorkspaceBackend().backend);
+    render(<TermWorkspacePage termId="term-1" step={step} />);
+    const target = await screen.findByRole("heading", { name: "Needs attention" });
+    await waitFor(() => expect(target).toHaveFocus());
+  });
+
+  it("does not move focus without a step", async () => {
+    setMockBackend(buildTermWorkspaceBackend().backend);
+    render(<TermWorkspacePage termId="term-1" />);
+    await screen.findByText("Calendar timeline");
+    await waitFor(() => expect(document.body).toHaveFocus());
+  });
+
+  it("explains why class days cannot be set on a Term without an Institution calendar", async () => {
+    setMockBackend(buildTermWorkspaceBackend().backend);
+    render(<TermWorkspacePage termId="term-1" step="class-days" />);
+    const target = await screen.findByText(/does not use an Institution calendar/);
+    await waitFor(() => expect(target).toHaveFocus());
+  });
+
+  it("opens the dating panel with its reasons when no undated milestone can be dated", async () => {
+    const { backend } = withDatedMeeting();
+    const undatedWork: TermActivityRevisionDto = { ...datedRevision, milestones: [{ id: "due", termActivityRevisionId: datedRevision.id, sourceTemplateId: null, role: "due", label: "Essay due", linkedTermActivityId: null, occursAt: null, timeZone: "UTC", anchorPolicy: "fixed_instant", notes: null, provenance: null }] };
+    backend.listTermActivitiesWithRevisions.mockResolvedValue({ termActivities: [undatedMeeting], revisionsByTermActivityId: { meeting: { planned: undatedWork, delivered: null } } });
+    const blocked = { termActivityId: "meeting", adoptedLabel: "Essay", linkedTermActivityId: null, linkedMeetingLabel: null, milestoneId: "due", sourceTemplateId: null, label: "Essay due", reason: "invalid_time_zone" as const };
+    setMockBackend({
+      ...backend,
+      previewMilestoneDating: async () => ({ kind: "preview" as const, previewToken: "token", dates: [], creates: [], undated: [blocked], alreadyDatedCount: 0 }),
+    });
+    render(<TermWorkspacePage termId="term-1" step="milestones" />);
+    expect(await screen.findByText(/Essay due: The template has an invalid time zone/)).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("region", { name: "Milestone dating" })).toHaveFocus());
+  });
+
+  it("offers no adoption form on a closed Term", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    const baseTerm = await backend.getTerm();
+    backend.getTerm.mockImplementation(async () => ({ ...baseTerm, status: "closed" }));
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" step="activities" />);
+    const target = await screen.findByRole("heading", { name: "Planned vs. delivered learning modules" });
+    await waitFor(() => expect(target).toHaveFocus());
+    expect(screen.queryByLabelText("Learning module")).toBeNull();
+  });
+});

@@ -258,7 +258,7 @@ export default function EditCalendarPanel({ term, onApplied, onReload }: Props) 
 
   return (
     <section aria-labelledby="edit-calendar-heading" className="mt-4 space-y-4 border-t border-slate-200 pt-4" aria-busy={busy}>
-      <h3 id="edit-calendar-heading" className="text-lg font-semibold text-slate-900">Edit calendar</h3>
+      <h2 id="edit-calendar-heading" className="text-lg font-semibold text-slate-900">Edit calendar</h2>
       <p className="text-sm text-slate-600">
         Set the days and times each meeting type repeats. This Term keeps its pinned university term, its recorded delivery and its calendar exceptions.
       </p>

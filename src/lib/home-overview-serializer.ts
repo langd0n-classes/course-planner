@@ -2,6 +2,7 @@ import type { OverviewAttentionGroup, OverviewTermDetails } from "./redesign-con
 import {
   buildTermWorkspaceModel, meetingSeriesLabel, summarizeTermPlanning, todayOrNextMeetings,
 } from "./term-calendar";
+import { formatShortDate } from "./calendar-date-format";
 
 function examples<T>(rows: readonly T[], label: (row: T) => string): OverviewAttentionGroup {
   return { count: rows.length, items: rows.slice(0, 3).map(label) };
@@ -29,7 +30,7 @@ export function toOverviewTermDetails(
     })),
     attention: {
       awaitingConfirmation: examples(planning.awaitingConfirmation, (meeting) => `${meetingSeriesLabel(meeting)} · ${meeting.title}`),
-      gaps: examples(planning.gaps, (gap) => `${gap.date} (${gap.typeLabel})`),
+      gaps: examples(planning.gaps, (gap) => `${formatShortDate(gap.date)} (${gap.typeLabel})`),
       undatedMeetings: examples(planning.undatedMeetings, ({ activity, revision }) => revision.title || activity.adoptedLabel),
       undatedMilestones: examples(model.undatedMilestones, ({ activity, label }) => `${label} · ${activity.adoptedLabel}`),
     },

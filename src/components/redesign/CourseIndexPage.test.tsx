@@ -107,11 +107,15 @@ it("orders sections and rows, links Terms, and shows only nonzero attention coun
   expect(now.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/terms/Earlier", "/terms/Later"]);
   expect(now.getAllByText(/Topics.*Bias/)).toHaveLength(2);
   const attention = within(screen.getByRole("region", { name: "Needs attention" }));
-  expect(attention.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/terms/Earlier", "/terms/Later"]);
+  expect(attention.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+    "/terms/Earlier", "/terms/Earlier?step=attention", "/terms/Later", "/terms/Later?step=attention",
+  ]);
   expect(attention.getAllByText("1 meeting awaiting confirmation")).toHaveLength(2);
   expect(attention.queryByText(/no planned meeting|with no date/)).toBeNull();
   const coming = within(screen.getByRole("region", { name: "Coming up" }));
-  expect(coming.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/terms/Soon", "/terms/Future"]);
+  expect(coming.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+    "/terms/Soon", "/terms/Soon?step=meetings", "/terms/Future", "/terms/Future?step=meetings",
+  ]);
   expect(coming.getAllByText(/Next.*Place meetings/)).toHaveLength(2);
   expect(coming.getAllByText(/1 of 2/)).toHaveLength(2);
   const all = within(screen.getByRole("region", { name: "All courses" }));
@@ -164,6 +168,25 @@ it("asks the instructor to adopt meetings once class days and other Activities e
 
   const coming = within(await screen.findByRole("region", { name: "Coming up" }));
   expect(coming.getByText("None yet")).toBeVisible();
-  expect(coming.getByText("Next: Adopt meetings")).toBeVisible();
+  expect(coming.getByRole("link", { name: /Next: Adopt meetings/ })).toHaveAttribute("href", "/terms/Fall?step=activities");
   expect(coming.queryByText("Setup complete.")).toBeNull();
+});
+
+it.each([
+  [{ classDays: 0, activities: 0, placedMeetings: 0, totalMeetings: 0, undatedMilestones: 0 }, "Set class days", "class-days"],
+  [{ classDays: 2, activities: 0, placedMeetings: 0, totalMeetings: 0, undatedMilestones: 0 }, "Adopt Activities", "activities"],
+  [{ classDays: 2, activities: 3, placedMeetings: 1, totalMeetings: 2, undatedMilestones: 1 }, "Place meetings", "meetings"],
+  [{ classDays: 2, activities: 3, placedMeetings: 2, totalMeetings: 2, undatedMilestones: 1 }, "Date milestones", "milestones"],
+])("links the next setup step to its place in the Term: %j", async (setup, action, step) => {
+  const planned = { ...term("Fall", "planned", "2026-09-01"), details: { ...details("2026-09-02"), setup } };
+  setMockBackend({ getInstructorOverview: async () => overview([planned]) });
+  render(<CourseIndexPage />);
+  expect(await screen.findByRole("link", { name: `Next: ${action}, STAT 101 Fall` })).toHaveAttribute("href", `/terms/Fall?step=${step}`);
+});
+
+it("leaves out Needs attention when no Term is active", async () => {
+  setMockBackend({ getInstructorOverview: async () => overview([term("Fall", "planned", "2026-09-01")]) });
+  render(<CourseIndexPage />);
+  await screen.findByRole("heading", { name: "Now" });
+  expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Now", "Coming up", "All courses"]);
 });

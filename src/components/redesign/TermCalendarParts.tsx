@@ -3,13 +3,11 @@
 import type { CalendarEntry, CalendarMilestone, MeetingState } from "@/lib/term-calendar";
 import type { OpenCalendarItem } from "./useCalendarItemInspector";
 import { meetingSeriesLabel } from "@/lib/term-calendar";
+import { formatDate, formatShortDate } from "@/lib/calendar-date-format";
 
-/** Formats a `YYYY-MM-DD` calendar date without any time-zone shift. */
-export function formatDate(date: string, options: Intl.DateTimeFormatOptions): string {
-  return new Intl.DateTimeFormat("en-US", { ...options, timeZone: "UTC" }).format(new Date(`${date}T12:00:00Z`));
-}
+export { formatDate, formatShortDate };
+
 export const formatLongDate = (date: string) => formatDate(date, { weekday: "short", month: "short", day: "numeric" });
-export const formatShortDate = (date: string) => formatDate(date, { month: "short", day: "numeric" });
 
 export function formatTimeRange(startsAt: string, endsAt: string | null, timeZone: string): string {
   const format = (value: string) => {

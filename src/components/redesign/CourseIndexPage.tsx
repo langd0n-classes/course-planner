@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import type { InstructorOverviewResponse, OverviewMeeting, OverviewTerm, OverviewTermDetails } from "@/lib/redesign-contract";
 import { redesignApi } from "@/lib/redesign-api-client";
+import { termStepHref, type TermStep } from "@/lib/term-step";
 import { formatDate, formatTimeRange } from "./TermCalendarParts";
 import LifecycleBadge from "./LifecycleBadge";
 
@@ -75,22 +76,23 @@ function attentionGroups(details: OverviewTermDetails | null) {
   });
 }
 
-function SetupSteps({ setup }: { setup: OverviewTermDetails["setup"] }) {
-  const steps = [
-    { label: "Class days set", value: setup.classDays || "Pending", complete: setup.classDays > 0, action: "Set class days" },
-    { label: "Activities adopted", value: setup.activities || "Pending", complete: setup.activities > 0, action: "Adopt Activities" },
+function SetupSteps({ term, setup }: { term: TermRow; setup: OverviewTermDetails["setup"] }) {
+  const steps: { label: string; value: string | number; complete: boolean; action: string; step: TermStep }[] = [
+    { label: "Class days set", value: setup.classDays || "Pending", complete: setup.classDays > 0, action: "Set class days", step: "class-days" },
+    { label: "Activities adopted", value: setup.activities || "Pending", complete: setup.activities > 0, action: "Adopt Activities", step: "activities" },
     {
       label: "Meetings placed",
       value: setup.totalMeetings ? `${setup.placedMeetings} of ${setup.totalMeetings}` : "None yet",
       complete: setup.totalMeetings > 0 && setup.placedMeetings === setup.totalMeetings,
       action: setup.totalMeetings ? "Place meetings" : "Adopt meetings",
+      step: setup.totalMeetings ? "meetings" : "activities",
     },
-    { label: "Milestones dated", value: setup.undatedMilestones ? `${setup.undatedMilestones} undated` : "Complete", complete: setup.undatedMilestones === 0, action: "Date milestones" },
+    { label: "Milestones dated", value: setup.undatedMilestones ? `${setup.undatedMilestones} undated` : "Complete", complete: setup.undatedMilestones === 0, action: "Date milestones", step: "milestones" },
   ];
   const next = steps.find((step) => !step.complete);
   return (
     <>
-      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 sm:flex sm:flex-wrap sm:gap-x-6">
+      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4">
         {steps.map(({ label, value }) => (
           <div key={label}>
             <dt className="text-xs text-[#50625b]">{label}</dt>
@@ -98,7 +100,13 @@ function SetupSteps({ setup }: { setup: OverviewTermDetails["setup"] }) {
           </div>
         ))}
       </dl>
-      <p className="mt-2 font-medium text-[#1e4d40]">{next ? `Next: ${next.action}` : "Setup complete."}</p>
+      <p className="mt-3 font-medium text-[#1e4d40]">
+        {next ? (
+          <Link className={linkStyle} href={termStepHref(term.id, next.step)} aria-label={`Next: ${next.action}, ${term.course.number} ${term.name}`}>
+            Next: {next.action}
+          </Link>
+        ) : "Setup complete."}
+      </p>
     </>
   );
 }
@@ -107,7 +115,7 @@ function meetingSortKey(meeting?: OverviewMeeting) {
   return meeting?.startsAt ?? (meeting ? `${meeting.date}T00:00:00.000Z` : "\uffff");
 }
 
-function OverviewSections({ courses }: { courses: Course[] }) {
+function OverviewSections({ courses, allCourses }: { courses: Course[]; allCourses: ReactNode }) {
   const terms = courses.flatMap((course) => course.terms.map((term) => ({ ...term, course })));
   const compareTerms = (a: TermRow, b: TermRow) => a.startDate.localeCompare(b.startDate)
     || a.course.number.localeCompare(b.course.number) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
@@ -118,59 +126,78 @@ function OverviewSections({ courses }: { courses: Course[] }) {
   const rowStyle = "px-3 py-3 sm:px-4";
   const listStyle = "divide-y divide-[#e0e6e2] text-sm";
 
-  if (!active.length && !planned.length) return <p className="text-sm text-[#50625b]">No Term is active or planned.</p>;
+  if (!active.length && !planned.length) return <><p className="text-sm text-[#50625b]">No Term is active or planned.</p>{allCourses}</>;
 
+  const nowSection = (
+    <OverviewSection id="home-now" title="Now">
+      {active.length ? (
+        <ul className={listStyle}>
+          {active.map((term) => (
+            <li key={term.id} className={rowStyle}>
+              <TermLink term={term} />
+              {term.details ? <MeetingList details={term.details} /> : <TermProblem name={term.name} />}
+            </li>
+          ))}
+        </ul>
+      ) : <p className={`${rowStyle} text-sm text-[#50625b]`}>No active Terms.</p>}
+    </OverviewSection>
+  );
+  const attentionSection = (
+    <OverviewSection id="home-attention" title="Needs attention">
+      {attention.length ? (
+        <ul className={listStyle}>
+          {attention.map(({ term, groups }) => (
+            <li key={term.id} className={rowStyle}>
+              <TermLink term={term} />
+              <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+                {groups.map(({ key, count, label, items }) => (
+                  <li key={key}>
+                    <Link
+                      href={termStepHref(term.id, "attention")}
+                      className="rounded-sm font-medium text-[#794b24] underline decoration-[#c9a27f] underline-offset-2 hover:decoration-current"
+                      aria-label={`${count} ${label}, ${term.course.number} ${term.name}`}
+                    >
+                      {count} {label}
+                    </Link>
+                    <p className="text-[#404945]">{items.join(", ")}{count > items.length ? ` +${count - items.length} more` : ""}</p>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className={`${rowStyle} text-sm text-[#50625b]`}>
+          {active.some((term) => !term.details) ? "No items need attention in the available Terms." : "Nothing needs attention."}
+        </p>
+      )}
+    </OverviewSection>
+  );
+  const comingUpSection = (
+    <OverviewSection id="home-coming-up" title="Coming up">
+      {planned.length ? (
+        <ul className={listStyle}>
+          {planned.map((term) => (
+            <li key={term.id} className={rowStyle}>
+              <TermLink term={term} />
+              <p className="mt-1 text-[#50625b]">Starts <time dateTime={term.startDate}>{dateLabel(term.startDate)}</time></p>
+              {term.details ? <SetupSteps term={term} setup={term.details.setup} /> : <TermProblem name={term.name} />}
+            </li>
+          ))}
+        </ul>
+      ) : <p className={`${rowStyle} text-sm text-[#50625b]`}>No planned Terms.</p>}
+    </OverviewSection>
+  );
+
+  // The columns follow the single-column order, so the visual and keyboard order agree at every width.
+  const [main, side] = active.length
+    ? [<>{nowSection}{attentionSection}</>, <>{comingUpSection}{allCourses}</>]
+    : [<>{nowSection}{comingUpSection}</>, allCourses];
   return (
-    <>
-      <OverviewSection id="home-now" title="Now">
-        {active.length ? (
-          <ul className={listStyle}>
-            {active.map((term) => (
-              <li key={term.id} className={rowStyle}>
-                <TermLink term={term} />
-                {term.details ? <MeetingList details={term.details} /> : <TermProblem name={term.name} />}
-              </li>
-            ))}
-          </ul>
-        ) : <p className={`${rowStyle} text-sm text-[#50625b]`}>No active Terms.</p>}
-      </OverviewSection>
-      <OverviewSection id="home-attention" title="Needs attention">
-        {attention.length ? (
-          <ul className={listStyle}>
-            {attention.map(({ term, groups }) => (
-              <li key={term.id} className={rowStyle}>
-                <TermLink term={term} />
-                <ul className="mt-2 grid gap-2 sm:grid-cols-2">
-                  {groups.map(({ key, count, label, items }) => (
-                    <li key={key}>
-                      <p className="font-medium text-[#794b24]">{count} {label}</p>
-                      <p className="text-[#404945]">{items.join(", ")}{count > items.length ? ` +${count - items.length} more` : ""}</p>
-                    </li>
-                  ))}
-                </ul>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className={`${rowStyle} text-sm text-[#50625b]`}>
-            {active.some((term) => !term.details) ? "No items need attention in the available Terms." : "Nothing needs attention."}
-          </p>
-        )}
-      </OverviewSection>
-      <OverviewSection id="home-coming-up" title="Coming up">
-        {planned.length ? (
-          <ul className={listStyle}>
-            {planned.map((term) => (
-              <li key={term.id} className={rowStyle}>
-                <TermLink term={term} />
-                <p className="mt-1 text-[#50625b]">Starts <time dateTime={term.startDate}>{dateLabel(term.startDate)}</time></p>
-                {term.details ? <SetupSteps setup={term.details.setup} /> : <TermProblem name={term.name} />}
-              </li>
-            ))}
-          </ul>
-        ) : <p className={`${rowStyle} text-sm text-[#50625b]`}>No planned Terms.</p>}
-      </OverviewSection>
-    </>
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] lg:items-start lg:gap-6">
+      <div className="space-y-5">{main}</div>
+      <div className="space-y-5">{side}</div>
+    </div>
   );
 }
 
@@ -331,8 +358,7 @@ export default function CourseIndexPage() {
       {hasCourses ? (
         <>
           <h1 className={headingStyle}>Home</h1>
-          <OverviewSections courses={courses} />
-          <OverviewSection id="home-courses" title="All courses">
+          <OverviewSections courses={courses} allCourses={<OverviewSection id="home-courses" title="All courses">
             <ul className="divide-y divide-[#e0e6e2] text-sm">
               {courses.map((course) => (
                 <li key={course.id} className="px-3 py-3 sm:px-4">
@@ -353,7 +379,7 @@ export default function CourseIndexPage() {
               ))}
             </ul>
             <div className="border-t border-[#e0e6e2] p-3 sm:p-4">{courseActions}</div>
-          </OverviewSection>
+          </OverviewSection>} />
         </>
       ) : (
         <section aria-labelledby="home-start" className="rounded-xl border border-[#c0c8c4] bg-white p-4">
