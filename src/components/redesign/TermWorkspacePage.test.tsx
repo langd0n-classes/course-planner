@@ -655,7 +655,7 @@ describe("linked setup step", () => {
     render(<TermWorkspacePage termId="term-1" step="activities" />);
     expect(await screen.findByLabelText("Learning module")).toBeVisible();
     const heading = screen.getByRole("heading", { name: "Planned vs. delivered learning modules" });
-    expect(heading).toHaveFocus();
+    await waitFor(() => expect(heading).toHaveFocus());
 
     // fireEvent does not move focus the way a real click does.
     const adopt = screen.getByRole("button", { name: "Adopt learning module" });
@@ -672,26 +672,28 @@ describe("linked setup step", () => {
     setMockBackend({ ...backend, listActivityTypes: async () => [], listCourseActivityTypeVersions: async () => [], listActivityTypeVersions: async () => [] });
     render(<TermWorkspacePage termId="term-1" step="class-days" />);
     expect(await screen.findByRole("button", { name: "Edit calendar" })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getAllByRole("region", { name: "Edit calendar" })[0]).toHaveFocus();
+    await waitFor(() => expect(screen.getAllByRole("region", { name: "Edit calendar" })[0]).toHaveFocus());
   });
 
   it.each(["attention", "meetings", "milestones"] as const)("moves to Needs attention for the %s step when there is no panel to open", async (step) => {
     setMockBackend(buildTermWorkspaceBackend().backend);
     render(<TermWorkspacePage termId="term-1" step={step} />);
-    expect(await screen.findByRole("heading", { name: "Needs attention" })).toHaveFocus();
+    const target = await screen.findByRole("heading", { name: "Needs attention" });
+    await waitFor(() => expect(target).toHaveFocus());
   });
 
   it("does not move focus without a step", async () => {
     setMockBackend(buildTermWorkspaceBackend().backend);
     render(<TermWorkspacePage termId="term-1" />);
     await screen.findByText("Calendar timeline");
-    expect(document.body).toHaveFocus();
+    await waitFor(() => expect(document.body).toHaveFocus());
   });
 
   it("explains why class days cannot be set on a Term without an Institution calendar", async () => {
     setMockBackend(buildTermWorkspaceBackend().backend);
     render(<TermWorkspacePage termId="term-1" step="class-days" />);
-    expect(await screen.findByText(/does not use an Institution calendar/)).toHaveFocus();
+    const target = await screen.findByText(/does not use an Institution calendar/);
+    await waitFor(() => expect(target).toHaveFocus());
   });
 
   it("opens the dating panel with its reasons when no undated milestone can be dated", async () => {
@@ -705,7 +707,7 @@ describe("linked setup step", () => {
     });
     render(<TermWorkspacePage termId="term-1" step="milestones" />);
     expect(await screen.findByText(/Essay due: The template has an invalid time zone/)).toBeVisible();
-    expect(screen.getByRole("region", { name: "Milestone dating" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("region", { name: "Milestone dating" })).toHaveFocus());
   });
 
   it("offers no adoption form on a closed Term", async () => {
@@ -714,7 +716,8 @@ describe("linked setup step", () => {
     backend.getTerm.mockImplementation(async () => ({ ...baseTerm, status: "closed" }));
     setMockBackend(backend);
     render(<TermWorkspacePage termId="term-1" step="activities" />);
-    expect(await screen.findByRole("heading", { name: "Planned vs. delivered learning modules" })).toHaveFocus();
+    const target = await screen.findByRole("heading", { name: "Planned vs. delivered learning modules" });
+    await waitFor(() => expect(target).toHaveFocus());
     expect(screen.queryByLabelText("Learning module")).toBeNull();
   });
 });
