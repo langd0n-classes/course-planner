@@ -27,22 +27,26 @@ async function main() {
       orderBy: { id: "asc" },
     });
 
-    // 1. The demo's active Term was populated through adoption, so its meetings are numbered 1..n in one series.
+    // 1. Adoption numbers each meeting type independently in the populated Term.
     const demo = await meetingsOf(current.id);
     assert.ok(demo.length > 1, "the demo Term needs several meetings");
-    assert.equal(new Set(demo.map((row) => row.meetingSeriesId)).size, 1);
-    assert.deepEqual(demo.map((row) => row.seriesNumber).sort((a, b) => a! - b!), demo.map((_, index) => index + 1));
-    const demoSeries = await db.termMeetingSeries.findUniqueOrThrow({ where: { id: demo[0]!.meetingSeriesId! } });
-    assert.equal(demoSeries.nextNumber, demo.length + 1);
+    const demoByType = Map.groupBy(demo, row => row.adoptedLabel);
+    assert.deepEqual([...demoByType.keys()].sort(), ["Discussion/Lab", "Lecture"]);
+    assert.equal(new Set(demo.map(row => row.meetingSeriesId)).size, 2);
+    for (const meetings of demoByType.values()) {
+      assert.equal(new Set(meetings.map(row => row.meetingSeriesId)).size, 1);
+      assert.deepEqual(meetings.map(row => row.seriesNumber).sort((a, b) => a! - b!), meetings.map((_, index) => index + 1));
+      const series = await db.termMeetingSeries.findUniqueOrThrow({ where: { id: meetings[0]!.meetingSeriesId! } });
+      assert.equal(series.nextNumber, meetings.length + 1);
+    }
     const nonMeetings = await db.termActivity.findMany({
       where: { termId: current.id, activityTypeVersion: { activityType: { behaviorFamily: { not: "meeting" } } } },
     });
     assert.ok(nonMeetings.length > 0 && nonMeetings.every((row) => row.meetingSeriesId === null && row.seriesNumber === null));
-    console.log(`demo Term: ${demo.length} meetings numbered 1..${demo.length}; ${nonMeetings.length} non-meetings unnumbered`);
+    console.log(`demo Term: ${demo.length} meetings numbered across ${demoByType.size} series, ${nonMeetings.length} non-meetings unnumbered`);
 
-    // 2. A planned Term whose meetings are in the reverse of their date order: the two demo meetings plus
-    // six more, one cancelled and one archived.
-    const lectureTypeVersionId = demo[0]!.activityTypeVersionId;
+    // 2. A planned Term with meetings in reverse date order, including one cancelled and one archived.
+    const lectureTypeVersionId = demoByType.get("Lecture")![0].activityTypeVersionId;
     const createMeeting = async (termId: string, startsAt: Date, options: { status?: string; archived?: boolean; ordinal?: number } = {}) => {
       const activity = await db.activity.create({ data: { courseId, stableCode: `extra-${randomUUID()}` } });
       const version = await db.activityVersion.create({ data: {
@@ -192,11 +196,17 @@ async function main() {
       let sequence = 0;
       for (const learningModule of modules) {
         sequence += 1;
+        // UUIDs accepted by the route may use upper-case hex.
         const offering = await adoptLearningModuleForTerm(db, {
-          instructorId: owner.id, termId: term.id, learningModuleId: learningModule.id,
-          learningModuleVersionId: learningModule.currentVersionId!, sequence,
+          instructorId: owner.id, termId: term.id, learningModuleId: learningModule.id.toUpperCase(),
+          learningModuleVersionId: learningModule.currentVersionId!.toUpperCase(), sequence,
         });
-        selections.push({ termLearningModuleId: offering.id, learningModuleVersionId: learningModule.currentVersionId! });
+        assert.equal(offering.learningModuleId, learningModule.id);
+        assert.equal(offering.learningModuleVersionId, learningModule.currentVersionId);
+        selections.push({
+          termLearningModuleId: offering.id.toUpperCase(),
+          learningModuleVersionId: learningModule.currentVersionId!.toUpperCase(),
+        });
       }
       const input = { instructorId: owner.id, termId: term.id, learningModuleVersionSelections: selections, crossCuttingSelections: [] };
       const preview = await previewTermActivityAdoption(db, input);

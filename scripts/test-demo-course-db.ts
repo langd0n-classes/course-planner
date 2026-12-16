@@ -3,14 +3,141 @@ import { previewTermCalendar, applyTermCalendar } from "../src/services/redesign
 import { assertSeedForceAllowed } from "../prisma/seed-guard";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
-import { previewMeetingPlacement, applyMeetingPlacement } from "../src/services/redesign/meeting-placement-service";
+import { PrismaClient, type Prisma } from "@prisma/client";
+import { localDate } from "../src/lib/term-revision-rules";
 import { previewMilestoneDating, applyMilestoneDating } from "../src/services/redesign/milestone-dating-service";
+import { advancePlannedRevisions, createRevisionSnapshots, revisionInclude } from "../src/services/redesign/term-activity-service";
+import { assignTermMeetingNumbers } from "../src/services/redesign/meeting-series-service";
 import { demoSemesters, loadDemoCourse } from "../src/services/redesign/demo-course-service";
+
+async function checkSchedule(db: PrismaClient, termId: string, expectedGaps: string[]) {
+  const rows = await db.termActivity.findMany({
+    where: { termId },
+    include: { activity: true, plannedRevision: { include: { meetingDetail: true, milestones: true, topicActions: true } } },
+  });
+  const slots = await db.calendarSlot.findMany({ where: { termId } });
+  const classDays = new Set(slots.filter(slot => slot.slotType === "class_day").map(slot => slot.date.toISOString().slice(0, 10)));
+  assert.ok(slots.some(slot => slot.slotType === "holiday"));
+  assert.ok(slots.some(slot => slot.slotType === "break_day"));
+  const occupied = new Set<string>();
+  const events = [];
+  for (const row of rows) {
+    const revision = row.plannedRevision!;
+    const meeting = revision.meetingDetail;
+    let time = meeting?.startsAt;
+    if (meeting) {
+      assert.ok(meeting.startsAt && meeting.endsAt && meeting.calendarSlotId);
+      assert.equal(row.deliveredRevisionId, null);
+      const day = localDate(meeting.startsAt, "America/New_York")!;
+      assert.ok(classDays.has(day));
+      occupied.add(day);
+      const isLecture = row.activity.stableCode.startsWith("ACT-LEC-");
+      assert.ok((isLecture ? [2, 4] : [5]).includes(new Date(day).getUTCDay()));
+      assert.equal(meeting.endsAt.getTime() - meeting.startsAt.getTime(), (isLecture ? 75 : 50) * 60_000);
+    } else {
+      const milestones = revision.milestones;
+      const due = milestones.find(milestone => milestone.role === "due")?.occursAt;
+      const releases = milestones.filter(milestone => milestone.role === "release" || milestone.role === "phase_release");
+      for (const milestone of milestones) {
+        assert.ok(milestone.occursAt && milestone.linkedTermActivityId && milestone.sourceTemplateId);
+        assert.equal(milestone.timeZone, "America/New_York");
+        assert.equal(milestone.anchorPolicy, "follow_activity");
+      }
+      if (due) {
+        assert.ok(releases.every(milestone => milestone.occursAt! < due));
+        const dueDay = localDate(due, "America/New_York")!;
+        const nextDay = new Date(new Date(dueDay).getTime() + 86_400_000).toISOString().slice(0, 10);
+        assert.ok(classDays.has(dueDay) || classDays.has(nextDay));
+      }
+      time = due ?? releases[0]?.occursAt;
+    }
+    for (const action of revision.topicActions) {
+      if (time) events.push({ action, time });
+    }
+  }
+  assert.equal(rows.filter(row => row.activity.stableCode.startsWith("ACT-LEC-")).length, 27);
+  assert.equal(rows.filter(row => row.activity.stableCode.startsWith("ACT-LAB-")).length, 13);
+  assert.equal(occupied.size, 40);
+  assert.deepEqual([...classDays].filter(day => !occupied.has(day)).sort(), expectedGaps);
+  const introduced = new Set<string>();
+  const practiced = new Set<string>();
+  for (const { action, time } of events.sort((a, b) => a.time.getTime() - b.time.getTime())) {
+    if (action.action === "introduced") introduced.add(action.topicVersionId);
+    if (action.action === "practiced") {
+      assert.ok(introduced.has(action.topicVersionId), `Practice before introduction at ${time.toISOString()}`);
+      practiced.add(action.topicVersionId);
+    }
+    if (action.action === "assessed") {
+      assert.ok(introduced.has(action.topicVersionId) && practiced.has(action.topicVersionId),
+        `Assessment before introduction or practice at ${time.toISOString()}`);
+    }
+  }
+}
+
+async function checkBatchRevisions(db: PrismaClient, termId: string) {
+  const rollback = new Error("batch regression complete");
+  try {
+    await db.$transaction(async tx => {
+      await tx.$executeRaw`SET LOCAL TIME ZONE 'America/New_York'`;
+      const activity = await tx.termActivity.findFirstOrThrow({
+        where: { termId, activity: { stableCode: "ACT-CHECK-01" } },
+        include: { plannedRevision: { include: revisionInclude }, revisions: { select: { revision: true } } },
+      });
+      const original = activity.plannedRevision!;
+      const anchor = original.milestones[0];
+      const labels = ["Draft", "Review", "Revise", "Submit", "Reflect"];
+      let plannedRevisionId = original.id;
+      for (const [index, expectedOrder] of [labels, [...labels].reverse()].entries()) {
+        const [saved] = await createRevisionSnapshots(tx, [{
+          termActivityId: activity.id.toUpperCase(),
+          baseActivityVersionId: original.baseActivityVersionId,
+          revision: Math.max(...activity.revisions.map(row => row.revision)) + index + 1,
+          title: original.title,
+          summary: original.summary,
+          createdByInstructorId: null,
+          detail: { behaviorFamily: "assessment" },
+          topicActions: [],
+          milestones: expectedOrder.map(label => ({
+            role: anchor.role, label, anchorPolicy: anchor.anchorPolicy,
+            sourceTemplateId: anchor.sourceTemplateId!.toUpperCase(),
+            linkedTermActivityId: anchor.linkedTermActivityId!.toUpperCase(),
+            occursAt: anchor.occursAt,
+          })),
+        }]);
+        const started = Date.now();
+        await advancePlannedRevisions(tx, [{
+          termActivityId: activity.id, expectedPlannedRevisionId: plannedRevisionId, plannedRevisionId: saved.id,
+        }]);
+        plannedRevisionId = saved.id;
+        const read = await tx.termActivity.findUniqueOrThrow({
+          where: { id: activity.id }, include: { plannedRevision: { include: revisionInclude } },
+        });
+        assert.deepEqual(read.plannedRevision!.milestones.map(row => row.label), expectedOrder);
+        const timestamps = read.plannedRevision!.milestones.map(row => row.createdAt.getTime());
+        assert.deepEqual(timestamps.map(time => time - timestamps[0]), [0, 1, 2, 3, 4]);
+        assert.ok(read.updatedAt.getTime() >= started && read.updatedAt.getTime() <= Date.now());
+      }
+
+      const meeting = await tx.termActivity.findFirstOrThrow({ where: { termId, seriesNumber: { not: null } } });
+      await tx.termActivity.update({ where: { id: meeting.id }, data: { seriesNumber: null } });
+      const started = Date.now();
+      assert.equal((await assignTermMeetingNumbers(tx, termId)).assigned, 1);
+      const read = await tx.termActivity.findUniqueOrThrow({ where: { id: meeting.id } });
+      assert.ok(read.seriesNumber !== null);
+      assert.ok(read.updatedAt.getTime() >= started && read.updatedAt.getTime() <= Date.now());
+      throw rollback;
+    });
+  } catch (error) {
+    if (error !== rollback) throw error;
+  }
+  console.log("Postgres batch regressions: two ordered revisions, uppercase UUIDs, and UTC timestamps passed");
+}
 
 async function main() {
   assertSeedForceAllowed(process.env.DATABASE_URL, process.env.SEED_FORCE_DATABASE);
-  const db = new PrismaClient();
+  const db = new PrismaClient({ log: [{ emit: "event", level: "query" }] });
+  let queryCount = 0;
+  db.$on("query", () => { queryCount += 1; });
   try {
     const runId = randomUUID();
     // One fixed date for every load and assertion, so a semester boundary
@@ -18,7 +145,19 @@ async function main() {
     const today = new Date("2026-11-16T12:00:00Z");
     const other = await db.instructor.create({ data: { email: `other-${runId}@example.test`, name: "Other" } });
     const owner = await db.instructor.create({ data: { email: `owner-${runId}@example.test`, name: "Owner" } });
-    await loadDemoCourse(db, other.id, undefined, today);
+    queryCount = 0;
+    const started = performance.now();
+    const spring = await loadDemoCourse(db, other.id, undefined, new Date("2027-02-01"));
+    console.log(`First demo load: ${(performance.now() - started).toFixed(1)} ms, ${queryCount} database queries`);
+    assert.ok(queryCount < 400, `First demo load used ${queryCount} database statements (expected fewer than 400)`);
+    const springTerm = await db.term.findFirstOrThrow({ where: { courseId: spring.courseId, code: "SP27" } });
+    await checkSchedule(db, springTerm.id, ["2027-04-29", "2027-04-30"]);
+    await checkBatchRevisions(db, springTerm.id);
+    const priorInstitution = await db.institution.create({ data: { name: `Demo Institution (${owner.id})` } });
+    const priorCourse = await db.course.create({ data: {
+      instructorId: owner.id, shortId: "000", number: "EX 100", title: "Earlier Demo", demoKey: "generic-demo-v1",
+      institutions: { create: { institutionId: priorInstitution.id } },
+    } });
     const readOtherInstructor = () => db.instructor.findUniqueOrThrow({
       where: { id: other.id },
       include: {
@@ -43,6 +182,7 @@ async function main() {
     const otherTypesBefore = await db.activityType.count({ where: { instructorId: other.id } });
 
     const first = await loadDemoCourse(db, owner.id, undefined, today);
+    assert.deepEqual(await db.course.findUnique({ where: { id: priorCourse.id } }), priorCourse);
     assert.equal(first.created, true);
     const course = await db.course.findUniqueOrThrow({
       where: { id: first.courseId },
@@ -57,9 +197,10 @@ async function main() {
     assert.equal(await db.courseEffortPartKind.count({ where: { courseId: course.id } }), 2);
     const readVersions = () => db.activityVersion.findMany({
       where: { activity: { courseId: course.id } },
+      orderBy: { id: "asc" },
       include: {
         activity: { select: { stableCode: true } },
-        meetingDetail: true, courseworkDetail: true, assessmentDetail: true, effortParts: true,
+        meetingDetail: true, courseworkDetail: true, assessmentDetail: true, effortParts: { orderBy: { sequence: "asc" } },
       },
     });
     const versions = await readVersions();
@@ -67,7 +208,7 @@ async function main() {
     for (const version of versions) {
       const detail = version.courseworkDetail ?? version.assessmentDetail;
       if (!detail) continue;
-      if (version.activity.stableCode === "ACT-DEMO-WINDOW-PHASES") {
+      if (version.activity.stableCode === "ACT-OPEN-PRACTICE") {
         assert.equal(effectiveEffort(detail, null), null);
         assert.equal(version.effortParts.length, 0);
         continue;
@@ -96,61 +237,39 @@ async function main() {
       assert.equal(term.endDate.toISOString().slice(0, 10), semester.endDate.toISOString().slice(0, 10));
       assert.equal(term.status, semester.inProgress ? "active" : "planned");
       assert.ok(term.calendarSlots.length > 20);
-      assert.equal(term.meetingPatterns.length, 1);
+      assert.equal(term.meetingPatterns.length, 2);
     }
     // The current Term is populated. The next Term has its calendar only.
     const currentTerm = termFor(current.code);
     assert.equal(currentTerm.learningModules.length, course.learningModules.length);
     assert.equal(currentTerm.activities.length, course.activities.length);
     assert.ok(currentTerm.activities.length > 0);
-    const milestones = await db.termActivityMilestone.findMany({
-      where: { sourceTemplateId: { not: null }, termActivityRevision: { termActivity: { termId: currentTerm.id } } },
-    });
-    assert.equal(milestones.length, 4);
-    assert.equal(milestones.filter((row) => row.anchorPolicy === "follow_activity" && row.linkedTermActivityId).length, 4);
-    // The unlinked demo template has nothing to follow, so adoption creates no milestone for it.
-    assert.equal(milestones.filter((row) => row.anchorPolicy === "standalone").length, 0);
-    assert.ok(milestones.every((row) => row.occursAt === null && row.sourceTemplateId && row.timeZone === "UTC"));
+        assert.notEqual(currentTerm.institutionId, priorInstitution.id);
+    await checkSchedule(db, currentTerm.id, ["2026-12-10", "2026-12-11"]);
     const workExamples = await db.termActivity.findMany({
-      where: { termId: currentTerm.id, activity: { stableCode: { startsWith: "ACT-DEMO-WINDOW-" } } },
-      include: {
-        activity: true,
-        plannedRevision: {
-          include: {
-            milestones: true, courseworkDetail: true, assessmentDetail: true,
-            baseActivityVersion: { include: { courseworkDetail: true, assessmentDetail: true } },
-          },
-        },
-      },
+      where: { termId: currentTerm.id, activity: { stableCode: { in: [
+        "ACT-TEAM-PROJECT", "ACT-FINAL-PROJECT", "ACT-CHECK-01", "ACT-OPEN-PRACTICE", "ACT-PREP-07",
+      ] } } },
+      include: { activity: true, plannedRevision: { include: { milestones: true } } },
     });
-    const exampleRevision = (code: string) => {
-      const example = workExamples.find((row) => row.activity.stableCode === `ACT-DEMO-WINDOW-${code}`);
-      assert.ok(example?.plannedRevision);
-      return example.plannedRevision;
+    const workMilestones = (code: string) => workExamples.find(row => row.activity.stableCode === code)!.plannedRevision!.milestones;
+    const windowFor = (code: string) => {
+      const dates = new Map(workMilestones(code).map(row => [row.role, row.occursAt!.getTime()]));
+      return { release: dates.get("release")!, phase: dates.get("phase_release"), due: dates.get("due")! };
     };
-    const exampleDates = (code: string) => {
-      return Object.fromEntries(exampleRevision(code).milestones.map((row) => [row.role, row.occursAt?.toISOString().slice(0, 10)]));
-    };
-    assert.deepEqual(exampleDates("PROJECT"), { release: "2026-09-03", due: "2026-09-10" });
-    assert.deepEqual(exampleDates("PHASES"), { release: "2026-09-02", phase_release: "2026-09-03", due: "2026-09-04" });
-    assert.deepEqual(exampleDates("DUE"), { due: "2026-09-04" });
-    assert.deepEqual(exampleDates("OPEN"), { release: "2026-09-04" });
-    const exampleEffort = (code: string) => {
-      const revision = exampleRevision(code);
-      const base = revision.baseActivityVersion;
-      return effectiveEffort(base.courseworkDetail ?? base.assessmentDetail, revision.courseworkDetail ?? revision.assessmentDetail);
-    };
-    assert.deepEqual(exampleEffort("PROJECT"), { minMinutes: 60, maxMinutes: 120 });
-    assert.equal(exampleEffort("PHASES"), null);
-    assert.deepEqual(exampleEffort("DUE"), { minMinutes: 30, maxMinutes: 45 });
-    const projectDates = exampleDates("PROJECT");
-    const phasesDates = exampleDates("PHASES");
-    assert.ok(projectDates.release! <= phasesDates.due! && phasesDates.release! <= projectDates.due!);
+    const team = windowFor("ACT-TEAM-PROJECT");
+    const final = windowFor("ACT-FINAL-PROJECT");
+    const prep = windowFor("ACT-PREP-07");
+    assert.ok(team.due - team.release >= 7 * 86_400_000);
+    assert.ok(team.release < team.phase! && team.phase! < team.due);
+    assert.ok(final.release < final.phase! && final.phase! < final.due);
+    assert.ok(team.release < prep.due && prep.release < team.due);
+    assert.deepEqual(workMilestones("ACT-CHECK-01").map(row => [row.role, row.occursAt?.toISOString()]),
+      [["due", "2026-09-08T21:00:00.000Z"]]);
+    assert.deepEqual(workMilestones("ACT-OPEN-PRACTICE").map(row => row.role), ["release"]);
     const datingInput = { instructorId: owner.id, termId: currentTerm.id };
-    const placementInput = { ...datingInput, now: () => currentTerm.startDate, defaultMeetingTime: { startTimeLocal: "10:00", endTimeLocal: "10:50", timeZone: "UTC" } };
-    const placement = await previewMeetingPlacement(db, placementInput);
-    await applyMeetingPlacement(db, { ...placementInput, previewToken: placement.previewToken });
-    const placedActivityId = placement.placements[0].termActivityId;
+    const placedActivityId = currentTerm.activities.find(activity =>
+      versions.some(version => version.id === activity.plannedActivityVersionId && version.meetingDetail))!.id;
     const readPlaced = () => db.termActivity.findUniqueOrThrow({
       where: { id: placedActivityId },
       include: { plannedRevision: { include: { meetingDetail: true } } },
@@ -279,8 +398,15 @@ async function main() {
     } catch (error) { if (error !== calendarRegressionDone) throw error; }
     console.log("Postgres calendar regression: Lab-only reapply preserves Lecture slots and both meeting links; referenced-date removal conflicts (HTTP 409) without writes; superseded and delivered-canceled references release slots and preserve startsAt passed");
 
+    // Restore one original undated adoption revision as a focused dating fixture.
+    const datingFixture = workExamples.find(row => row.activity.stableCode === "ACT-CHECK-01")!;
+    const undatedRevision = await db.termActivityRevision.findFirstOrThrow({
+      where: { termActivityId: datingFixture.id, revision: 1 }, include: { milestones: true },
+    });
+    assert.deepEqual(undatedRevision.milestones.map(row => row.occursAt), [null]);
+    await db.termActivity.update({ where: { id: datingFixture.id }, data: { plannedRevisionId: undatedRevision.id } });
     const dating = await previewMilestoneDating(db, datingInput);
-    assert.equal(dating.dates.length, 4);
+    assert.equal(dating.dates.length, 1);
     assert.equal(dating.creates.length, 0);
     const datingState = () => db.termActivity.findMany({
       where: { termId: currentTerm.id }, orderBy: { id: "asc" },
@@ -292,7 +418,38 @@ async function main() {
     const beforeStale = await datingState();
     await assert.rejects(applyMilestoneDating(db, { ...datingInput, previewToken: "stale" }), { name: "ConcurrencyConflictError" });
     assert.deepEqual(await datingState(), beforeStale);
-    const changedActivity = beforeStale.find(row => row.plannedRevisionId && row.revisions.some(revision => revision.milestones.some(milestone => milestone.sourceTemplateId)))!;
+    const secondFixture = await db.termActivity.findFirstOrThrow({
+      where: { termId: currentTerm.id, activity: { stableCode: "ACT-CHECK-02" } },
+    });
+    const secondUndated = await db.termActivityRevision.findFirstOrThrow({
+      where: { termActivityId: secondFixture.id, revision: 1 },
+    });
+    await db.termActivity.update({ where: { id: secondFixture.id }, data: { plannedRevisionId: secondUndated.id } });
+    const batchPreview = await previewMilestoneDating(db, datingInput);
+    assert.deepEqual(new Set(batchPreview.dates.map(date => date.termActivityId)), new Set([datingFixture.id, secondFixture.id]));
+    const beforePointerRace = await datingState();
+    let changedPointers = 0;
+    const racingDb = {
+      $transaction: <T>(fn: (tx: Prisma.TransactionClient) => Promise<T>) => db.$transaction(tx => fn(new Proxy(tx, {
+        get(target, key, receiver) {
+          if (key !== "$executeRaw") return Reflect.get(target, key, receiver);
+          return async (query: Prisma.Sql) => {
+            // Change one of the two pointers after the service rereads both.
+            await tx.termActivity.update({ where: { id: secondFixture.id }, data: { plannedRevisionId: null } });
+            changedPointers = await tx.$executeRaw(query);
+            return changedPointers;
+          };
+        },
+      })), { timeout: 30_000 }),
+    };
+    await assert.rejects(applyMilestoneDating(racingDb, { ...datingInput, previewToken: batchPreview.previewToken }),
+      { name: "ConcurrencyConflictError" });
+    assert.equal(changedPointers, 1);
+    assert.deepEqual(await datingState(), beforePointerRace);
+    await db.termActivity.update({ where: { id: secondFixture.id }, data: { plannedRevisionId: secondFixture.plannedRevisionId } });
+    console.log("Postgres milestone dating: a partial pointer update rolls back both revision snapshots and pointers");
+
+    const changedActivity = beforeStale.find(row => row.id === datingFixture.id)!;
     await db.termActivity.update({ where: { id: changedActivity.id }, data: { plannedRevisionId: null } });
     const afterConcurrentChange = await datingState();
     await assert.rejects(applyMilestoneDating(db, { ...datingInput, previewToken: dating.previewToken }), { name: "ConcurrencyConflictError" });
@@ -317,21 +474,17 @@ async function main() {
     const dated = await applyMilestoneDating(db, { ...datingInput, previewToken: dating.previewToken });
     assert.equal(dated.datedCount, dating.dates.length);
     assert.equal(dated.createdCount, dating.creates.length);
-    const datedRows = await db.termActivity.findMany({ where: { termId: currentTerm.id }, include: { plannedRevision: { include: { milestones: true } } } });
-    // Fall starts on Wednesday September 2; the two meetings use Wednesday and Friday.
-    const expectedInstants = {
-      "Practice opens": "2026-09-02T10:00:00.000Z",
-      "Practice due": "2026-09-09T17:00:00.000Z",
-      "Model check opens": "2026-09-04T10:00:00.000Z",
-      "Model check due": "2026-09-11T17:00:00.000Z",
-    };
-    assert.deepEqual(Object.fromEntries(datedRows.flatMap(row => row.plannedRevision?.milestones ?? []).filter(m => m.sourceTemplateId).map(m => [m.label, m.occursAt?.toISOString()])), expectedInstants);
+    const datedFixture = await db.termActivity.findUniqueOrThrow({
+      where: { id: datingFixture.id }, include: { plannedRevision: { include: { milestones: true } } },
+    });
+    assert.deepEqual(datedFixture.plannedRevision!.milestones.map(row => row.occursAt),
+      workMilestones("ACT-CHECK-01").map(row => row.occursAt));
     const repeatedDating = await previewMilestoneDating(db, datingInput);
-    assert.equal(repeatedDating.alreadyDatedCount, 11);
+    assert.equal(repeatedDating.dates.length, 0);
     const revisionCount = await db.termActivityRevision.count({ where: { termActivity: { termId: currentTerm.id } } });
     assert.deepEqual(await applyMilestoneDating(db, { ...datingInput, previewToken: repeatedDating.previewToken }), { kind: "applied", datedCount: 0, createdCount: 0 });
     assert.equal(await db.termActivityRevision.count({ where: { termActivity: { termId: currentTerm.id } } }), revisionCount);
-    console.log("Postgres milestone dating: four expected instants, matching preview/apply counts, repeat apply without writes passed");
+    console.log("Postgres milestone dating: expected instant, matching preview/apply counts, repeat apply without writes passed");
     const nextTerm = termFor(next.code);
     assert.equal(nextTerm.learningModules.length, 0);
     assert.equal(nextTerm.activities.length, 0);
@@ -364,7 +517,7 @@ async function main() {
       [...new Set([current.code, next.code, laterCurrent.code, laterNext.code])].sort(),
     );
     assert.ok(laterTerms.find((term) => term.code === laterCurrent.code)!.activities.length > 0);
-    assert.equal(await db.course.count({ where: { instructorId: owner.id } }), 1);
+    assert.equal(await db.course.count({ where: { instructorId: owner.id } }), 2);
     const otherAfter = await readOtherInstructor();
     assert.deepEqual(otherAfter, otherBefore);
     assert.equal(await db.activityType.count({ where: { instructorId: other.id } }), otherTypesBefore);

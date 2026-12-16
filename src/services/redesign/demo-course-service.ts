@@ -1,18 +1,19 @@
-import type { Prisma } from "@prisma/client";
 import { seedDemoEffort } from "./demo-effort";
-import { ExemplarImportService, genericDemoExemplarSnapshot } from "./exemplar-import-service";
+import { ExemplarImportService } from "./exemplar-import-service";
+import { demoMeetingPatterns, demoTimeZone, genericDemoExemplarSnapshot } from "./demo-exemplar-content";
+import { applyMeetingPlacement, previewMeetingPlacement } from "./meeting-placement-service";
+import { applyMilestoneDating, previewMilestoneDating } from "./milestone-dating-service";
 import { createAcademicCalendarVersion, previewTermCalendar, applyTermCalendar } from "./academic-calendar-service";
 import { createAcademicCalendar, createInstitution } from "./course-service";
 import { DomainInvariantError } from "./errors";
-import { adoptLearningModuleForTerm } from "./offering-service";
+import { adoptLearningModulesForTerm } from "./offering-service";
 import { applyTermActivityAdoption, previewTermActivityAdoption } from "./term-activity-service";
-import { createTerm } from "./term-service";
 import type { RedesignDb, RedesignTx } from "./types";
 
-const DEMO_KEY = "generic-demo-v1";
+const DEMO_KEY = "generic-demo-v2";
 
 const DAY_MS = 86_400_000;
-const MEETING_DAYS = ["monday", "wednesday", "friday"];
+
 
 export type DemoSemester = {
   season: "Spring" | "Fall";
@@ -69,6 +70,49 @@ export function demoSemesters(today: Date): [DemoSemester, DemoSemester] {
   return [current, next];
 }
 
+export function demoCalendarEvents(academicYear: string) {
+  const [fall, spring] = academicYear.split("-").map(Number);
+  const holiday = (label: string, date: Date) => ({ eventType: "holiday" as const, label, startsOn: date, endsOn: date });
+  const recess = (label: string, date: Date, days: number) => ({
+    eventType: "break_day" as const, label, startsOn: date, endsOn: new Date(date.getTime() + (days - 1) * DAY_MS),
+  });
+  const novemberHoliday = onOrAfter(new Date(Date.UTC(fall, 10, 22)), 4);
+  return [
+    holiday("September Holiday", onOrAfter(new Date(Date.UTC(fall, 8, 1)), 1)),
+    holiday("November Observance", new Date(Date.UTC(fall, 10, 11))),
+    holiday("Late-November Holiday", novemberHoliday),
+    recess("Fall Recess", new Date(novemberHoliday.getTime() + DAY_MS), 2),
+    holiday("January Holiday", onOrAfter(new Date(Date.UTC(spring, 0, 15)), 1)),
+    holiday("February Holiday", onOrAfter(new Date(Date.UTC(spring, 1, 15)), 1)),
+    recess("Spring Recess", onOrAfter(new Date(Date.UTC(spring, 2, 8)), 1), 7),
+  ];
+}
+
+async function readDemoPatterns(context: DemoTermContext) {
+  const types: { activityTypeVersionId: string; activityTypeVersion: { label: string } }[] =
+    await context.tx.courseActivityTypeVersion.findMany({
+      where: { courseId: context.courseId, activityTypeVersion: { activityType: { behaviorFamily: "meeting" } } },
+      select: { activityTypeVersionId: true, activityTypeVersion: { select: { label: true } } },
+      orderBy: { activityTypeVersionId: "asc" },
+    });
+  // Earlier default seeds can still add missing Terms using their single meeting type.
+  const legacy = types.find(type => type.activityTypeVersion.label === "Class Meeting");
+  const full = demoMeetingPatterns.every(pattern => types.some(type => type.activityTypeVersion.label === pattern.label));
+  if (!full && legacy) return {
+    full, patterns: [{
+      key: "lecture", activityTypeVersionId: legacy.activityTypeVersionId, label: "Class Meeting",
+      days: ["monday", "wednesday", "friday"], start: "10:00", end: "10:50", timeZone: "UTC",
+    }],
+  };
+  if (!full) throw new DomainInvariantError("Demo Course is missing a meeting Activity Type");
+  return {
+    full, patterns: demoMeetingPatterns.map(pattern => ({
+      ...pattern, timeZone: demoTimeZone,
+      activityTypeVersionId: types.find(type => type.activityTypeVersion.label === pattern.label)!.activityTypeVersionId,
+    })),
+  };
+}
+
 type DemoTermContext = {
   tx: RedesignTx;
   nestedDb: RedesignDb;
@@ -81,13 +125,14 @@ type DemoTermContext = {
  * Creates the Term for `semester` unless the Course already has a Term with
  * that code. Returns the new Term's id, or null when the Term exists.
  */
-async function ensureDemoTerm(context: DemoTermContext, semester: DemoSemester): Promise<string | null> {
+async function ensureDemoTerm(context: DemoTermContext, semester: DemoSemester, getSchedule: () => ReturnType<typeof readDemoPatterns>): Promise<string | null> {
   const { tx, nestedDb, instructorId, courseId, institutionId } = context;
   const existing = await tx.term.findUnique({
     where: { courseId_code: { courseId, code: semester.code } },
     select: { id: true },
   });
   if (existing) return null;
+  const { full, patterns } = await getSchedule();
 
   // One Academic Calendar serves both semesters of an academic year.
   let calendar = await tx.academicCalendar.findFirst({
@@ -114,42 +159,35 @@ async function ensureDemoTerm(context: DemoTermContext, semester: DemoSemester):
       academicCalendarId: calendar.id,
       name: calendar.name,
       academicYear: semester.academicYear,
+      events: full ? demoCalendarEvents(semester.academicYear) : [],
     }));
   }
 
-  const term = await createTerm(nestedDb, {
-    instructorId,
-    courseId,
-    institutionId,
-    academicCalendarId: calendar.id,
-    code: semester.code,
-    name: semester.name,
-    startDate: semester.startDate,
-    endDate: semester.endDate,
-    meetingPattern: { roles: [{ roleKey: "lecture", label: "Class Meeting", sessionType: "lecture", days: MEETING_DAYS }] },
-  });
-  await tx.term.update({
-    where: { id: term.id },
-    data: { academicCalendarVersionId: version.id, status: semester.inProgress ? "active" : "planned" },
+  // The demo controls the Course, calendar and date rules. Create the row
+  // first so the modern calendar service can materialize holiday-aware slots.
+  const term = await tx.term.create({
+    data: {
+      courseId, institutionId, academicCalendarId: calendar.id, academicCalendarVersionId: version.id,
+      code: semester.code, name: semester.name, startDate: semester.startDate, endDate: semester.endDate,
+      status: semester.inProgress ? "active" : "planned",
+      meetingPattern: { roles: patterns.map(({ key, label, days }) => ({
+        roleKey: key, label, sessionType: key, days,
+      })) },
+    },
+    select: { id: true },
   });
 
-  const meetingType = await tx.courseActivityTypeVersion.findFirst({
-    where: { courseId, activityTypeVersion: { activityType: { behaviorFamily: "meeting" } } },
-    select: { activityTypeVersionId: true },
-  });
-  if (!meetingType) throw new DomainInvariantError("Demo Course has no meeting Activity Type");
-  const meetingPatterns = [{
-    activityTypeVersionId: meetingType.activityTypeVersionId,
-    label: "Class Meeting",
-    daysOfWeek: MEETING_DAYS,
-    startTimeLocal: "10:00",
-    endTimeLocal: "10:50",
-    timeZone: "UTC",
+  const meetingPatterns = patterns.map(({ activityTypeVersionId, label, days, start, end, timeZone }) => ({
+    activityTypeVersionId, label, daysOfWeek: days, startTimeLocal: start, endTimeLocal: end, timeZone,
     startsOn: semester.startDate.toISOString().slice(0, 10),
     endsOn: semester.endDate.toISOString().slice(0, 10),
-  }];
+  }));
   const calendarPreview = await previewTermCalendar(nestedDb, { instructorId, termId: term.id, meetingPatterns });
-  if (calendarPreview.conflicts.length > 0) throw new DomainInvariantError("Demo Term calendar has conflicts");
+  // A recurring pattern still spans holidays and recess. Calendar apply keeps
+  // those blocked slots, and the placement service skips them.
+  if (calendarPreview.conflicts.some((conflict: { code: string }) => conflict.code !== "meeting_day_blocked")) {
+    throw new DomainInvariantError("Demo Term calendar has conflicts");
+  }
   await applyTermCalendar(nestedDb, {
     instructorId, termId: term.id, meetingPatterns,
     previewToken: calendarPreview.previewToken,
@@ -170,23 +208,18 @@ async function adoptDemoCourseContent(context: DemoTermContext, termId: string, 
     select: { id: true, currentVersionId: true },
     orderBy: { stableCode: "asc" },
   });
-  const learningModuleVersionSelections = [];
-  let sequence = 0;
-  for (const learningModule of modules) {
+  const selections = modules.flatMap(learningModule => {
     if (!learningModule.currentVersionId) {
       if (requireEveryModule) throw new DomainInvariantError("Demo Learning Module has no current version");
-      continue;
+      return [];
     }
-    sequence += 1;
-    const offering = await adoptLearningModuleForTerm(nestedDb, {
-      instructorId, termId, learningModuleId: learningModule.id,
-      learningModuleVersionId: learningModule.currentVersionId, sequence,
-    });
-    learningModuleVersionSelections.push({
-      termLearningModuleId: offering.id, learningModuleVersionId: learningModule.currentVersionId,
-    });
-  }
-  if (learningModuleVersionSelections.length === 0) return;
+    return [{ learningModuleId: learningModule.id, learningModuleVersionId: learningModule.currentVersionId }];
+  }).map((selection, index) => ({ ...selection, sequence: index + 1 }));
+  if (selections.length === 0) return;
+  const offerings = await adoptLearningModulesForTerm(nestedDb, { instructorId, termId, selections });
+  const learningModuleVersionSelections = offerings.map(offering => ({
+    termLearningModuleId: offering.id, learningModuleVersionId: offering.learningModuleVersionId,
+  }));
   const adoption = { instructorId, termId, learningModuleVersionSelections, crossCuttingSelections: [] };
   const adoptionPreview = await previewTermActivityAdoption(nestedDb, adoption);
   await applyTermActivityAdoption(nestedDb, {
@@ -196,47 +229,22 @@ async function adoptDemoCourseContent(context: DemoTermContext, termId: string, 
   });
 }
 
-// These examples use Term dates so they are visible before meeting placement.
-const DEMO_WORK_MILESTONES = {
-  "ACT-DEMO-WINDOW-PROJECT": [
-    { role: "release", label: "Project opens", day: 1, hour: 10 },
-    { role: "due", label: "Project due", day: 8, hour: 17 },
-  ],
-  "ACT-DEMO-WINDOW-PHASES": [
-    { role: "release", label: "Inspection opens", day: 0, hour: 10 },
-    { role: "phase_release", label: "Cleaning opens", day: 1, hour: 10 },
-    { role: "due", label: "Clean table due", day: 2, hour: 17 },
-  ],
-  "ACT-DEMO-WINDOW-DUE": [
-    { role: "due", label: "Table reading due", day: 2, hour: 17 },
-  ],
-  "ACT-DEMO-WINDOW-OPEN": [
-    { role: "release", label: "Practice opens", day: 2, hour: 10 },
-  ],
-} satisfies Record<string, { role: Prisma.TermActivityMilestoneCreateManyInput["role"]; label: string; day: number; hour: number }[]>;
-
-async function seedDemoWorkWindows(tx: RedesignTx, termId: string, startDate: Date) {
-  const activities: { plannedRevisionId: string | null; activity: { stableCode: string } }[] =
-    await tx.termActivity.findMany({
-      where: { termId, activity: { stableCode: { in: Object.keys(DEMO_WORK_MILESTONES) } } },
-      select: { plannedRevisionId: true, activity: { select: { stableCode: true } } },
-    });
-  const data: Prisma.TermActivityMilestoneCreateManyInput[] = [];
-  for (const { plannedRevisionId, activity } of activities) {
-    if (!plannedRevisionId) continue;
-    const milestones = DEMO_WORK_MILESTONES[activity.stableCode as keyof typeof DEMO_WORK_MILESTONES];
-    for (const { role, label, day, hour } of milestones) {
-      data.push({
-        termActivityRevisionId: plannedRevisionId,
-        role,
-        label,
-        occursAt: new Date(startDate.getTime() + day * DAY_MS + hour * 3_600_000),
-        timeZone: "UTC",
-        anchorPolicy: "fixed_instant",
-      });
-    }
+async function scheduleDemoActivities(context: DemoTermContext, semester: DemoSemester, termId: string, requireEveryModule: boolean) {
+  const { nestedDb, instructorId } = context;
+  const datingInput = { instructorId, termId };
+  // Populate the whole plan even when the semester is already in progress.
+  const placementInput = { ...datingInput, defaultMeetingTime: null, now: () => semester.startDate };
+  const placement = await previewMeetingPlacement(nestedDb, placementInput);
+  if (requireEveryModule && placement.unplacedMeetings.length) {
+    throw new DomainInvariantError("Demo Term does not have enough class days for its meetings");
   }
-  if (data.length > 0) await tx.termActivityMilestone.createMany({ data });
+  if (placement.placements.length) {
+    await applyMeetingPlacement(nestedDb, { ...placementInput, previewToken: placement.previewToken });
+  }
+  const dating = await previewMilestoneDating(nestedDb, datingInput);
+  if (dating.dates.length || dating.creates.length) {
+    await applyMilestoneDating(nestedDb, { ...datingInput, previewToken: dating.previewToken });
+  }
 }
 
 /**
@@ -255,12 +263,14 @@ export async function ensureDemoTerms(
   const [current, next] = demoSemesters(input.today);
   // The current Term is populated so pacing views have content. The next Term
   // has its calendar only, so adoption is still there for the instructor to do.
-  const currentTermId = await ensureDemoTerm(context, current);
+  let schedule: ReturnType<typeof readDemoPatterns> | undefined;
+  const getSchedule = () => schedule ??= readDemoPatterns(context);
+  const currentTermId = await ensureDemoTerm(context, current, getSchedule);
   if (currentTermId) {
     await adoptDemoCourseContent(context, currentTermId, input.requireEveryModule);
-    await seedDemoWorkWindows(tx, currentTermId, current.startDate);
+    if ((await getSchedule()).full) await scheduleDemoActivities(context, current, currentTermId, input.requireEveryModule);
   }
-  await ensureDemoTerm(context, next);
+  await ensureDemoTerm(context, next, getSchedule);
 }
 
 export async function loadDemoCourse(
@@ -274,7 +284,7 @@ export async function loadDemoCourse(
     // the new Course if its exemplar import fails.
     await tx.$queryRaw`SELECT id FROM instructors WHERE id = ${instructorId}::uuid FOR UPDATE`;
     const nestedDb: RedesignDb = { $transaction: async (fn) => fn(tx) };
-    const institutionName = `Demo Institution (${instructorId})`;
+    const institutionName = `Demo Institution v2 (${instructorId})`;
     const existing = await tx.course.findUnique({
       where: { instructorId_demoKey: { instructorId, demoKey: DEMO_KEY } },
       select: { id: true },

@@ -1,3 +1,6 @@
+import type { TermLearningModule } from "@prisma/client";
+import { randomUUID } from "node:crypto";
+import { batches, createInBatches } from "./db-batches";
 import { ConcurrencyConflictError, DomainInvariantError } from "./errors";
 import {
   getOwnedTermForInstructor,
@@ -13,45 +16,66 @@ function assertWritableTerm(status: "planned" | "active" | "closed") {
   }
 }
 
+type ModuleAdoption = {
+  learningModuleId: string;
+  learningModuleVersionId: string;
+  sequence: number;
+  notes?: string | null;
+};
+
 export async function adoptLearningModuleForTerm(
   db: RedesignDb,
-  input: {
-    instructorId: string;
-    termId: string;
-    learningModuleId: string;
-    learningModuleVersionId: string;
-    sequence: number;
-    notes?: string | null;
-  },
+  input: ModuleAdoption & { instructorId: string; termId: string },
+) {
+  const [offering] = await adoptLearningModulesForTerm(db, {
+    instructorId: input.instructorId, termId: input.termId, selections: [input],
+  });
+  return offering;
+}
+
+export async function adoptLearningModulesForTerm(
+  db: RedesignDb,
+  input: { instructorId: string; termId: string; selections: readonly ModuleAdoption[] },
 ) {
   return db.$transaction(async (tx) => {
-    const [term, learningModule, version] = await Promise.all([
-      getOwnedTermForInstructor(tx, input.instructorId, input.termId),
-      tx.learningModule.findUnique({ where: { id: input.learningModuleId } }),
-      tx.learningModuleVersion.findUnique({
-        where: { id_learningModuleId: {
-          id: input.learningModuleVersionId,
-          learningModuleId: input.learningModuleId,
-        } },
-      }),
-    ]);
-
-    if (!term || !learningModule || !version) {
-      throw new DomainInvariantError("Term, Learning Module, or version not found");
+    const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+    const moduleCourses = new Map<string, string>();
+    for (const ids of batches([...new Set(input.selections.map(selection => selection.learningModuleId))])) {
+      const rows: { id: string; courseId: string }[] = await tx.learningModule.findMany({
+        where: { id: { in: ids } }, select: { id: true, courseId: true },
+      });
+      for (const row of rows) moduleCourses.set(row.id, row.courseId);
     }
-    assertWritableTerm(term.status);
-    assertSameCourse(term.courseId, learningModule.courseId, "Term Learning Module adoption");
+    const versionModules = new Map<string, string>();
+    for (const ids of batches([...new Set(input.selections.map(selection => selection.learningModuleVersionId))])) {
+      const rows: { id: string; learningModuleId: string }[] = await tx.learningModuleVersion.findMany({
+        where: { id: { in: ids } }, select: { id: true, learningModuleId: true },
+      });
+      for (const row of rows) versionModules.set(row.id, row.learningModuleId);
+    }
 
-    return tx.termLearningModule.create({
-      data: {
-        termId: term.id,
-        learningModuleId: learningModule.id,
-        learningModuleVersionId: version.id,
-        courseId: term.courseId,
-        sequence: input.sequence,
-        notes: input.notes ?? null,
-      },
+    const data = input.selections.map(selection => {
+      const learningModuleId = selection.learningModuleId.toLowerCase();
+      const learningModuleVersionId = selection.learningModuleVersionId.toLowerCase();
+      const courseId = moduleCourses.get(learningModuleId);
+      if (!courseId || versionModules.get(learningModuleVersionId) !== learningModuleId) {
+        throw new DomainInvariantError("Term, Learning Module, or version not found");
+      }
+      assertWritableTerm(term.status);
+      assertSameCourse(term.courseId, courseId, "Term Learning Module adoption");
+      return {
+        id: randomUUID(), termId: term.id, courseId: term.courseId,
+        learningModuleId, learningModuleVersionId,
+        sequence: selection.sequence, notes: selection.notes ?? null,
+      };
     });
+    await createInBatches(tx.termLearningModule, data);
+    const saved = new Map<string, TermLearningModule>();
+    for (const ids of batches(data.map(row => row.id))) {
+      const rows: TermLearningModule[] = await tx.termLearningModule.findMany({ where: { id: { in: ids } } });
+      for (const row of rows) saved.set(row.id, row);
+    }
+    return data.map(row => saved.get(row.id)!);
   });
 }
 

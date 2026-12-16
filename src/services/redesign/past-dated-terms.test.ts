@@ -48,33 +48,39 @@ describe.each(["mid-flight", "back-test"] as const)("past-dated Term services: %
         }),
         findUnique: async () => createdTerm,
       },
-      activityVersion: { findUnique: async ({ where }: any) => ({
-        id: where.id, activityId: where.id, activity: { id: where.id, courseId: request.courseId, course: { instructorId: "instructor-1" } },
-        title: where.id, summary: null, activityTypeVersionId: "meeting-type",
+      activityVersion: { findMany: async ({ where }: any) => where.id.in.map((id: string) => ({
+        id, activityId: id, activity: { id, courseId: request.courseId, course: { instructorId: "instructor-1" } },
+        title: id, summary: null, activityTypeVersionId: "meeting-type",
         activityTypeVersion: { label: "Lecture", activityType: { instructorId: "instructor-1" } },
         meetingDetail: { modality: "in_person" }, topicActions: [],
-      }) },
-      courseActivityTypeVersion: { findUnique: async () => ({ courseId: request.courseId }) },
+      })) },
+      courseActivityTypeVersion: { findMany: async () => [{ activityTypeVersionId: "meeting-type" }] },
       termActivity: {
         count: async () => activities.length,
-        create: async ({ data }: any) => {
-          const row = { id: `adopted-${activities.length}`, archivedAt: null, plannedRevisionId: null, deliveredRevisionId: null, ...data };
-          activities.push(row); return row;
+        createMany: async ({ data }: any) => {
+          activities.push(...data.map((row: any) => ({
+            archivedAt: null, plannedRevisionId: null, deliveredRevisionId: null, ...row,
+          })));
         },
-        update: async ({ where, data }: any) => Object.assign(activities.find((row) => row.id === where.id), data),
         findMany: async () => activities,
       },
-      termActivityRevision: {
-        create: async ({ data }: any) => {
-          const row = { id: `revision-${revisions.length}`, createdAt: new Date(), changeReason: null,
-            meetingDetail: null, courseworkDetail: null, assessmentDetail: null, topicActions: [], milestones: [], ...data };
-          revisions.push(row); return row;
-        },
-        findUnique: async ({ where }: any) => revisions.find((row) => row.id === where.id),
+      $executeRaw: async ({ values }: { values: (string | Date)[] }) => {
+        const tuples = values.slice(1);
+        for (let i = 0; i < tuples.length; i += 3) {
+          activities.find(row => row.id === tuples[i]).plannedRevisionId = tuples[i + 2];
+        }
+        return tuples.length / 3;
       },
-      termMeetingActivityRevision: { create: async ({ data }: any) => {
-        revisions.find((row) => row.id === data.termActivityRevisionId).meetingDetail = data;
-        return data;
+      termActivityRevision: {
+        createMany: async ({ data }: any) => {
+          revisions.push(...data.map((row: any) => ({
+            createdAt: new Date(), changeReason: null, meetingDetail: null, courseworkDetail: null,
+            assessmentDetail: null, topicActions: [], milestones: [], ...row,
+          })));
+        },
+      },
+      termMeetingActivityRevision: { createMany: async ({ data }: any) => {
+        for (const detail of data) revisions.find(row => row.id === detail.termActivityRevisionId).meetingDetail = detail;
       } },
       calendarSlot: { create: async ({ data }: any) => { slots.push(data); return data; } },
     });
