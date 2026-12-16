@@ -9,5 +9,7 @@ export default async function TermPage({
   searchParams: Promise<{ step?: string | string[] }>;
 }) {
   const [{ id }, { step }] = await Promise.all([params, searchParams]);
-  return <TermWorkspacePage key={id} termId={id} step={parseTermStep(step)} />;
+  const parsedStep = parseTermStep(step);
+  // A new step on the same Term starts fresh, so its panel opens.
+  return <TermWorkspacePage key={`${id}:${parsedStep ?? ""}`} termId={id} step={parsedStep} />;
 }

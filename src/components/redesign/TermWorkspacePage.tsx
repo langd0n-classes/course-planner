@@ -626,9 +626,16 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         <button type="button" aria-expanded={showEditCalendar} aria-controls="edit-calendar-panel" className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-sky-800 sm:w-auto" onClick={() => setShowEditCalendar((open) => !open)}>Edit calendar</button>
         {showEditCalendar ? <div id="edit-calendar-panel"><EditCalendarPanel term={term} onApplied={async () => { setShowEditCalendar(false); await loadWorkspace(); }} onReload={async () => { await loadWorkspace(); }} /></div> : null}
       </section> : null}
-      {term.status !== "closed" && datingCount > 0 ? <section id="term-step-milestones" tabIndex={-1} aria-label="Milestone dating" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <p className="text-sm text-slate-700">{datingCount} milestone(s) ready to date or create.</p>
-        <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => { setDatingAnnouncement(""); setShowDateMilestones(true); }}>Date milestones</button>
+      {step === "class-days" && term.status !== "closed" && !term.academicCalendarVersionId ? (
+        <p id="term-step-class-days" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-700 shadow-sm">
+          This Term does not use an Institution calendar, so its class days cannot be changed here. Create a Term from an Institution calendar to set class days.
+        </p>
+      ) : null}
+      {term.status !== "closed" && (datingCount > 0 || calendarModel.undatedMilestones.length > 0) ? <section id="term-step-milestones" tabIndex={-1} aria-label="Milestone dating" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <p className="text-sm text-slate-700">{datingCount > 0
+          ? `${datingCount} milestone(s) ready to date or create.`
+          : `${calendarModel.undatedMilestones.length} milestone(s) without a date. None can be dated from the calendar yet.`}</p>
+        <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => { setDatingAnnouncement(""); setShowDateMilestones(true); }}>{datingCount > 0 ? "Date milestones" : "Show the reasons"}</button>
         {showDateMilestones ? <>
           <button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => setShowDateMilestones(false)}>Close milestone dating</button>
           <DateMilestonesPanel termId={termId} timeZone={term?.meetingPatterns?.[0]?.timeZone ?? null} onApplied={async (count) => { setShowDateMilestones(false); await loadWorkspace(); setDatingAnnouncement(`${count} milestone(s) dated or created.`); }} />
@@ -934,7 +941,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           ) : null}
         </div>
 
-        {showAdoptPanel ? (
+        {showAdoptPanel && term.status !== "closed" ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <AdoptLearningModulePanel
               termId={term.id}
@@ -952,7 +959,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         ) : null}
 
         {term.status !== "closed" && moduleWorkspaces.length > 0 ? (
-          <div id="term-step-activities" tabIndex={-1} className="scroll-mt-4">
+          <div id="term-step-activities" role="group" aria-label="Activity adoption" tabIndex={-1} className="scroll-mt-4">
             <ActivityAdoptionPanel
               key={moduleWorkspaces.map((row) => `${row.termLearningModule.id}:${row.termLearningModule.learningModuleVersionId}`).join(",")}
               termId={term.id}
