@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setMockBackend } from "@/lib/redesign-api-client";
-import type { CalendarSlotDto, CourseDto, TermDto, TermMeetingPatternDto } from "@/lib/redesign-contract";
-import { createCourseworkRevisionDetail, createTermActivityMilestone, createMeetingRevisionDetail, createTermActivity, createTermActivityRevision } from "@/lib/redesign-fixtures";
+import type { ArtifactDto, CalendarSlotDto, CourseDto, TermDto, TermMeetingPatternDto } from "@/lib/redesign-contract";
+import { createCourseworkRevisionDetail, createTermActivityMilestone, createMeetingRevisionDetail, createTermActivity, createTermActivityRevision, createTermActivityRevisionTopicAction } from "@/lib/redesign-fixtures";
 import TermCalendar from "./TermCalendar";
 
 const ZONE = "America/New_York";
@@ -63,8 +63,8 @@ function calendarElement(options: { today: string; term?: TermDto; onApplied?: (
       exceptions={[]}
       termActivities={meetings.map((meeting) => meeting.activity)}
       revisionsByTermActivityId={Object.fromEntries(meetings.map((meeting) => [meeting.activity.id, meeting.pair]))}
-      learningModuleLabels={new Map()}
-      topicLabels={new Map()}
+      learningModuleLabels={new Map([["work-module", "Data analysis"]])}
+      topicLabels={new Map([["work-topic", "Sampling"]])}
       onApplied={options.onApplied ?? (async () => {})}
     />
   );
@@ -464,7 +464,7 @@ describe("calendar work windows", () => {
   it("shows a named, clipped bar in Work week and Rolling days", async () => {
     await renderWindows();
     const band = screen.getByRole("region", { name: "Work windows" });
-    const bar = within(band).getByRole("group", { name: "Data project, starts Thu, Feb 5, due Tue, Feb 10" });
+    const bar = within(band).getByRole("button", { name: "Data project · Lecture Continues after Analysis opens, starts Thu, Feb 5, due Tue, Feb 10. Open details." });
     expect(bar.style.gridColumn).toBe("4 / 6");
     expect(within(bar).getByText("Continues after")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
@@ -477,8 +477,10 @@ describe("calendar work windows", () => {
     await renderWindows();
     const list = within(screen.getByRole("region", { name: "Work windows" })).getByRole("list", { name: "Visible work windows" });
     expect(list.classList.contains("md:hidden")).toBe(true);
-    const item = list.firstElementChild;
-    expect(item?.tagName).toBe("LI");
+    const item = within(list).getByRole("listitem");
+    expect(within(item).getByRole("button", {
+      name: "Data project · Lecture Starts Thu, Feb 5 · Due Tue, Feb 10 Continues after this range Analysis opens · Fri, Feb 6. Open details.",
+    })).toBeTruthy();
     expect(item?.textContent).toContain("Data project");
     expect(item?.textContent).toContain("Starts Thu, Feb 5");
     expect(item?.textContent).toContain("Due Tue, Feb 10");
@@ -488,7 +490,9 @@ describe("calendar work windows", () => {
   it("lists the reason for a missing due date and keeps Whole term unchanged", async () => {
     await renderWindows();
     const attention = screen.getByRole("region", { name: "Needs attention" });
-    expect(within(attention).getByText("Draft exercise · No dated due milestone")).toBeTruthy();
+    expect(within(attention).getByRole("button", {
+      name: "Draft exercise · No dated due milestone, starts Thu, Feb 5. Open details.",
+    })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
     expect(screen.queryByRole("region", { name: "Work windows" })).toBeNull();
     expect(within(attention).queryByText(/Draft exercise/)).toBeNull();
@@ -501,8 +505,8 @@ describe("calendar workload", () => {
     const work = (id: string, start: string | null, end: string | null, sized: boolean) => {
       const item = lecture(id, null, "2026-02-05");
       const milestones = [
-        ...(start ? [createTermActivityMilestone({ role: "release", occursAt: start })] : []),
-        ...(end ? [createTermActivityMilestone({ role: "due", occursAt: end })] : []),
+        ...(start ? [createTermActivityMilestone({ id: `${id}-release`, role: "release", occursAt: start })] : []),
+        ...(end ? [createTermActivityMilestone({ id: `${id}-due`, role: "due", occursAt: end })] : []),
       ];
       return {
         ...item,
@@ -540,11 +544,13 @@ describe("calendar workload", () => {
     const first = within(screen.getByRole("region", { name: "Workload for Mon, Feb 2" }));
     expect(first.getByText("1 h 15 min")).toBeTruthy();
     expect(first.getByText("40 min to 1 h 20 min this week · 1 h to 2 h full estimate")).toBeTruthy();
-    expect(first.getByText("Unsized exercise")).toBeTruthy();
+    expect(first.getByRole("button", {
+      name: "Unsized exercise, starts Thu, Feb 5, due Fri, Feb 6. Open details.",
+    })).toBeTruthy();
     expect(first.getByText("Overlapping work", { exact: false })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
     const second = within(screen.getByRole("region", { name: "Workload for Mon, Feb 9" }));
-    expect(second.getByText("Dated quiz")).toBeTruthy();
+    expect(second.getByRole("button", { name: "Dated quiz, due Tue, Feb 10. Open details." })).toBeTruthy();
     expect(screen.getAllByText("Undated assignment")).toHaveLength(1);
   });
 
@@ -554,7 +560,7 @@ describe("calendar workload", () => {
 
     expect(screen.getByRole("button", { name: "Workload" }).getAttribute("aria-pressed")).toBe("false");
     const windows = within(screen.getByRole("region", { name: "Work windows" }));
-    expect(windows.getByRole("group", { name: "Before term, starts Thu, Jan 29, due Fri, Jan 30" })).toBeTruthy();
+    expect(windows.getByRole("button", { name: "Before term · Lecture, starts Thu, Jan 29, due Fri, Jan 30. Open details." })).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Thu, Jan 29" })).getByText("release")).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Fri, Jan 30" })).getByText("due")).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Effort outside this Term" })).toBeNull();
@@ -586,6 +592,20 @@ describe("calendar workload", () => {
     ]);
   });
 
+  it("opens the item from outside-Term effort and restores focus to that button", async () => {
+    await renderWorkload(true);
+    fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
+    const outside = within(screen.getByRole("region", { name: "Effort outside this Term" }));
+    const button = outside.getByRole("button", {
+      name: "Before term, starts Thu, Jan 29, due Fri, Jan 30. Open details.",
+    });
+    fireEvent.click(button);
+    const dialog = within(screen.getByRole("dialog", { name: "Before term" }));
+    expect(dialog.getByText("Planned revision")).toBeTruthy();
+    fireEvent.click(dialog.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(button));
+  });
+
   it("lists all outside effort in Whole term", async () => {
     await renderWorkload(true);
     fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
@@ -610,5 +630,199 @@ describe("calendar workload", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("region", { name: "Wed, Feb 11" })).toBe(day);
     expect(screen.getByRole("button", { name: "Rolling days" }).getAttribute("aria-pressed")).toBe("true");
+  });
+});
+
+describe("opening work details", () => {
+  const milestone = createTermActivityMilestone({
+    id: "due", role: "due", label: "Submit work", occursAt: "2026-02-06T02:00:00Z", timeZone: "America/Los_Angeles",
+  });
+  const undated = createTermActivityMilestone({ id: "review", role: "review", label: "Review draft", occursAt: null });
+  const project = lecture("work", null, "2026-02-05");
+  const planned = {
+    ...project.pair.planned, title: "Planned project",
+    detail: createCourseworkRevisionDetail(),
+  };
+  const delivered = {
+    ...planned, id: "work-d", title: "Delivered project",
+    milestones: [createTermActivityMilestone({ id: "release", role: "release", occursAt: "2026-02-04T15:00:00Z" }), milestone, undated],
+    effectiveEffort: { minMinutes: 60, maxMinutes: 120 },
+  };
+  const work = { activity: { ...project.activity, adoptedLabel: "Project", deliveredRevisionId: delivered.id }, pair: { planned, delivered } };
+
+  it.each(["bar", "rolling", "list", "milestone", "attention", "weekly workload", "undated workload"] as const)(
+    "opens from %s and returns focus",
+    async (surface) => {
+      const revision = {
+        ...delivered,
+        milestones: surface === "attention" ? delivered.milestones.slice(0, 1)
+          : surface === "undated workload" ? [undated] : delivered.milestones,
+      };
+      await renderCalendar({ today: "2026-02-04", meetings: [{ ...work, pair: { planned, delivered: revision } }] });
+      if (surface.includes("workload")) fireEvent.click(screen.getByRole("button", { name: "Workload" }));
+      if (surface === "rolling") fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+      const scope = surface === "list" ? screen.getByRole("list", { name: "Visible work windows" })
+        : screen.getByRole("region", { name: surface === "milestone" ? "Thu, Feb 5"
+          : surface === "attention" ? "Needs attention"
+          : surface === "weekly workload" ? "Workload for Mon, Feb 2"
+          : surface === "undated workload" ? "Term workload without dates" : "Work windows" });
+      const name = {
+        bar: "Delivered project · Project, starts Wed, Feb 4, due Thu, Feb 5. Open details.",
+        rolling: "Delivered project · Project, starts Wed, Feb 4, due Thu, Feb 5. Open details.",
+        list: "Delivered project · Project Starts Wed, Feb 4 · Due Thu, Feb 5. Open details.",
+        milestone: "due · Submit work, Delivered project, Thu, Feb 5. Open details.",
+        attention: "Delivered project · No dated due milestone, starts Wed, Feb 4. Open details.",
+        "weekly workload": "Delivered project, starts Wed, Feb 4, due Thu, Feb 5. Open details.",
+        "undated workload": "Delivered project, no dates. Open details.",
+      }[surface];
+      const button = within(scope).getByRole("button", { name });
+      const rangeLabel = within(screen.getByRole("toolbar", { name: "Calendar controls" })).getByText(/Feb .+2026/).textContent;
+      const view = screen.getAllByRole("button", { pressed: true });
+      for (const keyboard of [false, true]) {
+        if (keyboard) {
+          button.focus();
+          // jsdom does not synthesize the native button click for keyboard activation.
+          fireEvent.keyDown(button, { key: "Enter" });
+          fireEvent.click(button, { detail: 0 });
+        } else {
+          fireEvent.click(button, { detail: 1 });
+        }
+        await act(async () => {});
+        const dialog = within(screen.getByRole("dialog", { name: "Delivered project" }));
+        expect(dialog.getByText("Delivered revision")).toBeTruthy();
+        expect(dialog.getByText("1 h to 2 h")).toBeTruthy();
+        if (revision.milestones.includes(undated)) expect(dialog.getByText(/Review draft.*No date/)).toBeTruthy();
+        if (revision.milestones.includes(milestone)) expect(dialog.getByText(/Submit work.*6:00 PM.*PST/)).toBeTruthy();
+        const close = dialog.getByRole("button", { name: "Close" });
+        expect(document.activeElement).toBe(close);
+        fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+        expect(document.activeElement).toBe(close);
+        fireEvent.keyDown(close, { key: "Escape" });
+        await waitFor(() => expect(document.activeElement).toBe(button));
+        expect(within(screen.getByRole("toolbar", { name: "Calendar controls" })).getByText(/Feb .+2026/).textContent).toBe(rangeLabel);
+        expect(screen.getAllByRole("button", { pressed: true })).toEqual(view);
+      }
+    },
+  );
+
+  it("shows the complete window, phases, module, Topic action, summary, and linked materials", async () => {
+    const revision = {
+      ...delivered, summary: "Compare the samples.",
+      milestones: [
+        delivered.milestones[0]!,
+        createTermActivityMilestone({ id: "phase", role: "phase_release", label: "Analysis opens", occursAt: "2026-02-05T15:00:00Z" }),
+        { ...milestone, occursAt: "2026-02-07T02:00:00Z" },
+        undated,
+      ],
+      topicActions: [createTermActivityRevisionTopicAction({ topicVersionId: "work-topic" })],
+    };
+    const artifact: ArtifactDto = {
+      id: "worksheet", parentType: "topic_version", learningModuleVersionId: null, topicVersionId: "work-topic",
+      sessionId: null, assessmentId: null, artifactType: "handout", sourceType: "external_uri", title: "Worksheet",
+      uri: "https://example.com/worksheet", filename: null, mimeType: null, generatorKey: null, generatedAt: null,
+      metadata: null, archivedAt: null,
+    };
+    let finishLoading!: (artifacts: ArtifactDto[]) => void;
+    const pendingMaterials = new Promise<ArtifactDto[]>((resolve) => { finishLoading = resolve; });
+    const load = vi.fn(() => pendingMaterials);
+    setMockBackend({ listArtifactsForTopicVersion: load });
+    await renderCalendar({ today: "2026-02-04", meetings: [{
+      activity: { ...work.activity, termLearningModuleId: "work-module" },
+      pair: { planned, delivered: revision },
+    }] });
+    fireEvent.click(within(screen.getByRole("list", { name: "Visible work windows" }))
+      .getByRole("button", { name: /Delivered project.*Open details/ }));
+    const dialog = within(screen.getByRole("dialog", { name: "Delivered project" }));
+    expect(dialog.getByText("Project")).toBeTruthy();
+    expect(dialog.getByText("Data analysis")).toBeTruthy();
+    expect(dialog.getByText("Starts Wed, Feb 4")).toBeTruthy();
+    expect(dialog.getByText("Due Fri, Feb 6")).toBeTruthy();
+    expect(within(dialog.getByRole("list", { name: "Phases" })).getByText("Analysis opens · Thu, Feb 5")).toBeTruthy();
+    expect(dialog.getByText(/P · Practiced/)).toBeTruthy();
+    expect(dialog.getByText(/Sampling/)).toBeTruthy();
+    expect(dialog.getByText("Compare the samples.")).toBeTruthy();
+    const close = dialog.getByRole("button", { name: "Close" });
+    expect(dialog.getByText("Loading materials…")).toBeTruthy();
+    expect(document.activeElement).toBe(close);
+    expect(fireEvent.keyDown(close, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(close);
+
+    finishLoading([artifact]);
+    const link = await dialog.findByRole("link", { name: "Worksheet" });
+    expect(link.getAttribute("href")).toBe(artifact.uri);
+    expect(load).toHaveBeenCalledWith("work-topic");
+    fireEvent.keyDown(close, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(link);
+    expect(fireEvent.keyDown(link, { key: "Tab" })).toBe(false);
+    expect(document.activeElement).toBe(close);
+  });
+
+  it.each([true, false])("restores focus after a work bar disappears (dated marker remains: %s)", async (markerRemains) => {
+    const options = { today: "2026-02-04", meetings: [work] };
+    const { rerender } = await renderCalendar(options);
+    const trigger = within(screen.getByRole("region", { name: "Work windows" }))
+      .getAllByRole("button", { name: /Delivered project.*Open details/ }).at(-1)!;
+    fireEvent.click(trigger);
+    await act(async () => {});
+    rerender(calendarElement({ ...options, meetings: [{
+      ...work, pair: { planned, delivered: { ...delivered, milestones: markerRemains ? [milestone] : [] } },
+    }] }));
+    expect(trigger.isConnected).toBe(false);
+    const fallback = markerRemains
+      ? screen.getByRole("button", { name: /Submit work.*Delivered project.*Open details/ })
+      : screen.getByRole("heading", { level: 1, name: "Spring 2026" });
+    expect(fallback.getAttribute("data-event-activity-id")).toBe(markerRemains ? work.activity.id : null);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(document.activeElement).toBe(fallback));
+  });
+
+  it("shows a due-only planned item with no effort or Topics", async () => {
+    const load = vi.fn(async () => []);
+    setMockBackend({ listArtifactsForTopicVersion: load });
+    await renderCalendar({ today: "2026-02-04", meetings: [{
+      ...work, pair: { planned: { ...planned, milestones: [milestone], effectiveEffort: null }, delivered: null },
+    }] });
+    fireEvent.click(screen.getByRole("button", { name: /Planned project.*Open details/i }));
+    await act(async () => {});
+    const dialog = within(screen.getByRole("dialog", { name: "Planned project" }));
+    expect(dialog.getByText("Planned revision")).toBeTruthy();
+    expect(dialog.getByText(/No dated start milestone/)).toBeTruthy();
+    expect(dialog.getByText("Not sized")).toBeTruthy();
+    expect(dialog.getByText("No Topic actions recorded.")).toBeTruthy();
+    expect(dialog.getByText("No materials linked to this item’s Topics.")).toBeTruthy();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("uses the Term clock for a legacy milestone with an invalid zone", async () => {
+    await renderCalendar({ today: "2026-02-04", meetings: [{
+      ...work, pair: { planned: { ...planned, milestones: [
+        { ...milestone, timeZone: "obsolete-zone" },
+      ] }, delivered: null },
+    }] });
+    fireEvent.click(screen.getByRole("button", { name: /Planned project.*Open details/i }));
+    await act(async () => {});
+    expect(within(screen.getByRole("dialog")).getByText(/Submit work.*Thu, Feb 5.*9:00 PM.*EST/)).toBeTruthy();
+  });
+
+  it("announces the title and date only once when both appear in the milestone label", async () => {
+    const label = "Submit work · Thu, Feb 5";
+    await renderCalendar({ today: "2026-02-04", meetings: [{
+      ...work, pair: { planned: { ...planned, title: "Submit work", milestones: [{ ...milestone, label }] }, delivered: null },
+    }] });
+    expect(screen.getByRole("button", { name: "due · Submit work · Thu, Feb 5. Open details." })).toBeTruthy();
+  });
+
+  it("opens the meeting inspector from a milestone owned by a dated meeting", async () => {
+    const item = lecture("owner", 1, "2026-02-05");
+    await renderCalendar({ today: "2026-02-04", meetings: [{
+      ...item, pair: { ...item.pair, planned: { ...item.pair.planned, milestones: [milestone] } },
+    }] });
+    const day = within(screen.getByRole("region", { name: "Thu, Feb 5" }));
+    const meeting = day.getByRole("button", { name: /Lecture 01/ });
+    const marker = day.getByRole("button", { name: "due · Submit work, Intro 1, Thu, Feb 5. Open details." });
+    expect(marker.getAttribute("data-event-activity-id")).toBe(meeting.getAttribute("data-event-activity-id"));
+    fireEvent.click(marker);
+    await act(async () => {});
+    expect(within(screen.getByRole("dialog", { name: "Intro 1" })).getByText("Delivery")).toBeTruthy();
   });
 });

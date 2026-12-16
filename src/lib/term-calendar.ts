@@ -391,8 +391,26 @@ export type TermCalendarInput = {
   learningModuleSequences?: ReadonlyMap<Id, number>;
 };
 
-function milestoneDate(milestone: TermActivityMilestoneDto, timeZone: string): string | null {
+export function milestoneDate(milestone: TermActivityMilestoneDto, timeZone: string): string | null {
   return milestone.occursAt ? safeLocalDate(milestone.occursAt, milestone.timeZone, timeZone) : null;
+}
+
+export function workItemEffort(revision: TermActivityRevisionDto): EffortRange | null {
+  return revision.effectiveEffort === undefined
+    ? effectiveEffort(revision.baseEffort, revision.detail.behaviorFamily === "meeting" ? null : revision.detail)
+    : revision.effectiveEffort;
+}
+
+export function workWindowDates(revision: TermActivityRevisionDto, timeZone: string) {
+  const points = revision.milestones.flatMap((milestone) => {
+    const date = milestoneDate(milestone, timeZone);
+    return date ? [{ date, milestone }] : [];
+  }).sort((a, b) => a.date.localeCompare(b.date));
+  const start = points.find(({ milestone }) => milestone.role === "release" || milestone.role === "work");
+  const end = points.filter(({ milestone }) => milestone.role === "due").at(-1);
+  const phases = start && end ? points.filter(({ date, milestone }) =>
+    date > start.date && date < end.date && (milestone.role === "phase_release" || milestone.role === "review")) : [];
+  return { points, start, end, phases };
 }
 
 export function buildWorkWindows(args: TermCalendarInput): Pick<TermCalendarModel, "workWindows" | "incompleteWorkWindows" | "workWithoutWindow"> {
@@ -407,18 +425,11 @@ export function buildWorkWindows(args: TermCalendarInput): Pick<TermCalendarMode
     const family = revision?.detail.behaviorFamily;
     if (!revision || (family !== "coursework" && family !== "assessment")) continue;
 
-    const points = revision.milestones.flatMap((milestone) => {
-      const date = milestoneDate(milestone, args.timeZone);
-      return date ? [{ date, milestone }] : [];
-    }).sort((a, b) => a.date.localeCompare(b.date));
-    const start = points.find(({ milestone }) => milestone.role === "release" || milestone.role === "work");
-    const end = points.filter(({ milestone }) => milestone.role === "due").at(-1);
+    const { points, start, end, phases } = workWindowDates(revision, args.timeZone);
     const item = {
       activity,
       title: revision.title || activity.adoptedLabel,
-      effort: revision.effectiveEffort === undefined
-        ? effectiveEffort(revision.baseEffort, revision.detail)
-        : revision.effectiveEffort,
+      effort: workItemEffort(revision),
     };
     if (!start || !end || end.date < start.date) {
       if (start) incompleteWorkWindows.push({
@@ -430,8 +441,6 @@ export function buildWorkWindows(args: TermCalendarInput): Pick<TermCalendarMode
       });
       continue;
     }
-    const phases = points.filter(({ date, milestone }) =>
-      date > start.date && date < end.date && (milestone.role === "phase_release" || milestone.role === "review"));
     workWindows.push({ ...item, typeKey: typeKeyOf(activity.activityTypeVersionId)!, start, end, phases });
   }
 
