@@ -1,0 +1,16 @@
+# Instructor home (#132)
+
+- Order active Terms by the start instant of the first meeting shown. When a meeting has a date and no time, use midnight UTC on that date as the sort key. Terms with no meeting or unavailable details follow the dated rows. Break ties by Term start, Course number, Term name, and ID. Use the same active Term order in Needs attention so the two lists are easy to compare.
+- Show all of today's meetings or one upcoming meeting when today is empty. Use the meeting's resolved time zone for the displayed times, as the Term calendar does. List each Topic title once even when a meeting has several actions for it.
+- Show up to three examples per attention category. Show the full count and the number of additional items. Count gaps by expected meeting occurrence, so missing lectures and labs on the same class day remain visible. Use the effective revision for undated milestones.
+- A planned Term has class days set when it has a materialized class-day slot. Adoption is complete once the Term has an adopted Activity. Meeting placement counts dated, non-cancelled meetings out of those meetings plus the calendar's undated meetings. A Term with zero counted meetings shows “None yet” and offers “Adopt meetings” once class days are set and Activities are adopted. Dating is complete when there are no undated milestones, including when there are no milestones to date. The first incomplete step follows the display order. These checks show the state of the saved Term without guessing how much curriculum the instructor intends to adopt.
+- Sort Courses by number and title. Within each Course, order non-closed Terms by start date before closed Terms. Keep the Course title linked to its workspace for work across Terms.
+- Use UTC when an API caller omits its time zone. The home client always sends its browser time zone. A sign-in with no requested page opens Home. A sign-in that starts from a link opens that link.
+- Keep affected Terms in the overview and the Course list if their calendar cannot be built. If a shared database read fails, report a page error and allow a retry. A failed read cannot reliably be attributed to a single Term.
+- Use the Term Activity’s own archive status, as the Term calendar does. A live adoption keeps its pinned plan if a Course archives the curriculum source. Closed Terms appear in All courses without computing home details.
+
+## Architecture notes
+
+- `GET /api/instructors/me/overview` scopes every branch of the load to the session instructor. The route validates the optional `timeZone` parameter with Intl. The app-wide sign-in check in `src/proxy.ts` also covers the route, and the handler returns 401 if it gets no instructor.
+- The overview service reads Course and Term metadata, calendar inputs, and current revision pointers in a repeatable-read transaction. Each table is queried once with instructor-scoped filters. The service groups the results in memory and reuses the Term serializers, swap resolver, and calendar functions. A persistent data error during Term assembly becomes unavailable details for that Term.
+- The typed client makes one overview request on mount and another on Retry. The create and demo actions retain their own requests and navigate to the resulting Course workspace.

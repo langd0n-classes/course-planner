@@ -2,66 +2,197 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useEffectEvent, useState } from "react";
-import type { CourseDto, InstitutionDto, TermDto } from "@/lib/redesign-contract";
+import { useEffect, useState, type ReactNode } from "react";
+import type { InstructorOverviewResponse, OverviewMeeting, OverviewTerm, OverviewTermDetails } from "@/lib/redesign-contract";
 import { redesignApi } from "@/lib/redesign-api-client";
-import GapNotice from "./GapNotice";
+import { formatDate, formatTimeRange } from "./TermCalendarParts";
 import LifecycleBadge from "./LifecycleBadge";
-
-type CourseSummary = {
-  course: CourseDto;
-  institutions: InstitutionDto[];
-  terms: TermDto[];
-  learningModuleCount: number;
-  topicCount: number;
-};
 
 type CreateCourseState =
   | { open: false }
   | { open: true; title: string; number: string; description: string; submitting: boolean; error: string | null };
 
+type Course = InstructorOverviewResponse["courses"][number];
+type TermRow = OverviewTerm & { course: Course };
+type OverviewState =
+  | { status: "loading" }
+  | { status: "error"; message: string }
+  | { status: "ready"; courses: Course[] };
+
+const linkStyle = "rounded-sm font-medium text-[#1e4d40] underline decoration-[#8fa39a] underline-offset-2 hover:decoration-current";
+const buttonStyle = "rounded-md border border-[#c0c8c4] bg-white px-3 py-2 text-sm font-medium text-[#1e4d40] hover:bg-[#edf3ef] disabled:opacity-50";
+const dateLabel = (date: string) => formatDate(date, { month: "short", day: "numeric", year: "numeric" });
+
+function OverviewSection({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+  return (
+    <section aria-labelledby={id}>
+      <h2 id={id} className="mb-2 text-base font-semibold text-[#1a1c1b]">{title}</h2>
+      <div className="rounded-xl border border-[#c0c8c4] bg-white">{children}</div>
+    </section>
+  );
+}
+
+function TermLink({ term }: { term: TermRow }) {
+  return <Link className={linkStyle} href={`/terms/${term.id}`}>{term.course.number} {term.course.title} · {term.name}</Link>;
+}
+
+function TermProblem({ name }: { name: string }) {
+  return <p role="alert" className="mt-1 text-rose-800">{name} could not load.</p>;
+}
+
+function MeetingList({ details }: { details: OverviewTermDetails }) {
+  if (!details.meetings.length) return <p className="mt-1 text-[#50625b]">No later meeting.</p>;
+  return (
+    <ul className="mt-2 space-y-2">
+      {details.meetings.map((meeting) => (
+        <li key={meeting.id}>
+          <p className="text-xs text-[#50625b]">
+            {details.isToday ? "Today · " : "Next meeting · "}
+            <time dateTime={meeting.date}>{dateLabel(meeting.date)}</time>
+            {" · "}
+            {meeting.startsAt ? formatTimeRange(meeting.startsAt, meeting.endsAt, meeting.timeZone) : "Time not set"}
+          </p>
+          <p><span className="font-mono font-medium">{meeting.seriesLabel}</span>{" "}{meeting.title}</p>
+          {meeting.topics.length > 0 && <p className="text-[#404945]">Topics: {meeting.topics.join(", ")}</p>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const attentionLabels = {
+  awaitingConfirmation: ["meeting awaiting confirmation", "meetings awaiting confirmation"],
+  gaps: ["expected meeting with no plan", "expected meetings with no plan"],
+  undatedMeetings: ["meeting with no date", "meetings with no date"],
+  undatedMilestones: ["milestone with no date", "milestones with no date"],
+} as const;
+
+function attentionGroups(details: OverviewTermDetails | null) {
+  if (!details) return [];
+  return (Object.keys(attentionLabels) as (keyof typeof attentionLabels)[]).flatMap((key) => {
+    const group = details.attention[key];
+    return group.count ? [{ ...group, key, label: attentionLabels[key][group.count === 1 ? 0 : 1] }] : [];
+  });
+}
+
+function SetupSteps({ setup }: { setup: OverviewTermDetails["setup"] }) {
+  const steps = [
+    { label: "Class days set", value: setup.classDays || "Pending", complete: setup.classDays > 0, action: "Set class days" },
+    { label: "Activities adopted", value: setup.activities || "Pending", complete: setup.activities > 0, action: "Adopt Activities" },
+    {
+      label: "Meetings placed",
+      value: setup.totalMeetings ? `${setup.placedMeetings} of ${setup.totalMeetings}` : "None yet",
+      complete: setup.totalMeetings > 0 && setup.placedMeetings === setup.totalMeetings,
+      action: setup.totalMeetings ? "Place meetings" : "Adopt meetings",
+    },
+    { label: "Milestones dated", value: setup.undatedMilestones ? `${setup.undatedMilestones} undated` : "Complete", complete: setup.undatedMilestones === 0, action: "Date milestones" },
+  ];
+  const next = steps.find((step) => !step.complete);
+  return (
+    <>
+      <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 sm:flex sm:flex-wrap sm:gap-x-6">
+        {steps.map(({ label, value }) => (
+          <div key={label}>
+            <dt className="text-xs text-[#50625b]">{label}</dt>
+            <dd className="font-medium tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2 font-medium text-[#1e4d40]">{next ? `Next: ${next.action}` : "Setup complete."}</p>
+    </>
+  );
+}
+
+function meetingSortKey(meeting?: OverviewMeeting) {
+  return meeting?.startsAt ?? (meeting ? `${meeting.date}T00:00:00.000Z` : "\uffff");
+}
+
+function OverviewSections({ courses }: { courses: Course[] }) {
+  const terms = courses.flatMap((course) => course.terms.map((term) => ({ ...term, course })));
+  const compareTerms = (a: TermRow, b: TermRow) => a.startDate.localeCompare(b.startDate)
+    || a.course.number.localeCompare(b.course.number) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+  const active = terms.filter((term) => term.status === "active").sort((a, b) =>
+    meetingSortKey(a.details?.meetings[0]).localeCompare(meetingSortKey(b.details?.meetings[0])) || compareTerms(a, b));
+  const planned = terms.filter((term) => term.status === "planned").sort(compareTerms);
+  const attention = active.map((term) => ({ term, groups: attentionGroups(term.details) })).filter(({ groups }) => groups.length);
+  const rowStyle = "px-3 py-3 sm:px-4";
+  const listStyle = "divide-y divide-[#e0e6e2] text-sm";
+
+  if (!active.length && !planned.length) return <p className="text-sm text-[#50625b]">No Term is active or planned.</p>;
+
+  return (
+    <>
+      <OverviewSection id="home-now" title="Now">
+        {active.length ? (
+          <ul className={listStyle}>
+            {active.map((term) => (
+              <li key={term.id} className={rowStyle}>
+                <TermLink term={term} />
+                {term.details ? <MeetingList details={term.details} /> : <TermProblem name={term.name} />}
+              </li>
+            ))}
+          </ul>
+        ) : <p className={`${rowStyle} text-sm text-[#50625b]`}>No active Terms.</p>}
+      </OverviewSection>
+      <OverviewSection id="home-attention" title="Needs attention">
+        {attention.length ? (
+          <ul className={listStyle}>
+            {attention.map(({ term, groups }) => (
+              <li key={term.id} className={rowStyle}>
+                <TermLink term={term} />
+                <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {groups.map(({ key, count, label, items }) => (
+                    <li key={key}>
+                      <p className="font-medium text-[#794b24]">{count} {label}</p>
+                      <p className="text-[#404945]">{items.join(", ")}{count > items.length ? ` +${count - items.length} more` : ""}</p>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className={`${rowStyle} text-sm text-[#50625b]`}>
+            {active.some((term) => !term.details) ? "No items need attention in the available Terms." : "Nothing needs attention."}
+          </p>
+        )}
+      </OverviewSection>
+      <OverviewSection id="home-coming-up" title="Coming up">
+        {planned.length ? (
+          <ul className={listStyle}>
+            {planned.map((term) => (
+              <li key={term.id} className={rowStyle}>
+                <TermLink term={term} />
+                <p className="mt-1 text-[#50625b]">Starts <time dateTime={term.startDate}>{dateLabel(term.startDate)}</time></p>
+                {term.details ? <SetupSteps setup={term.details.setup} /> : <TermProblem name={term.name} />}
+              </li>
+            ))}
+          </ul>
+        ) : <p className={`${rowStyle} text-sm text-[#50625b]`}>No planned Terms.</p>}
+      </OverviewSection>
+    </>
+  );
+}
+
 export default function CourseIndexPage() {
   const router = useRouter();
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [courses, setCourses] = useState<CourseSummary[]>([]);
+  const [overview, setOverview] = useState<OverviewState>({ status: "loading" });
+  const [attempt, setAttempt] = useState(0);
   const [createState, setCreateState] = useState<CreateCourseState>({ open: false });
   const [demoLoading, setDemoLoading] = useState(false);
   const [demoError, setDemoError] = useState<string | null>(null);
 
-  const load = useEffectEvent(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const listedCourses = await redesignApi.listCourses();
-      const summaries = await Promise.all(
-        listedCourses.map(async (course) => {
-          const [institutions, terms, learningModules, topics] = await Promise.all([
-            redesignApi.listCourseInstitutions(course.id),
-            redesignApi.listTerms(course.id),
-            redesignApi.listLearningModules(course.id),
-            redesignApi.listTopics(course.id),
-          ]);
-          return {
-            course,
-            institutions,
-            terms,
-            learningModuleCount: learningModules.length,
-            topicCount: topics.length,
-          };
-        }),
-      );
-      setCourses(summaries);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Unable to load courses.");
-    } finally {
-      setLoading(false);
-    }
-  });
-
   useEffect(() => {
-    void load();
-  }, []);
+    let current = true;
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    void redesignApi.getInstructorOverview(timeZone).then(
+      ({ courses }) => { if (current) setOverview({ status: "ready", courses }); },
+      (error: unknown) => {
+        if (current) setOverview({ status: "error", message: error instanceof Error ? error.message : "Unable to load your course overview." });
+      },
+    );
+    return () => { current = false; };
+  }, [attempt]);
 
   async function handleCreateCourse(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -98,230 +229,137 @@ export default function CourseIndexPage() {
     }
   }
 
-  if (loading) {
+
+  const headingStyle = "text-2xl font-semibold tracking-tight text-[#1a1c1b]";
+  const focusStyle = "[&_a:focus-visible]:outline-2 [&_button:focus-visible]:outline-2 [&_input:focus-visible]:outline-2 [&_textarea:focus-visible]:outline-2 [&_:focus-visible]:outline-offset-2 [&_:focus-visible]:outline-[#1e4d40]";
+
+  if (overview.status === "loading") {
+    return <div><h1 className={headingStyle}>Home</h1><p role="status" className="mt-3 text-sm">Loading your courses…</p></div>;
+  }
+
+  if (overview.status === "error") {
     return (
-      <div className="space-y-4 animate-pulse">
-        <div className="h-32 rounded-3xl bg-slate-100" />
-        <div className="grid gap-5 xl:grid-cols-2">
-          <div className="h-48 rounded-3xl bg-slate-100" />
-          <div className="h-48 rounded-3xl bg-slate-100" />
-        </div>
+      <div className={focusStyle}>
+        <h1 className={headingStyle}>Home</h1>
+        <p role="alert" className="my-3 text-sm text-rose-800">{overview.message}</p>
+        <button type="button" className={buttonStyle} onClick={() => {
+          setOverview({ status: "loading" });
+          setAttempt((value) => value + 1);
+        }}>Retry</button>
       </div>
     );
   }
 
-  if (error) {
-    return (
-      <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6">
-        <p className="text-sm font-medium text-rose-800">Failed to load workspace</p>
-        <p className="mt-1 text-sm text-rose-700">{error}</p>
+  const { courses } = overview;
+  const hasCourses = courses.length > 0;
+  const courseActions = (
+    <>
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="rounded-md bg-[#1e4d40] px-3 py-2 text-sm font-medium text-white hover:bg-[#173e33]"
+          onClick={() => setCreateState({ open: true, title: "", number: "", description: "", submitting: false, error: null })}
+        >
+          New course
+        </button>
+        <button type="button" className={buttonStyle} onClick={() => void handleLoadDemo()} disabled={demoLoading}>
+          {demoLoading ? "Loading demo..." : "Load demo course"}
+        </button>
       </div>
-    );
-  }
-
-  return (
-    <div className="space-y-8">
-      {/* Header */}
-      <section className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium uppercase tracking-[0.24em] text-sky-700">Course workspace</p>
-            <h1 className="mt-3 text-4xl font-semibold tracking-tight text-slate-950">
-              Course-first planning
-            </h1>
-            <p className="mt-2 max-w-3xl text-base text-slate-600">
-              Start from a course to design curriculum, then move into term setup, topic placement, revision history, and delivered-term review.
-            </p>
-          </div>
-          <div className="flex flex-col items-end gap-2">
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => void handleLoadDemo()}
-                disabled={demoLoading}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 disabled:opacity-50"
-              >
-                {demoLoading ? "Loading demo..." : "Load demo course"}
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setCreateState({ open: true, title: "", number: "", description: "", submitting: false, error: null })
-                }
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white"
-              >
-                New course
-              </button>
-            </div>
-            {demoError ? <p role="alert" className="text-sm text-rose-700">{demoError}</p> : null}
-          </div>
-        </div>
-      </section>
-
-      {/* Create course form */}
+      {demoError && <p role="alert" className="mt-2 text-sm text-rose-800">{demoError}</p>}
       {createState.open ? (
-        <section className="rounded-2xl border border-sky-200 bg-sky-50 p-6">
-          <h2 className="text-lg font-semibold text-slate-900">New course</h2>
+        <div className="mt-4 border-t border-[#c0c8c4] pt-4">
           <p className="mt-1 text-sm text-slate-600">
-            Title and number can be placeholders — mark them as such and update them later.
+            Leave the title or number blank to use a placeholder.
           </p>
           <form onSubmit={handleCreateCourse} className="mt-4 grid gap-4 sm:grid-cols-2">
-            <label className="text-sm text-slate-700">
+            <label className="text-sm text-[#404945]">
               <span className="mb-1 block font-medium">Course title</span>
               <input
                 value={createState.title}
                 onChange={(e) => setCreateState({ ...createState, title: e.target.value })}
-                placeholder="Data Science Foundations (or leave blank for placeholder)"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                placeholder="Data Science Foundations"
+                className="w-full rounded-lg border border-[#c0c8c4] bg-white px-3 py-2"
               />
             </label>
-            <label className="text-sm text-slate-700">
+            <label className="text-sm text-[#404945]">
               <span className="mb-1 block font-medium">Course number</span>
               <input
                 value={createState.number}
                 onChange={(e) => setCreateState({ ...createState, number: e.target.value })}
-                placeholder="DS 100 (or leave blank for 1XX placeholder)"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                placeholder="DS 100"
+                className="w-full rounded-lg border border-[#c0c8c4] bg-white px-3 py-2"
               />
             </label>
-            <label className="col-span-full text-sm text-slate-700">
+            <label className="col-span-full text-sm text-[#404945]">
               <span className="mb-1 block font-medium">Description (optional)</span>
               <textarea
                 value={createState.description}
                 onChange={(e) => setCreateState({ ...createState, description: e.target.value })}
                 rows={2}
                 placeholder="Brief description for context"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                className="w-full rounded-lg border border-[#c0c8c4] bg-white px-3 py-2"
               />
             </label>
             {createState.error ? (
-              <p className="col-span-full text-sm text-rose-700">{createState.error}</p>
+              <p role="alert" className="col-span-full text-sm text-rose-800">{createState.error}</p>
             ) : null}
-            <div className="col-span-full flex gap-3">
+            <div className="col-span-full flex flex-wrap gap-3">
               <button
                 type="submit"
                 disabled={createState.submitting}
-                className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:bg-slate-400"
+                className="rounded-lg bg-[#1e4d40] px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
               >
                 {createState.submitting ? "Creating..." : "Create course"}
               </button>
               <button
                 type="button"
                 onClick={() => setCreateState({ open: false })}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700"
+                className="rounded-lg border border-[#c0c8c4] px-4 py-2 text-sm font-medium text-[#404945]"
               >
                 Cancel
               </button>
             </div>
           </form>
-        </section>
-      ) : null}
-
-      {/* Course list */}
-      {courses.length === 0 ? (
-        <GapNotice title="No courses yet.">Create your first course to begin planning.</GapNotice>
-      ) : (
-        <div className="grid gap-5 xl:grid-cols-2">
-          {courses.map(({ course, institutions, terms, learningModuleCount, topicCount }) => {
-            const activeTerms = terms.filter((term) => term.status === "active");
-            const plannedTerms = terms.filter((term) => term.status === "planned");
-            const closedTerms = terms.filter((term) => term.status === "closed");
-
-            return (
-              <article key={course.id} className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <p className="text-sm font-medium uppercase tracking-wide text-slate-500">{course.shortId}</p>
-                    <h2 className="mt-1 text-2xl font-semibold text-slate-950">
-                      {course.numberIsPlaceholder ? (
-                        <span className="text-slate-400">{course.number}</span>
-                      ) : (
-                        course.number
-                      )}
-                      {" · "}
-                      {course.titleIsPlaceholder ? (
-                        <span className="text-slate-400 italic">{course.title}</span>
-                      ) : (
-                        course.title
-                      )}
-                    </h2>
-                    {course.description ? (
-                      <p className="mt-1.5 max-w-2xl text-sm text-slate-600">{course.description}</p>
-                    ) : null}
-                  </div>
-                  {course.numberIsPlaceholder || course.titleIsPlaceholder ? (
-                    <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-800">
-                      Placeholder fields
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {institutions.map((institution) => (
-                    <span
-                      key={institution.id}
-                      className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
-                    >
-                      {institution.shortName ?? institution.name}
-                    </span>
-                  ))}
-                </div>
-
-                <dl className="mt-4 grid gap-2 sm:grid-cols-3">
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <dt className="text-xs uppercase tracking-wide text-slate-500">Modules</dt>
-                    <dd className="mt-0.5 text-xl font-semibold text-slate-900">{learningModuleCount}</dd>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <dt className="text-xs uppercase tracking-wide text-slate-500">Topics</dt>
-                    <dd className="mt-0.5 text-xl font-semibold text-slate-900">{topicCount}</dd>
-                  </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
-                    <dt className="text-xs uppercase tracking-wide text-slate-500">Terms</dt>
-                    <dd className="mt-0.5 text-xl font-semibold text-slate-900">{terms.length}</dd>
-                  </div>
-                </dl>
-
-                <div className="mt-4 flex flex-wrap gap-2 text-sm">
-                  {activeTerms[0] ? (
-                    <Link
-                      href={`/terms/${activeTerms[0].id}`}
-                      className="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white"
-                    >
-                      Open active term
-                    </Link>
-                  ) : null}
-                  <Link
-                    href={`/courses/${course.id}`}
-                    className="rounded-lg border border-slate-300 px-4 py-2 font-medium text-slate-700"
-                  >
-                    Course workspace
-                  </Link>
-                </div>
-
-                {[...activeTerms, ...plannedTerms, ...closedTerms].length > 0 ? (
-                  <div className="mt-4 space-y-2">
-                    {[...activeTerms, ...plannedTerms, ...closedTerms].slice(0, 3).map((term) => (
-                      <Link
-                        key={term.id}
-                        href={`/terms/${term.id}`}
-                        className="flex items-center justify-between rounded-xl border border-slate-200 px-3 py-2.5 hover:border-slate-300"
-                      >
-                        <div>
-                          <p className="text-sm font-medium text-slate-900">{term.name}</p>
-                          <p className="text-xs text-slate-500">{term.code}</p>
-                        </div>
-                        <LifecycleBadge status={term.status} />
-                      </Link>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="mt-4 text-sm text-slate-500">No terms created yet.</p>
-                )}
-              </article>
-            );
-          })}
         </div>
+      ) : null}
+    </>
+  );
+
+  return (
+    <div className={`space-y-5 break-words text-[#1a1c1b] ${focusStyle}`}>
+      {hasCourses ? (
+        <>
+          <h1 className={headingStyle}>Home</h1>
+          <OverviewSections courses={courses} />
+          <OverviewSection id="home-courses" title="All courses">
+            <ul className="divide-y divide-[#e0e6e2] text-sm">
+              {courses.map((course) => (
+                <li key={course.id} className="px-3 py-3 sm:px-4">
+                  <Link href={`/courses/${course.id}`} className={linkStyle}>{course.number} {course.title}</Link>
+                  {course.terms.length ? (
+                    <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
+                      {[...course.terms].sort((a, b) => Number(a.status === "closed") - Number(b.status === "closed")
+                        || a.startDate.localeCompare(b.startDate) || a.name.localeCompare(b.name)).map((term) => (
+                        <li key={term.id}>
+                          <Link href={`/terms/${term.id}`} className={`${linkStyle} inline-flex flex-wrap items-center gap-x-2`}>
+                            {term.name} <LifecycleBadge status={term.status} />
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p className="mt-1 text-[#50625b]">No Terms yet.</p>}
+                </li>
+              ))}
+            </ul>
+            <div className="border-t border-[#e0e6e2] p-3 sm:p-4">{courseActions}</div>
+          </OverviewSection>
+        </>
+      ) : (
+        <section aria-labelledby="home-start" className="rounded-xl border border-[#c0c8c4] bg-white p-4">
+          <h1 id="home-start" className={`${headingStyle} mb-3`}>No courses yet.</h1>
+          {courseActions}
+        </section>
       )}
     </div>
   );

@@ -507,7 +507,7 @@ export const revisionInclude = {
   meetingDetail: true,
   courseworkDetail: true,
   assessmentDetail: true,
-  topicActions: { orderBy: [{ topicVersionId: "asc" as const }, { action: "asc" as const }] },
+  topicActions: { orderBy: [{ topicVersionId: "asc" as const }, { action: "asc" as const }, { id: "asc" as const }] },
   milestones: { orderBy: [{ createdAt: "asc" as const }, { id: "asc" as const }] },
 };
 
