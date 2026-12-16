@@ -128,3 +128,11 @@ in tests and builds, so they spend no money. Its responses
 look realistic, so the UX can be built and tested against
 them. A demo that uses the real agent needs strict usage
 limits.
+
+## 9. The past does not change by itself
+
+Nothing about the past changes unless an instructor
+explicitly changes it. A change to a template, checklist,
+or course plan applies only to items created afterward.
+Updating existing items is a separate action that shows
+what will change first.
