@@ -4,7 +4,9 @@ import { resolveMeetingZone } from "@/lib/meeting-zone";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
 import { keepEffortOverride } from "@/lib/effort";
 import { assertEffort } from "./effort-service";
-import { createHash } from "node:crypto";
+import { Prisma } from "@prisma/client";
+import { batches, createInBatches } from "./db-batches";
+import { createHash, randomUUID } from "node:crypto";
 import { ConcurrencyConflictError, DomainInvariantError, NotFoundError } from "./errors";
 import { assignTermMeetingNumbers, attachTermMeetingSeries } from "./meeting-series-service";
 import { assertSameCourse } from "./invariants";
@@ -13,7 +15,7 @@ import {
   getOwnedTermActivityForInstructor,
   getOwnedTermForInstructor,
   lockTermRow,
-  assertActivityTypeVersionEnabledForCourse,
+  assertEnabledActivityTypeVersion,
 } from "./ownership-service";
 import type {
   RedesignDb,
@@ -53,72 +55,23 @@ function lifecycleStateFromDetail(detail: TermActivityRevisionDetailDraft): stri
   }
 }
 
-async function findOwnedActivityVersionForTerm(
-  tx: RedesignTx,
-  instructorId: string,
-  termCourseId: string,
-  activityId: string,
-  activityVersionId: string,
-) {
-  const version = await tx.activityVersion.findUnique({
-    where: { id: activityVersionId },
-    include: {
-      activity: { include: { course: { select: { instructorId: true } } } },
-      activityTypeVersion: { include: { activityType: { select: { instructorId: true } } } },
-      milestoneTemplates: { orderBy: { sequence: "asc" } },
-      meetingDetail: true,
-      courseworkDetail: true,
-      assessmentDetail: true,
-      topicActions: { orderBy: [{ topicVersionId: "asc" }, { action: "asc" }] },
-    },
-  });
-  if (
-    !version ||
-    version.activityId !== activityId ||
-    version.activity.course?.instructorId !== instructorId
-  ) {
-    throw new NotFoundError("Activity or version not found");
-  }
-  assertSameCourse(termCourseId, version.activity.courseId, "Term Activity adoption");
-  await assertActivityTypeVersionEnabledForCourse(tx, termCourseId, version.activityTypeVersionId);
-  if (version.activityTypeVersion.activityType.instructorId !== instructorId) {
-    throw new NotFoundError("Activity Type version not found");
-  }
-  return version;
-}
+const adoptionVersionInclude = {
+  activity: { include: { course: { select: { instructorId: true } } } },
+  activityTypeVersion: { include: { activityType: { select: { instructorId: true } } } },
+  milestoneTemplates: { orderBy: { sequence: "asc" } },
+  meetingDetail: true,
+  courseworkDetail: true,
+  assessmentDetail: true,
+  topicActions: { orderBy: [{ topicVersionId: "asc" }, { action: "asc" }] },
+} satisfies Prisma.ActivityVersionInclude;
 
-async function findOwnedTermLearningModuleForAdoption(
-  tx: RedesignTx,
-  termId: string,
-  courseId: string,
-  termLearningModuleId: string,
-  learningModuleVersionId: string,
-) {
-  const offering = await tx.termLearningModule.findUnique({
-    where: { id_termId: { id: termLearningModuleId, termId } },
-  });
-  if (!offering) {
-    throw new NotFoundError("Term Learning Module not found");
-  }
-  assertSameCourse(courseId, offering.courseId, "Term Activity adoption");
-  const version = await tx.learningModuleVersion.findUnique({
-    where: {
-      id_learningModuleId: {
-        id: learningModuleVersionId,
-        learningModuleId: offering.learningModuleId,
-      },
-    },
-    include: {
-      activities: {
-        orderBy: { sequence: "asc" },
-      },
-    },
-  });
-  if (!version) {
-    throw new NotFoundError("Learning Module version not found");
-  }
-  return { offering, version };
-}
+type AdoptionVersion = Prisma.ActivityVersionGetPayload<{ include: typeof adoptionVersionInclude }>;
+type AdoptionInput = {
+  instructorId: string;
+  termId: string;
+  learningModuleVersionSelections: Array<{ termLearningModuleId: string; learningModuleVersionId: string }>;
+  crossCuttingSelections: Array<{ activityId: string; activityVersionId: string; termLearningModuleId?: string | null }>;
+};
 
 type AdoptionCandidate = {
   activityId: string;
@@ -168,120 +121,107 @@ function snapshotDetailFromVersion(version: {
   };
 }
 
-async function buildAdoptionCandidates(
-  tx: RedesignTx,
-  input: {
-    instructorId: string;
-    termId: string;
-    learningModuleVersionSelections: Array<{ termLearningModuleId: string; learningModuleVersionId: string }>;
-    crossCuttingSelections: Array<{ activityId: string; activityVersionId: string; termLearningModuleId?: string | null }>;
-  },
-) {
+async function buildAdoptionCandidates(tx: RedesignTx, input: AdoptionInput) {
   const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+  const offerings = new Map<string, { id: string; courseId: string; learningModuleId: string }>();
+  const offeringIds = new Set(input.learningModuleVersionSelections.map(selection => selection.termLearningModuleId));
+  for (const selection of input.crossCuttingSelections) {
+    if (selection.termLearningModuleId) offeringIds.add(selection.termLearningModuleId);
+  }
+  for (const ids of batches([...offeringIds])) {
+    const rows: { id: string; courseId: string; learningModuleId: string }[] = await tx.termLearningModule.findMany({
+      where: { termId: term.id, id: { in: ids } },
+      select: { id: true, courseId: true, learningModuleId: true },
+    });
+    for (const row of rows) offerings.set(row.id, row);
+  }
+
+  type ModuleVersion = { id: string; learningModuleId: string; activities: { activityVersionId: string; sequence: number }[] };
+  const moduleVersions = new Map<string, ModuleVersion>();
+  for (const ids of batches([...new Set(input.learningModuleVersionSelections.map(selection => selection.learningModuleVersionId))])) {
+    const rows: ModuleVersion[] = await tx.learningModuleVersion.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, learningModuleId: true, activities: { orderBy: { sequence: "asc" } } },
+    });
+    for (const row of rows) moduleVersions.set(row.id, row);
+  }
+
+  const activityVersionIds = new Set(input.crossCuttingSelections.map(selection => selection.activityVersionId));
+  for (const version of moduleVersions.values()) {
+    for (const membership of version.activities) activityVersionIds.add(membership.activityVersionId);
+  }
+  const versions = new Map<string, AdoptionVersion>();
+  for (const ids of batches([...activityVersionIds])) {
+    const rows: AdoptionVersion[] = await tx.activityVersion.findMany({
+      where: { id: { in: ids } }, include: adoptionVersionInclude,
+    });
+    for (const row of rows) versions.set(row.id, row);
+  }
+  const enabledTypes = new Set<string>();
+  for (const ids of batches([...new Set([...versions.values()].map(version => version.activityTypeVersionId))])) {
+    const rows: { activityTypeVersionId: string }[] = await tx.courseActivityTypeVersion.findMany({
+      where: { courseId: term.courseId, activityTypeVersionId: { in: ids } },
+      select: { activityTypeVersionId: true },
+    });
+    for (const row of rows) enabledTypes.add(row.activityTypeVersionId);
+  }
 
   const candidates: AdoptionCandidate[] = [];
   const seenActivityIds = new Set<string>();
 
-  for (const selection of input.learningModuleVersionSelections) {
-    const { offering, version } = await findOwnedTermLearningModuleForAdoption(
-      tx,
-      term.id,
-      term.courseId,
-      selection.termLearningModuleId,
-      selection.learningModuleVersionId,
-    );
-    for (const membership of version.activities) {
-      const activityVersion = await findOwnedActivityVersionForTerm(
-        tx,
-        input.instructorId,
-        term.courseId,
-        (
-          await tx.activityVersion.findUnique({
-            where: { id: membership.activityVersionId },
-            select: { activityId: true },
-          })
-        )?.activityId ?? "",
-        membership.activityVersionId,
-      );
-      if (seenActivityIds.has(activityVersion.activityId)) {
-        throw new DomainInvariantError("Each Activity may be adopted into a Term only once");
-      }
-      seenActivityIds.add(activityVersion.activityId);
-      candidates.push({
-        activityId: activityVersion.activityId,
-        activityVersionId: activityVersion.id,
-        adoptedLabel: activityVersion.activityTypeVersion.label,
-        activityTypeVersionId: activityVersion.activityTypeVersionId,
-        termLearningModuleId: offering.id,
-        ordinal: membership.sequence,
-        milestoneTemplates: activityVersion.milestoneTemplates ?? [],
-        baseRevision: {
-          title: activityVersion.title,
-          summary: activityVersion.summary,
-          detail: snapshotDetailFromVersion(activityVersion),
-          topicActions: activityVersion.topicActions.map((action: {
-            topicVersionId: string;
-            action: "introduced" | "practiced" | "assessed";
-            notes: string | null;
-            provenance: unknown;
-          }) => ({
-            topicVersionId: action.topicVersionId,
-            action: action.action,
-            notes: action.notes,
-            provenance: action.provenance,
-          })),
-        },
-      });
-    }
+  function checkedOffering(id: string) {
+    const offering = offerings.get(id.toLowerCase());
+    if (!offering) throw new NotFoundError("Term Learning Module not found");
+    assertSameCourse(term.courseId, offering.courseId, "Term Activity adoption");
+    return offering;
   }
 
-  for (const selection of input.crossCuttingSelections) {
-    if (selection.termLearningModuleId) {
-      const ownedOffering = await tx.termLearningModule.findUnique({
-        where: { id_termId: { id: selection.termLearningModuleId, termId: term.id } },
-        select: { id: true, courseId: true },
-      });
-      if (!ownedOffering) {
-        throw new NotFoundError("Term Learning Module not found");
-      }
-      assertSameCourse(term.courseId, ownedOffering.courseId, "Term Activity adoption");
+  function addCandidate(versionId: string, activityId: string | undefined, offeringId: string | null, ordinal: number | null) {
+    const version = versions.get(versionId.toLowerCase());
+    if (!version || (activityId !== undefined && version.activityId !== activityId) ||
+      version.activity.course?.instructorId !== input.instructorId) {
+      throw new NotFoundError("Activity or version not found");
     }
-    const activityVersion = await findOwnedActivityVersionForTerm(
-      tx,
-      input.instructorId,
-      term.courseId,
-      selection.activityId,
-      selection.activityVersionId,
-    );
-    if (seenActivityIds.has(activityVersion.activityId)) {
+    assertSameCourse(term.courseId, version.activity.courseId, "Term Activity adoption");
+    assertEnabledActivityTypeVersion(enabledTypes.has(version.activityTypeVersionId));
+    if (version.activityTypeVersion.activityType.instructorId !== input.instructorId) {
+      throw new NotFoundError("Activity Type version not found");
+    }
+    if (seenActivityIds.has(version.activityId)) {
       throw new DomainInvariantError("Each Activity may be adopted into a Term only once");
     }
-    seenActivityIds.add(activityVersion.activityId);
+    seenActivityIds.add(version.activityId);
     candidates.push({
-      activityId: activityVersion.activityId,
-      activityVersionId: activityVersion.id,
-      adoptedLabel: activityVersion.activityTypeVersion.label,
-      activityTypeVersionId: activityVersion.activityTypeVersionId,
-      termLearningModuleId: selection.termLearningModuleId ?? null,
-      ordinal: null,
-      milestoneTemplates: activityVersion.milestoneTemplates ?? [],
+      activityId: version.activityId,
+      activityVersionId: version.id,
+      adoptedLabel: version.activityTypeVersion.label,
+      activityTypeVersionId: version.activityTypeVersionId,
+      termLearningModuleId: offeringId,
+      ordinal,
+      milestoneTemplates: version.milestoneTemplates ?? [],
       baseRevision: {
-        title: activityVersion.title,
-        summary: activityVersion.summary,
-        detail: snapshotDetailFromVersion(activityVersion),
-        topicActions: activityVersion.topicActions.map((action: {
-          topicVersionId: string;
-          action: "introduced" | "practiced" | "assessed";
-          notes: string | null;
-          provenance: unknown;
-        }) => ({
-          topicVersionId: action.topicVersionId,
-          action: action.action,
-          notes: action.notes,
-          provenance: action.provenance,
+        title: version.title,
+        summary: version.summary,
+        detail: snapshotDetailFromVersion(version),
+        topicActions: version.topicActions.map(({ topicVersionId, action, notes, provenance }) => ({
+          topicVersionId, action, notes, provenance,
         })),
       },
     });
+  }
+
+  for (const selection of input.learningModuleVersionSelections) {
+    const offering = checkedOffering(selection.termLearningModuleId);
+    const version = moduleVersions.get(selection.learningModuleVersionId.toLowerCase());
+    if (!version || version.learningModuleId !== offering.learningModuleId) {
+      throw new NotFoundError("Learning Module version not found");
+    }
+    for (const membership of version.activities) addCandidate(membership.activityVersionId, undefined, offering.id, membership.sequence);
+  }
+
+  for (const selection of input.crossCuttingSelections) {
+    if (selection.termLearningModuleId) checkedOffering(selection.termLearningModuleId);
+    addCandidate(selection.activityVersionId, selection.activityId, selection.termLearningModuleId ?? null, null);
   }
 
   const existingActivities: Array<{ id: string; activityId: string; adoptedLabel: string; archivedAt: Date | null }> = await tx.termActivity.findMany({ where: { termId: term.id }, select: { id: true, activityId: true, adoptedLabel: true, archivedAt: true } });
@@ -312,6 +252,10 @@ function milestoneIdentity(milestone: TermActivityMilestoneInput) {
 async function validateSnapshotMilestones(
   tx: RedesignTx,
   input: { termActivityId: string; baseActivityVersionId: string; milestones: TermActivityMilestoneInput[]; inheritedMilestones?: TermActivityMilestoneInput[] },
+  references?: {
+    activities: Map<string, { termId: string }>;
+    templates: Map<string, { activityVersionId: string }>;
+  },
 ) {
   const unmatchedLegacySelfLinks = (input.inheritedMilestones ?? [])
     .filter(source => source.linkedTermActivityId === input.termActivityId);
@@ -331,7 +275,9 @@ async function validateSnapshotMilestones(
       throw new DomainInvariantError("A fixed or standalone milestone needs a date");
     }
     if (milestone.linkedTermActivityId) {
-      const [owner, linked] = await Promise.all([
+      const [owner, linked] = references
+        ? [references.activities.get(input.termActivityId.toLowerCase()), references.activities.get(milestone.linkedTermActivityId.toLowerCase())]
+        : await Promise.all([
         tx.termActivity.findUnique({ where: { id: input.termActivityId } }),
         tx.termActivity.findUnique({ where: { id: milestone.linkedTermActivityId } }),
       ]);
@@ -341,7 +287,9 @@ async function validateSnapshotMilestones(
       }
     }
     if (milestone.sourceTemplateId) {
-      const template = await tx.activityVersionMilestoneTemplate.findUnique({ where: { id: milestone.sourceTemplateId } });
+      const template = references
+        ? references.templates.get(milestone.sourceTemplateId.toLowerCase())
+        : await tx.activityVersionMilestoneTemplate.findUnique({ where: { id: milestone.sourceTemplateId } });
       if (!template || template.activityVersionId !== input.baseActivityVersionId) {
         throw new DomainInvariantError("The milestone template must belong to the base Activity version");
       }
@@ -349,104 +297,209 @@ async function validateSnapshotMilestones(
   }
 }
 
-export async function createRevisionSnapshot(
-  tx: RedesignTx,
-  input: {
-    termActivityId: string;
-    baseActivityVersionId: string;
-    revision: number;
-    title: string;
-    summary: string | null;
-    changeReason?: string | null;
-    createdByInstructorId: string | null;
-    detail: TermActivityRevisionDetailDraft;
-    topicActions: TermActivityRevisionTopicActionInput[];
-    milestones: TermActivityMilestoneInput[];
-    inheritedMilestones?: TermActivityMilestoneInput[];
-  },
-) {
-  await validateSnapshotMilestones(tx, input);
-  const revision = await tx.termActivityRevision.create({
-    data: {
-      termActivityId: input.termActivityId,
-      revision: input.revision,
-      baseActivityVersionId: input.baseActivityVersionId,
-      title: input.title,
-      summary: input.summary,
-      changeReason: input.changeReason ?? null,
-      createdByInstructorId: input.createdByInstructorId,
-    },
-  });
+type RevisionSnapshotInput = {
+  termActivityId: string;
+  baseActivityVersionId: string;
+  revision: number;
+  title: string;
+  summary: string | null;
+  changeReason?: string | null;
+  createdByInstructorId: string | null;
+  detail: TermActivityRevisionDetailDraft;
+  topicActions: TermActivityRevisionTopicActionInput[];
+  milestones: TermActivityMilestoneInput[];
+  inheritedMilestones?: TermActivityMilestoneInput[];
+};
 
-  if (input.detail.behaviorFamily === "meeting") {
-    await tx.termMeetingActivityRevision.create({
-      data: {
-        termActivityRevisionId: revision.id,
-        calendarSlotId: input.detail.calendarSlotId ?? null,
-        startsAt: input.detail.startsAt ?? null,
-        endsAt: input.detail.endsAt ?? null,
-        status: input.detail.status ?? null,
-        modality: input.detail.modality ?? null,
-        overrideReason: input.detail.overrideReason ?? null,
-        overrideEvidence: input.detail.overrideEvidence ?? null,
-      },
-    });
-  } else if (input.detail.behaviorFamily === "coursework") {
-    await tx.termCourseworkActivityRevision.create({
-      data: {
-        termActivityRevisionId: revision.id,
-        effortMinMinutes: input.detail.effortMinMinutes ?? null,
-        effortMaxMinutes: input.detail.effortMaxMinutes ?? null,
-        lifecycleState: input.detail.lifecycleState ?? null,
-        deliveryNotes: input.detail.deliveryNotes ?? null,
-      },
-    });
+function revisionData(input: RevisionSnapshotInput) {
+  return {
+    termActivityId: input.termActivityId,
+    revision: input.revision,
+    baseActivityVersionId: input.baseActivityVersionId,
+    title: input.title,
+    summary: input.summary,
+    changeReason: input.changeReason ?? null,
+    createdByInstructorId: input.createdByInstructorId,
+  };
+}
+
+function meetingData(revisionId: string, detail: Extract<TermActivityRevisionDetailDraft, { behaviorFamily: "meeting" }>) {
+  return {
+    termActivityRevisionId: revisionId,
+    calendarSlotId: detail.calendarSlotId ?? null,
+    startsAt: detail.startsAt ?? null,
+    endsAt: detail.endsAt ?? null,
+    status: detail.status ?? null,
+    modality: detail.modality ?? null,
+    overrideReason: detail.overrideReason ?? null,
+    overrideEvidence: detail.overrideEvidence ?? null,
+  };
+}
+
+function courseworkData(revisionId: string, detail: Extract<TermActivityRevisionDetailDraft, { behaviorFamily: "coursework" }>) {
+  return {
+    termActivityRevisionId: revisionId,
+    effortMinMinutes: detail.effortMinMinutes ?? null,
+    effortMaxMinutes: detail.effortMaxMinutes ?? null,
+    lifecycleState: detail.lifecycleState ?? null,
+    deliveryNotes: detail.deliveryNotes ?? null,
+  };
+}
+
+function assessmentData(revisionId: string, detail: Extract<TermActivityRevisionDetailDraft, { behaviorFamily: "assessment" }>) {
+  return {
+    termActivityRevisionId: revisionId,
+    effortMinMinutes: detail.effortMinMinutes ?? null,
+    effortMaxMinutes: detail.effortMaxMinutes ?? null,
+    lifecycleState: detail.lifecycleState ?? null,
+    modality: detail.modality ?? null,
+    deliveryNotes: detail.deliveryNotes ?? null,
+  };
+}
+
+function topicActionData(revisionId: string, action: TermActivityRevisionTopicActionInput) {
+  return {
+    termActivityRevisionId: revisionId,
+    topicVersionId: action.topicVersionId,
+    action: action.action,
+    notes: action.notes ?? null,
+    provenance: action.provenance ?? null,
+  };
+}
+
+function milestoneData(revisionId: string, milestone: TermActivityMilestoneInput) {
+  return {
+    termActivityRevisionId: revisionId,
+    sourceTemplateId: milestone.sourceTemplateId ?? null,
+    role: milestone.role,
+    label: milestone.label,
+    linkedTermActivityId: milestone.linkedTermActivityId ?? null,
+    occursAt: milestone.occursAt ?? null,
+    timeZone: milestone.timeZone ?? null,
+    anchorPolicy: milestone.anchorPolicy,
+    notes: milestone.notes ?? null,
+    provenance: milestone.provenance ?? null,
+  };
+}
+
+export async function createRevisionSnapshot(tx: RedesignTx, input: RevisionSnapshotInput) {
+  await validateSnapshotMilestones(tx, input);
+  const revision = await tx.termActivityRevision.create({ data: revisionData(input) });
+  const { detail } = input;
+
+  if (detail.behaviorFamily === "meeting") {
+    await tx.termMeetingActivityRevision.create({ data: meetingData(revision.id, detail) });
+  } else if (detail.behaviorFamily === "coursework") {
+    await tx.termCourseworkActivityRevision.create({ data: courseworkData(revision.id, detail) });
   } else {
-    await tx.termAssessmentActivityRevision.create({
-      data: {
-        termActivityRevisionId: revision.id,
-        effortMinMinutes: input.detail.effortMinMinutes ?? null,
-        effortMaxMinutes: input.detail.effortMaxMinutes ?? null,
-        lifecycleState: input.detail.lifecycleState ?? null,
-        modality: input.detail.modality ?? null,
-        deliveryNotes: input.detail.deliveryNotes ?? null,
-      },
-    });
+    await tx.termAssessmentActivityRevision.create({ data: assessmentData(revision.id, detail) });
   }
 
   for (const action of input.topicActions) {
-    await tx.termActivityRevisionTopicAction.create({
-      data: {
-        termActivityRevisionId: revision.id,
-        topicVersionId: action.topicVersionId,
-        action: action.action,
-        notes: action.notes ?? null,
-        provenance: action.provenance ?? null,
-      },
-    });
+    await tx.termActivityRevisionTopicAction.create({ data: topicActionData(revision.id, action) });
   }
-
   for (const milestone of input.milestones) {
-    await tx.termActivityMilestone.create({
-      data: {
-        termActivityRevisionId: revision.id,
-        sourceTemplateId: milestone.sourceTemplateId ?? null,
-        role: milestone.role,
-        label: milestone.label,
-        linkedTermActivityId: milestone.linkedTermActivityId ?? null,
-        occursAt: milestone.occursAt ?? null,
-        timeZone: milestone.timeZone ?? null,
-        anchorPolicy: milestone.anchorPolicy,
-        notes: milestone.notes ?? null,
-        provenance: milestone.provenance ?? null,
-      },
-    });
+    await tx.termActivityMilestone.create({ data: milestoneData(revision.id, milestone) });
   }
-
   return tx.termActivityRevision.findUnique({
     where: { id: revision.id },
     include: revisionInclude,
   });
+}
+
+export async function createRevisionSnapshots(tx: RedesignTx, inputs: readonly RevisionSnapshotInput[]) {
+  const activityIds = new Set<string>();
+  const templateIds = new Set<string>();
+  for (const input of inputs) {
+    for (const milestone of input.milestones) {
+      if (milestone.linkedTermActivityId) {
+        activityIds.add(input.termActivityId.toLowerCase());
+        activityIds.add(milestone.linkedTermActivityId.toLowerCase());
+      }
+      if (milestone.sourceTemplateId) templateIds.add(milestone.sourceTemplateId.toLowerCase());
+    }
+  }
+  const activities = new Map<string, { termId: string }>();
+  const templates = new Map<string, { activityVersionId: string }>();
+  for (const ids of batches([...activityIds])) {
+    const rows: { id: string; termId: string }[] = await tx.termActivity.findMany({
+      where: { id: { in: ids } }, select: { id: true, termId: true },
+    });
+    for (const row of rows) activities.set(row.id, row);
+  }
+  for (const ids of batches([...templateIds])) {
+    const rows: { id: string; activityVersionId: string }[] = await tx.activityVersionMilestoneTemplate.findMany({
+      where: { id: { in: ids } }, select: { id: true, activityVersionId: true },
+    });
+    for (const row of rows) templates.set(row.id, row);
+  }
+
+  const revisions = [];
+  const meetings = [];
+  const coursework = [];
+  const assessments = [];
+  const actions = [];
+  const milestones = [];
+  const createdAt = Date.now();
+  for (const input of inputs) {
+    await validateSnapshotMilestones(tx, input, { activities, templates });
+    const id = randomUUID();
+    revisions.push({ ...revisionData(input), id });
+    const { detail } = input;
+    if (detail.behaviorFamily === "meeting") meetings.push(meetingData(id, detail));
+    else if (detail.behaviorFamily === "coursework") coursework.push(courseworkData(id, detail));
+    else assessments.push(assessmentData(id, detail));
+    actions.push(...input.topicActions.map(action => topicActionData(id, action)));
+    milestones.push(...input.milestones.map((milestone, index) => ({
+      ...milestoneData(id, milestone),
+      createdAt: new Date(createdAt + index),
+    })));
+  }
+
+  await createInBatches(tx.termActivityRevision, revisions);
+  await createInBatches(tx.termMeetingActivityRevision, meetings);
+  await createInBatches(tx.termCourseworkActivityRevision, coursework);
+  await createInBatches(tx.termAssessmentActivityRevision, assessments);
+  await createInBatches(tx.termActivityRevisionTopicAction, actions);
+  await createInBatches(tx.termActivityMilestone, milestones);
+  return revisions;
+}
+
+export async function advancePlannedRevisions(
+  tx: RedesignTx,
+  rows: readonly { termActivityId: string; expectedPlannedRevisionId: string | null; plannedRevisionId: string }[],
+  options: { requireUndelivered?: boolean; conflictMessage?: string } = {},
+) {
+  for (const batch of batches(rows)) {
+    const values = Prisma.join(batch.map(row => Prisma.sql`(
+      ${row.termActivityId}::uuid, ${row.expectedPlannedRevisionId}::uuid, ${row.plannedRevisionId}::uuid
+    )`));
+    const count = await tx.$executeRaw(Prisma.sql`
+      UPDATE term_activities AS target
+      SET planned_revision_id = source.revision_id, updated_at = ${new Date().toISOString()}::timestamptz AT TIME ZONE 'UTC'
+      FROM (VALUES ${values}) AS source(id, expected_revision_id, revision_id)
+      WHERE target.id = source.id
+        AND target.planned_revision_id IS NOT DISTINCT FROM source.expected_revision_id
+        ${options.requireUndelivered ? Prisma.sql`AND target.delivered_revision_id IS NULL` : Prisma.empty}
+    `);
+    if (count !== batch.length) throw new ConcurrencyConflictError(options.conflictMessage);
+  }
+}
+
+export async function loadRevisionTargets<T>(
+  tx: RedesignTx,
+  ids: readonly string[],
+  include: Record<string, unknown>,
+) {
+  const targets = new Map<string, T & { id: string; revisions: { revision: number }[] }>();
+  for (const batch of batches(ids)) {
+    const rows: (T & { id: string; revisions: { revision: number }[] })[] = await tx.termActivity.findMany({
+      where: { id: { in: batch } },
+      include: { ...include, revisions: { orderBy: { revision: "desc" }, take: 1 } },
+    });
+    for (const row of rows) targets.set(row.id, row);
+  }
+  return targets;
 }
 
 export const revisionInclude = {
@@ -671,6 +724,7 @@ export async function listTermActivitiesForTerm(
         { termLearningModuleId: "asc" },
         { ordinal: "asc" },
         { createdAt: "asc" },
+        { id: "asc" },
       ],
     });
   });
@@ -690,6 +744,7 @@ export async function listTermActivitiesForTermWithRevisions(
         { termLearningModuleId: "asc" },
         { ordinal: "asc" },
         { createdAt: "asc" },
+        { id: "asc" },
       ],
     });
     const revisionIds = termActivities.flatMap((activity: {
@@ -737,104 +792,94 @@ export async function getTermActivityForInstructor(
   return db.$transaction((tx) => getOwnedTermActivityForInstructor(tx, instructorId, termActivityId));
 }
 
-export async function previewTermActivityAdoption(
-  db: RedesignDb,
-  input: {
-    instructorId: string;
-    termId: string;
-    learningModuleVersionSelections: Array<{ termLearningModuleId: string; learningModuleVersionId: string }>;
-    crossCuttingSelections: Array<{ activityId: string; activityVersionId: string; termLearningModuleId?: string | null }>;
-  },
+function adoptionPreview(
+  { term, candidates, existingActivities, alreadyAdopted }: Awaited<ReturnType<typeof buildAdoptionCandidates>>,
+  expectedCurrentActivityCount: number,
 ) {
-  return db.$transaction(async (tx) => {
-    const { term, candidates, existingActivities, alreadyAdopted } = await buildAdoptionCandidates(tx, input);
-    const adoptedIds = new Set([...existingActivities.filter((row) => !row.archivedAt).map((row) => row.activityId), ...candidates.map((row) => row.activityId)]);
-    const expectedCurrentActivityCount = await tx.termActivity.count({ where: { termId: term.id } });
-    return {
-      kind: "preview" as const,
-      previewToken: previewToken({
-        termId: term.id,
-        expectedCurrentActivityCount,
-        candidates: candidates.map((candidate) => ({
-          activityId: candidate.activityId,
-          activityVersionId: candidate.activityVersionId,
-          termLearningModuleId: candidate.termLearningModuleId,
-          ordinal: candidate.ordinal,
-          milestoneTemplates: candidate.milestoneTemplates,
-        })),
-      }),
+  const adoptedIds = new Set([...existingActivities.filter((row) => !row.archivedAt).map((row) => row.activityId), ...candidates.map((row) => row.activityId)]);
+  return {
+    kind: "preview" as const,
+    previewToken: previewToken({
+      termId: term.id,
       expectedCurrentActivityCount,
-      alreadyAdopted,
-      candidates: candidates.map((candidate) => {
-        // A milestone with no date must follow a Term Activity: the database
-        // rejects an undated standalone milestone. A template that has nothing
-        // to follow is not created, and the preview lists it here.
-        const notCreated = candidate.milestoneTemplates
-          .flatMap((template) => {
-            if (!template.linkedActivityId)
-              return [{ sourceTemplateId: template.id, label: template.label, reason: "The template has no linked Activity to follow" }];
-            const reason = template.linkedActivityId === candidate.activityId
-              ? "A milestone cannot follow its own Activity"
-              : existingActivities.some((row) => row.activityId === template.linkedActivityId && row.archivedAt)
-                ? "Linked Activity is archived in this Term"
-                : !adoptedIds.has(template.linkedActivityId) ? "Linked Activity is not adopted in this Term" : null;
-            return reason ? [{ sourceTemplateId: template.id, label: template.label, reason }] : [];
-          });
-        return {
-          activityId: candidate.activityId,
-          activityVersionId: candidate.activityVersionId,
-          adoptedLabel: candidate.adoptedLabel,
-          milestoneCount: candidate.milestoneTemplates.length - notCreated.length,
-          notCreatedMilestones: notCreated,
-          ordinal: candidate.ordinal,
-          termLearningModuleId: candidate.termLearningModuleId,
-        };
-      }),
-      impact: emptyImpact(),
-    };
+      candidates: candidates.map((candidate) => ({
+        activityId: candidate.activityId,
+        activityVersionId: candidate.activityVersionId,
+        termLearningModuleId: candidate.termLearningModuleId,
+        ordinal: candidate.ordinal,
+        milestoneTemplates: candidate.milestoneTemplates,
+      })),
+    }),
+    expectedCurrentActivityCount,
+    alreadyAdopted,
+    candidates: candidates.map((candidate) => {
+      // A milestone with no date must follow a Term Activity: the database
+      // rejects an undated standalone milestone. A template that has nothing
+      // to follow is not created, and the preview lists it here.
+      const notCreated = candidate.milestoneTemplates
+        .flatMap((template) => {
+          if (!template.linkedActivityId)
+            return [{ sourceTemplateId: template.id, label: template.label, reason: "The template has no linked Activity to follow" }];
+          const reason = template.linkedActivityId === candidate.activityId
+            ? "A milestone cannot follow its own Activity"
+            : existingActivities.some((row) => row.activityId === template.linkedActivityId && row.archivedAt)
+              ? "Linked Activity is archived in this Term"
+              : !adoptedIds.has(template.linkedActivityId) ? "Linked Activity is not adopted in this Term" : null;
+          return reason ? [{ sourceTemplateId: template.id, label: template.label, reason }] : [];
+        });
+      return {
+        activityId: candidate.activityId,
+        activityVersionId: candidate.activityVersionId,
+        adoptedLabel: candidate.adoptedLabel,
+        milestoneCount: candidate.milestoneTemplates.length - notCreated.length,
+        notCreatedMilestones: notCreated,
+        ordinal: candidate.ordinal,
+        termLearningModuleId: candidate.termLearningModuleId,
+      };
+    }),
+    impact: emptyImpact(),
+  };
+}
+
+export async function previewTermActivityAdoption(db: RedesignDb, input: AdoptionInput) {
+  return db.$transaction(async (tx) => {
+    const adoption = await buildAdoptionCandidates(tx, input);
+    const count = await tx.termActivity.count({ where: { termId: adoption.term.id } });
+    return adoptionPreview(adoption, count);
   });
 }
 
 export async function applyTermActivityAdoption(
   db: RedesignDb,
-  input: {
-    instructorId: string;
-    termId: string;
-    learningModuleVersionSelections: Array<{ termLearningModuleId: string; learningModuleVersionId: string }>;
-    crossCuttingSelections: Array<{ activityId: string; activityVersionId: string; termLearningModuleId?: string | null }>;
-    previewToken: string;
-    expectedCurrentActivityCount: number;
-  },
+  input: AdoptionInput & { previewToken: string; expectedCurrentActivityCount: number },
 ) {
   try {
-  return await db.$transaction(
-    async (tx) => {
-    // Serialize with Term activation, then read the Term status after the lock.
-    await lockTermRow(tx, input.termId);
-    const preview = await previewTermActivityAdoption(
-      { $transaction: async <T>(fn: (nestedTx: RedesignTx) => Promise<T>) => fn(tx) },
-      input,
-    );
-    const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
-    assertWritableTerm(term.status);
+    return await db.$transaction(
+      async (tx) => {
+        // Serialize with Term activation, then read the Term status after the lock.
+        await lockTermRow(tx, input.termId);
+        const adoption = await buildAdoptionCandidates(tx, input);
+        const count = await tx.termActivity.count({ where: { termId: adoption.term.id } });
+        const preview = adoptionPreview(adoption, count);
+        const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+        assertWritableTerm(term.status);
 
-    if (
-      preview.previewToken !== input.previewToken ||
-      preview.expectedCurrentActivityCount !== input.expectedCurrentActivityCount
-    ) {
-      throw new ConcurrencyConflictError("Term Activity adoption preview is stale");
-    }
+        if (
+          preview.previewToken !== input.previewToken ||
+          preview.expectedCurrentActivityCount !== input.expectedCurrentActivityCount
+        ) {
+          throw new ConcurrencyConflictError("Term Activity adoption preview is stale");
+        }
 
-    const currentCount = await tx.termActivity.count({ where: { termId: term.id } });
-    if (currentCount !== input.expectedCurrentActivityCount) {
-      throw new ConcurrencyConflictError("Term Activity adoption changed while this edit was in progress");
-    }
+        const currentCount = await tx.termActivity.count({ where: { termId: term.id } });
+        if (currentCount !== input.expectedCurrentActivityCount) {
+          throw new ConcurrencyConflictError("Term Activity adoption changed while this edit was in progress");
+        }
 
-    const createdActivities: Array<{ id: string; activityId: string }> = [];
-    const candidates = await buildAdoptionCandidates(tx, input);
-    for (const candidate of candidates.candidates) {
-      const row = await tx.termActivity.create({
-        data: {
+        const createdAt = Date.now();
+        const createdActivities = adoption.candidates.map((candidate, index) => ({
+          createdAt: new Date(createdAt + index),
+          id: randomUUID(),
           termId: term.id,
           courseId: term.courseId,
           activityId: candidate.activityId,
@@ -844,67 +889,57 @@ export async function applyTermActivityAdoption(
           termLearningModuleId: candidate.termLearningModuleId,
           ordinal: candidate.ordinal,
           lifecycleState: null,
-        },
-      });
-      createdActivities.push({ id: row.id, activityId: row.activityId });
-    }
+        }));
+        await createInBatches(tx.termActivity, createdActivities);
+        const linkedIds = new Map(
+          [...adoption.existingActivities.filter(row => !row.archivedAt), ...createdActivities]
+            .map(row => [row.activityId, row.id]),
+        );
+        const snapshots = adoption.candidates.map((candidate, index): RevisionSnapshotInput => ({
+          termActivityId: createdActivities[index].id,
+          baseActivityVersionId: candidate.activityVersionId,
+          revision: 1,
+          title: candidate.baseRevision.title,
+          summary: candidate.baseRevision.summary,
+          createdByInstructorId: input.instructorId,
+          detail: candidate.baseRevision.detail,
+          topicActions: candidate.baseRevision.topicActions,
+          milestones: candidate.milestoneTemplates.flatMap(template => {
+            const linkedTermActivityId = template.linkedActivityId && template.linkedActivityId !== candidate.activityId
+              ? linkedIds.get(template.linkedActivityId)
+              : null;
+            // The preview lists undated milestones that have nothing to follow.
+            if (!linkedTermActivityId) return [];
+            return [{
+              sourceTemplateId: template.id, role: template.role, label: template.label,
+              timeZone: template.timeZone, notes: template.notes, occursAt: null,
+              linkedTermActivityId, anchorPolicy: "follow_activity",
+            }];
+          }),
+        }));
+        const revisions = await createRevisionSnapshots(tx, snapshots);
+        await advancePlannedRevisions(tx, revisions.map(revision => ({
+          termActivityId: revision.termActivityId,
+          expectedPlannedRevisionId: null,
+          plannedRevisionId: revision.id,
+        })), { conflictMessage: "Term Activity adoption changed while this edit was in progress" });
 
-    const pointerRows = [];
-    for (const candidate of candidates.candidates) {
-      const termActivityId = createdActivities.find((row) => row.activityId === candidate.activityId)?.id;
-      if (!termActivityId) continue;
-      const revision = await createRevisionSnapshot(tx, {
-        termActivityId,
-        baseActivityVersionId: candidate.activityVersionId,
-        revision: 1,
-        title: candidate.baseRevision.title,
-        summary: candidate.baseRevision.summary,
-        createdByInstructorId: input.instructorId,
-        detail: candidate.baseRevision.detail,
-        topicActions: candidate.baseRevision.topicActions,
-        milestones: candidate.milestoneTemplates.flatMap((template) => {
-          const linkedTermActivityId = !template.linkedActivityId || template.linkedActivityId === candidate.activityId ? null : [...createdActivities, ...candidates.existingActivities.filter((row) => !row.archivedAt)]
-            .find((row) => row.activityId === template.linkedActivityId)?.id ?? null;
-          // An undated milestone with nothing to follow is not created; see the preview.
-          if (!linkedTermActivityId) return [];
-          return [{
-            sourceTemplateId: template.id, role: template.role, label: template.label,
-            timeZone: template.timeZone, notes: template.notes, occursAt: null,
-            linkedTermActivityId, anchorPolicy: "follow_activity" as const,
-          }];
-        }),
-      });
-      pointerRows.push(
-        tx.termActivity.update({
-          where: { id: termActivityId },
-          data: {
-            plannedRevisionId: revision?.id ?? null,
-          },
-        }),
-      );
-    }
-    await Promise.all(pointerRows);
+        // Meetings join their Term's series. A planned Term shows tentative
+        // numbers; an active Term numbers the new meetings after the existing ones.
+        if (term.status === "active") await assignTermMeetingNumbers(tx, term.id);
+        else await attachTermMeetingSeries(tx, term.id);
 
-    // Meetings join their Term's series. A planned Term shows tentative
-    // numbers; an active Term numbers the new meetings after the existing ones.
-    if (term.status === "active") await assignTermMeetingNumbers(tx, term.id);
-    else await attachTermMeetingSeries(tx, term.id);
-
-    return {
-      kind: "applied" as const,
-      termActivities: await tx.termActivity.findMany({
-        where: { termId: term.id },
-        include: { activityTypeVersion: { select: { activityTypeId: true } } },
-        orderBy: [{ termLearningModuleId: "asc" }, { ordinal: "asc" }, { createdAt: "asc" }],
-      }),
-    };
-    },
-    // Adoption creates one Term Activity and one revision per candidate in a
-    // sequential loop, so the transaction grows with the size of the Learning
-    // Module. Prisma's default 5s interactive-transaction timeout is ample
-    // against a local database and not against a remote one.
-    { timeout: 300_000, maxWait: 30_000 },
-  );
+        return {
+          kind: "applied" as const,
+          termActivities: await tx.termActivity.findMany({
+            where: { termId: term.id },
+            include: { activityTypeVersion: { select: { activityTypeId: true } } },
+            orderBy: [{ termLearningModuleId: "asc" }, { ordinal: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+          }),
+        };
+      },
+      { timeout: 300_000, maxWait: 30_000 },
+    );
   } catch (error) {
     if (isUniqueConstraintError(error)) throw new ConcurrencyConflictError("Term Activity adoption changed while this edit was in progress");
     throw error;

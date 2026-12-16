@@ -87,79 +87,40 @@ function baseActivityVersion(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function adoptionTx(termActivityCreates: any[], termActivityUpdates: any[], status: "planned" | "active" = "active") {
+function adoptionTx(termActivityCreates: any[], termActivityUpdates: any[], status: "planned" | "active" = "active", meetingCreates: any[] = []) {
   return {
     term: { findUnique: async () => ({ ...baseTerm(), status }) },
     termLearningModule: {
-      findUnique: async () => ({ id: "tlm-1", termId: "term-1", courseId: "course-1", learningModuleId: "lm-1" }),
+      findMany: async () => [{ id: "tlm-1", termId: "term-1", courseId: "course-1", learningModuleId: "lm-1" }],
     },
     learningModuleVersion: {
-      findUnique: async () => ({
+      findMany: async () => [{
         id: "lmv-1",
         learningModuleId: "lm-1",
         activities: [{ activityVersionId: "av-1", sequence: 0 }],
-      }),
+      }],
     },
-    activityVersion: { findUnique: async () => baseActivityVersion() },
-    courseActivityTypeVersion: { findUnique: async () => ({ courseId: "course-1" }) },
+    activityVersion: { findMany: async () => [baseActivityVersion()] },
+    courseActivityTypeVersion: { findMany: async () => [{ activityTypeVersionId: "atv-1" }] },
     termActivity: {
-      count: async () => 0,
-      create: async ({ data }: any) => {
-        termActivityCreates.push(data);
-        return { id: "ta-1", archivedAt: null, plannedRevisionId: null, deliveredRevisionId: null, ...data };
+      count: async () => termActivityCreates.length,
+      createMany: async ({ data }: any) => {
+        termActivityCreates.push(...data.map((row: any) => ({
+          archivedAt: null, plannedRevisionId: null, deliveredRevisionId: null, ...row,
+        })));
       },
-      update: async ({ data }: any) => {
-        termActivityUpdates.push(data);
-        return data;
-      },
-      findMany: async () => termActivityCreates.length ? [{
-        id: "ta-1",
-        termId: "term-1",
-        courseId: "course-1",
-        activityId: "activity-1",
-        plannedActivityVersionId: "av-1",
-        activityTypeVersionId: "atv-1",
-        adoptedLabel: "Lecture",
-        termLearningModuleId: "tlm-1",
-        ordinal: 0,
-        lifecycleState: null,
-        plannedRevisionId: "tar-1",
-        deliveredRevisionId: null,
-        archivedAt: null,
-      }] : [],
+      findMany: async () => termActivityCreates,
     },
-    termActivityRevision: {
-      create: async ({ data }: any) => ({ id: "tar-1", createdAt: new Date("2026-07-15T00:00:00.000Z"), ...data }),
-      findUnique: async () => ({
-        id: "tar-1",
-        termActivityId: "ta-1",
-        revision: 1,
-        baseActivityVersionId: "av-1",
-        title: "Lecture 1",
-        summary: "Overview",
-        changeReason: null,
-        createdByInstructorId: "instructor-1",
-        createdAt: new Date("2026-07-15T00:00:00.000Z"),
-        meetingDetail: {
-          calendarSlotId: null,
-          startsAt: null,
-          endsAt: null,
-          status: null,
-          modality: "in_person",
-          overrideReason: null,
-          overrideEvidence: null,
-        },
-        courseworkDetail: null,
-        assessmentDetail: null,
-        topicActions: [],
-        milestones: [],
-      }),
+    $executeRaw: async ({ values }: { values: string[] }) => {
+      const [, id, , plannedRevisionId] = values;
+      const row = termActivityCreates.find(row => row.id === id);
+      Object.assign(row, { plannedRevisionId });
+      termActivityUpdates.push({ plannedRevisionId });
+      return 1;
     },
-    termMeetingActivityRevision: { create: async () => ({}) },
-    termCourseworkActivityRevision: { create: async () => ({}) },
-    termAssessmentActivityRevision: { create: async () => ({}) },
-    termActivityRevisionTopicAction: { create: async () => ({}) },
-    termActivityMilestone: { create: async () => ({}) },
+    termActivityRevision: { createMany: async () => ({}) },
+    termMeetingActivityRevision: { createMany: async ({ data }: any) => { meetingCreates.push(...data); } },
+    termActivityRevisionTopicAction: { createMany: async () => ({}) },
   };
 }
 
@@ -175,26 +136,25 @@ describe("Term Activity adoption", () => {
     }));
     const tx = {
       term: { findUnique: async () => baseTerm() },
-      activityVersion: { findUnique: async ({ where, include }: any) => {
+      activityVersion: { findMany: async ({ where, include }: any) => {
         expect(include.milestoneTemplates).toEqual({ orderBy: { sequence: "asc" } });
-        return baseActivityVersion({ id: where.id, activityId: where.id,
-          milestoneTemplates: where.id === "a-work" ? templates : [],
-          ...(where.id === "a-work" ? { meetingDetail: null, courseworkDetail: { effortMinMinutes: 60, effortMaxMinutes: 120 } } : {}) });
+        return where.id.in.map((id: string) => baseActivityVersion({ id, activityId: id,
+          milestoneTemplates: id === "a-work" ? templates : [],
+          ...(id === "a-work" ? { meetingDetail: null, courseworkDetail: { effortMinMinutes: 60, effortMaxMinutes: 120 } } : {}) }));
       } },
-      courseActivityTypeVersion: { findUnique: async () => ({}) },
-      activityVersionMilestoneTemplate: { findUnique: async () => ({ activityVersionId: "a-work" }) },
+      courseActivityTypeVersion: { findMany: async () => [{ activityTypeVersionId: "atv-1" }] },
+      activityVersionMilestoneTemplate: { findMany: async () => templates.map(t => ({ id: t.id, activityVersionId: "a-work" })) },
       termActivity: {
-        findUnique: async ({ where }: any) => rows.find(row => row.id === where.id),
         count: async () => rows.length,
         findMany: async () => rows,
-        create: async ({ data }: any) => { const row = { id: `ta-${data.activityId}`, ...data }; rows.push(row); return row; },
-        update: async () => ({}),
+        createMany: async ({ data }: any) => { rows.push(...data); },
       },
-      termActivityRevision: { create: async ({ data }: any) => ({ id: `revision-${data.termActivityId}`, ...data }), findUnique: async () => ({ id: "revision" }) },
-      termMeetingActivityRevision: { create: async () => ({}) },
-      termCourseworkActivityRevision: { create: async ({ data }: any) => { effortDetails.push(data); return data; } },
-      termActivityRevisionTopicAction: { create: async () => ({}) },
-      termActivityMilestone: { create: async ({ data }: any) => { milestones.push(data); return data; } },
+      $executeRaw: async ({ values }: { values: string[] }) => (values.length - 1) / 3,
+      termActivityRevision: { createMany: async () => ({}) },
+      termMeetingActivityRevision: { createMany: async () => ({}) },
+      termCourseworkActivityRevision: { createMany: async ({ data }: any) => { effortDetails.push(...data); } },
+      termActivityRevisionTopicAction: { createMany: async () => ({}) },
+      termActivityMilestone: { createMany: async ({ data }: any) => { milestones.push(...data); } },
     };
     const input = { instructorId: "instructor-1", termId: "term-1", learningModuleVersionSelections: [],
       crossCuttingSelections: (["same apply", "already adopted", "archived"].includes(linkCase) ? ["a-work", "z-meeting"] : ["a-work"])
@@ -217,7 +177,7 @@ describe("Term Activity adoption", () => {
     await applyTermActivityAdoption(db, { ...input, previewToken: preview.previewToken, expectedCurrentActivityCount: preview.expectedCurrentActivityCount });
     expect(milestones).toEqual(followed ? templates.map((t) => expect.objectContaining({
       sourceTemplateId: t.id, role: t.role, label: t.label, timeZone: t.timeZone, notes: t.notes, occursAt: null,
-      linkedTermActivityId: "ta-z-meeting", anchorPolicy: "follow_activity",
+      linkedTermActivityId: rows.find(row => row.activityId === "z-meeting")?.id, anchorPolicy: "follow_activity",
     })) : []);
     // The database check: follow_activity needs a link; fixed_instant and standalone need a date.
     for (const milestone of milestones)
@@ -236,18 +196,18 @@ describe("Term Activity adoption", () => {
     const tx = {
       term: { findUnique: async () => baseTerm() },
       termLearningModule: {
-        findUnique: async () => ({ id: "tlm-1", termId: "term-1", courseId: "course-1", learningModuleId: "lm-1" }),
+        findMany: async () => [{ id: "tlm-1", termId: "term-1", courseId: "course-1", learningModuleId: "lm-1" }],
       },
       learningModuleVersion: {
-        findUnique: async () => ({
+        findMany: async () => [{
           id: "lmv-1",
           learningModuleId: "lm-1",
           activities: [{ activityVersionId: "av-1", sequence: 2 }],
-        }),
+        }],
       },
       activityVersion: {
-        findUnique: async ({ where }: any) =>
-          where.id === "av-1"
+        findMany: async ({ where }: any) => where.id.in.map((id: string) =>
+          id === "av-1"
             ? baseActivityVersion()
             : baseActivityVersion({
                 id: "av-2",
@@ -262,10 +222,10 @@ describe("Term Activity adoption", () => {
                 },
                 meetingDetail: null,
                 courseworkDetail: {},
-              }),
+              })),
       },
       courseActivityTypeVersion: {
-        findUnique: async () => ({ courseId: "course-1" }),
+        findMany: async () => [{ activityTypeVersionId: "atv-1" }, { activityTypeVersionId: "atv-2" }],
       },
       termActivity: { count: async () => 0, findMany: async () => [] },
     };
@@ -328,7 +288,8 @@ describe("Term Activity adoption", () => {
       activityTypeVersionId: "atv-1",
       adoptedLabel: "Lecture",
     }));
-    expect(termActivityUpdates[0]).toEqual({ plannedRevisionId: "tar-1" });
+    expect(termActivityUpdates[0]).toEqual({ plannedRevisionId: expect.any(String) });
+    expect(applied.termActivities[0].plannedRevisionId).toBe(termActivityUpdates[0].plannedRevisionId);
     expect(applied.termActivities[0].plannedActivityVersionId).toBe("av-1");
   });
 
@@ -372,79 +333,7 @@ describe("Term Activity adoption", () => {
     const termActivityCreates: any[] = [];
     const termActivityUpdates: any[] = [];
     const meetingCreates: any[] = [];
-    const tx = {
-      term: { findUnique: async () => baseTerm() },
-      termLearningModule: {
-        findUnique: async () => ({ id: "tlm-1", termId: "term-1", courseId: "course-1", learningModuleId: "lm-1" }),
-      },
-      learningModuleVersion: {
-        findUnique: async () => ({
-          id: "lmv-1",
-          learningModuleId: "lm-1",
-          activities: [{ activityVersionId: "av-1", sequence: 0 }],
-        }),
-      },
-      activityVersion: { findUnique: async () => baseActivityVersion() },
-      courseActivityTypeVersion: { findUnique: async () => ({ courseId: "course-1" }) },
-      termActivity: {
-        count: async () => 0,
-        create: async ({ data }: any) => {
-          termActivityCreates.push(data);
-          return { id: "ta-1", archivedAt: null, plannedRevisionId: null, deliveredRevisionId: null, ...data };
-        },
-        update: async ({ data }: any) => {
-          termActivityUpdates.push(data);
-          return data;
-        },
-        findMany: async () => termActivityCreates.length ? [{
-          id: "ta-1",
-          termId: "term-1",
-          courseId: "course-1",
-          activityId: "activity-1",
-          plannedActivityVersionId: "av-1",
-          activityTypeVersionId: "atv-1",
-          adoptedLabel: "Lecture",
-          termLearningModuleId: "tlm-1",
-          ordinal: 0,
-          lifecycleState: null,
-          plannedRevisionId: "tar-1",
-          deliveredRevisionId: null,
-          archivedAt: null,
-        }] : [],
-      },
-      termActivityRevision: {
-        create: async ({ data }: any) => ({ id: "tar-1", createdAt: new Date("2026-07-15T00:00:00.000Z"), ...data }),
-        findUnique: async () => ({
-          id: "tar-1",
-          termActivityId: "ta-1",
-          revision: 1,
-          baseActivityVersionId: "av-1",
-          title: "Lecture 1",
-          summary: "Overview",
-          changeReason: null,
-          createdByInstructorId: "instructor-1",
-          createdAt: new Date("2026-07-15T00:00:00.000Z"),
-          meetingDetail: {
-            calendarSlotId: null,
-            startsAt: null,
-            endsAt: null,
-            status: null,
-            modality: "in_person",
-            overrideReason: null,
-            overrideEvidence: null,
-          },
-          courseworkDetail: null,
-          assessmentDetail: null,
-          topicActions: [],
-          milestones: [],
-        }),
-      },
-      termMeetingActivityRevision: { create: async ({ data }: any) => { meetingCreates.push(data); return data; } },
-      termCourseworkActivityRevision: { create: async () => ({}) },
-      termAssessmentActivityRevision: { create: async () => ({}) },
-      termActivityRevisionTopicAction: { create: async () => ({}) },
-      termActivityMilestone: { create: async () => ({}) },
-    };
+    const tx = adoptionTx(termActivityCreates, termActivityUpdates, "active", meetingCreates);
 
     const preview = await previewTermActivityAdoption(createTransactionalDb(tx), {
       instructorId: "instructor-1",
@@ -472,7 +361,8 @@ describe("Term Activity adoption", () => {
       activityTypeVersionId: "atv-1",
       adoptedLabel: "Lecture",
     }));
-    expect(termActivityUpdates[0]).toEqual({ plannedRevisionId: "tar-1" });
+    expect(termActivityUpdates[0]).toEqual({ plannedRevisionId: expect.any(String) });
+    expect(applied.termActivities[0].plannedRevisionId).toBe(termActivityUpdates[0].plannedRevisionId);
     expect(applied.termActivities[0].plannedActivityVersionId).toBe("av-1");
     expect(applied.termActivities[0].deliveredRevisionId).toBeNull();
     expect(applied.termActivities[0].lifecycleState).toBeNull();

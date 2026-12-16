@@ -1,3 +1,5 @@
+import type { Prisma } from "@prisma/client";
+import { createInBatches } from "./db-batches";
 import { dateOnly, effectiveRevision } from "@/lib/term-revision-rules";
 import { createHash } from "node:crypto";
 import { ConcurrencyConflictError, DomainInvariantError } from "./errors";
@@ -10,7 +12,9 @@ import {
 import { getOwnedTermForInstructor } from "./ownership-service";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
 import {
-  createRevisionSnapshot,
+  advancePlannedRevisions,
+  createRevisionSnapshots,
+  loadRevisionTargets,
   revisionInclude,
 } from "./term-activity-service";
 import type { RedesignDb, RedesignTx } from "./types";
@@ -33,8 +37,10 @@ function presetPatternId(termId: string, activityTypeVersionId: string) {
   return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
 }
 
-async function buildPreview(tx: RedesignTx, input: Input) {
-  const ownedTerm = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+async function buildPreview(
+  tx: RedesignTx, input: Input,
+  ownedTerm: Awaited<ReturnType<typeof getOwnedTermForInstructor>>,
+) {
   const swaps = await loadTermTeachingDaySwaps(tx, ownedTerm);
   const [rows, slots, patterns, exceptions] = await Promise.all([
     tx.termActivity.findMany({
@@ -45,8 +51,8 @@ async function buildPreview(tx: RedesignTx, input: Input) {
       },
       include: {
         termLearningModule: true,
-        plannedRevision: { include: revisionInclude },
-        deliveredRevision: { include: revisionInclude },
+        plannedRevision: { select: { meetingDetail: true } },
+        deliveredRevision: { select: { meetingDetail: true } },
         plannedActivityVersion: { include: { meetingDetail: true } },
         activityTypeVersion: { select: { activityTypeId: true } },
       },
@@ -205,7 +211,10 @@ async function buildPreview(tx: RedesignTx, input: Input) {
   };
 }
 export async function previewMeetingPlacement(db: RedesignDb, input: Input) {
-  return db.$transaction((tx) => buildPreview(tx, input));
+  return db.$transaction(async (tx) => {
+    const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+    return buildPreview(tx, input, term);
+  });
 }
 export async function applyMeetingPlacement(
   db: RedesignDb,
@@ -221,7 +230,7 @@ export async function applyMeetingPlacement(
         );
         if (term.status === "closed")
           throw new DomainInvariantError("Closed Terms are read-only");
-        const preview = await buildPreview(tx, input);
+        const preview = await buildPreview(tx, input, term);
         if (preview.previewToken !== input.previewToken)
           throw new ConcurrencyConflictError(
             "Meeting placement preview is stale",
@@ -233,14 +242,14 @@ export async function applyMeetingPlacement(
         if (!preview.placements.length)
           throw new DomainInvariantError("No meetings can be placed");
         const placedTypes = new Set<string>();
-        for (const placement of preview.placements) {
-          const row = await tx.termActivity.findUnique({
-            where: { id: placement.termActivityId },
-            include: {
-              plannedRevision: { include: revisionInclude },
-              revisions: { orderBy: { revision: "desc" }, take: 1 },
-            },
-          });
+        const targets = await loadRevisionTargets<{
+          activityTypeVersionId: string;
+          deliveredRevisionId: string | null;
+          plannedRevisionId: string | null;
+          plannedRevision: Prisma.TermActivityRevisionGetPayload<{ include: typeof revisionInclude }> | null;
+        }>(tx, preview.placements.map(placement => placement.termActivityId), { plannedRevision: { include: revisionInclude } });
+        const snapshots = preview.placements.map(placement => {
+          const row = targets.get(placement.termActivityId);
           if (
             !row ||
             row.deliveredRevisionId ||
@@ -251,7 +260,7 @@ export async function applyMeetingPlacement(
           const current = row.plannedRevision;
           if (!current?.meetingDetail)
             throw new DomainInvariantError("Meeting has no planned revision");
-          const revision = await createRevisionSnapshot(tx, {
+          return {
             termActivityId: row.id,
             baseActivityVersionId: current.baseActivityVersionId,
             revision: (row.revisions[0]?.revision ?? 0) + 1,
@@ -261,7 +270,7 @@ export async function applyMeetingPlacement(
             createdByInstructorId: input.instructorId,
             detail: {
               ...current.meetingDetail,
-              behaviorFamily: "meeting",
+              behaviorFamily: "meeting" as const,
               calendarSlotId: placement.calendarSlotId,
               startsAt: placement.startsAt,
               endsAt: placement.endsAt,
@@ -269,17 +278,14 @@ export async function applyMeetingPlacement(
             topicActions: current.topicActions,
             milestones: current.milestones,
             inheritedMilestones: current.milestones,
-          });
-          const updated = await tx.termActivity.updateMany({
-            where: {
-              id: row.id,
-              plannedRevisionId: placement.expectedPlannedRevisionId,
-              deliveredRevisionId: null,
-            },
-            data: { plannedRevisionId: revision.id },
-          });
-          if (updated.count !== 1) throw new ConcurrencyConflictError();
-        }
+          };
+        });
+        const revisions = await createRevisionSnapshots(tx, snapshots);
+        await advancePlannedRevisions(tx, revisions.map((revision, index) => ({
+          termActivityId: revision.termActivityId,
+          expectedPlannedRevisionId: preview.placements[index].expectedPlannedRevisionId,
+          plannedRevisionId: revision.id,
+        })), { requireUndelivered: true });
         let storedMeetingPatternCount = 0;
         if (input.defaultMeetingTime) {
           const patterns = await tx.termMeetingPattern.findMany({
@@ -313,22 +319,18 @@ export async function applyMeetingPlacement(
               );
             },
           );
-          for (const activityTypeVersionId of placedTypes) {
-            if (existingTypes.has(activityTypeVersionId)) continue;
-            await tx.termMeetingPattern.create({
-              data: {
-                id: presetPatternId(input.termId, activityTypeVersionId),
-                termId: input.termId,
-                activityTypeVersionId,
-                label: null,
-                daysOfWeek,
-                ...input.defaultMeetingTime,
-                startsOn: term.startDate,
-                endsOn: term.endDate,
-              },
-            });
-            storedMeetingPatternCount += 1;
-          }
+          const newPatterns = [...placedTypes].filter(id => !existingTypes.has(id)).map(activityTypeVersionId => ({
+            id: presetPatternId(input.termId, activityTypeVersionId),
+            termId: input.termId,
+            activityTypeVersionId,
+            label: null,
+            daysOfWeek,
+            ...input.defaultMeetingTime!,
+            startsOn: term.startDate,
+            endsOn: term.endDate,
+          }));
+          await createInBatches(tx.termMeetingPattern, newPatterns);
+          storedMeetingPatternCount = newPatterns.length;
         }
         return {
           storedMeetingPatternCount,

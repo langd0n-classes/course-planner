@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+import { batches } from "./db-batches";
 import { effectiveRevision } from "@/lib/term-revision-rules";
 import { planSeriesNumbers, type SeriesMeetingInput } from "@/lib/meeting-series";
 import { ConcurrencyConflictError } from "./errors";
@@ -66,6 +68,7 @@ async function attachMeetingSeries(tx: RedesignTx, termId: string): Promise<stri
   for (const row of rows) {
     if (row.meetingSeriesId) seriesByType.set(row.activityTypeVersion.activityTypeId, row.meetingSeriesId);
   }
+  const attachments = new Map<string, string[]>();
   for (const row of rows) {
     if (row.meetingSeriesId) continue;
     const activityTypeId = row.activityTypeVersion.activityTypeId;
@@ -79,7 +82,17 @@ async function attachMeetingSeries(tx: RedesignTx, termId: string): Promise<stri
       seriesId = series.id as string;
       seriesByType.set(activityTypeId, seriesId);
     }
-    await tx.termActivity.updateMany({ where: { id: row.id, meetingSeriesId: null }, data: { meetingSeriesId: seriesId } });
+    const ids = attachments.get(seriesId) ?? [];
+    ids.push(row.id);
+    attachments.set(seriesId, ids);
+  }
+  for (const [seriesId, ids] of attachments) {
+    for (const batch of batches(ids)) {
+      await tx.termActivity.updateMany({
+        where: { id: { in: batch }, meetingSeriesId: null },
+        data: { meetingSeriesId: seriesId },
+      });
+    }
   }
   return [...new Set(seriesByType.values())].sort();
 }
@@ -105,17 +118,22 @@ export async function assignTermMeetingNumbers(tx: RedesignTx, termId: string): 
     const plan = planSeriesNumbers(rows.map(toInput));
     let highest = 0;
     for (const entry of plan.values()) highest = Math.max(highest, entry.number);
-    for (const row of rows) {
+    const changes = rows.flatMap(row => {
       const entry = plan.get(row.id);
-      if (!entry?.tentative) continue;
-      const updated = await tx.termActivity.updateMany({
-        where: { id: row.id, seriesNumber: null },
-        data: { seriesNumber: entry.number },
-      });
-      if (updated.count !== 1) {
+      return entry?.tentative ? [{ id: row.id, number: entry.number }] : [];
+    });
+    for (const batch of batches(changes)) {
+      const values = Prisma.join(batch.map(row => Prisma.sql`(${row.id}::uuid, ${row.number}::integer)`));
+      const count = await tx.$executeRaw(Prisma.sql`
+        UPDATE term_activities AS target
+        SET series_number = source.number, updated_at = ${new Date().toISOString()}::timestamptz AT TIME ZONE 'UTC'
+        FROM (VALUES ${values}) AS source(id, number)
+        WHERE target.id = source.id AND target.series_number IS NULL
+      `);
+      if (count !== batch.length) {
         throw new ConcurrencyConflictError("Meeting numbers changed while this edit was in progress");
       }
-      assigned += 1;
+      assigned += count;
     }
     await tx.termMeetingSeries.update({ where: { id: seriesId }, data: { nextNumber: highest + 1 } });
   }

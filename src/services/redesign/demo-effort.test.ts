@@ -3,8 +3,7 @@ import { seedDemoEffort } from "./demo-effort";
 it("loads three student sizes, two kinds and estimates including a parts total", async () => {
   const sizes = vi.fn();
   const kinds = vi.fn(async () => ({ id: "kind" }));
-  const coursework = vi.fn();
-  const assessment = vi.fn();
+  const update = vi.fn();
   const parts = vi.fn();
   await seedDemoEffort(
     {
@@ -12,13 +11,12 @@ it("loads three student sizes, two kinds and estimates including a parts total",
       courseEffortPartKind: { create: kinds },
       activityVersion: {
         findMany: async () => [
-          { id: "phases", courseworkDetail: {}, activity: { stableCode: "ACT-DEMO-WINDOW-PHASES" } },
-          { id: "cw", courseworkDetail: {}, activity: { stableCode: "ACT-DEMO-WINDOW-PROJECT" } },
-          { id: "exam", assessmentDetail: {}, activity: { stableCode: "ACT-DEMO-WINDOW-DUE" } },
+          { id: "phases", courseworkDetail: {}, activity: { stableCode: "ACT-OPEN-PRACTICE" } },
+          { id: "cw", courseworkDetail: {}, activity: { stableCode: "ACT-TEAM-PROJECT" } },
+          { id: "exam", assessmentDetail: {}, activity: { stableCode: "ACT-CHECK-01" } },
         ],
       },
-      courseworkActivityVersion: { update: coursework },
-      assessmentActivityVersion: { update: assessment },
+      $executeRaw: update,
       activityVersionEffortPart: { createMany: parts },
     },
     "c",
@@ -29,15 +27,9 @@ it("loads three student sizes, two kinds and estimates including a parts total",
     { label: "Large", minMinutes: 180, maxMinutes: 300 },
   ]);
   expect(kinds).toHaveBeenCalledTimes(2);
-  expect(coursework).toHaveBeenCalledTimes(1);
-  expect(coursework.mock.calls[0][0].where).toEqual({ activityVersionId: "cw" });
-  expect(coursework.mock.calls[0][0].data).toEqual({
-    effortMinMinutes: 60,
-    effortMaxMinutes: 120,
-  });
-  expect(assessment.mock.calls[0][0].data).toEqual({
-    effortMinMinutes: 30,
-    effortMaxMinutes: 45,
-  });
+  expect(update.mock.calls.map(([query]) => [query.sql.match(/UPDATE (\w+)/)?.[1], query.values])).toEqual([
+    ["coursework_activity_versions", ["cw", 180, 300]],
+    ["assessment_activity_versions", ["exam", 15, 25]],
+  ]);
   expect(parts.mock.calls[0][0].data).toHaveLength(2);
 });

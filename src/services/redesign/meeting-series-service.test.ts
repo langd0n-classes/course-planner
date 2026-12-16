@@ -38,14 +38,24 @@ function fakeTx(rows: Row[], options: { refuseNumberUpdate?: boolean } = {}) {
         .sort((a, b) => a.id.localeCompare(b.id))
         .map(shaped),
       updateMany: async ({ where, data }: any) => {
-        const target = rows.find((r) => r.id === where.id);
-        if (!target || options.refuseNumberUpdate && "seriesNumber" in data) return { count: 0 };
-        if ("meetingSeriesId" in where && target.meetingSeriesId !== where.meetingSeriesId) return { count: 0 };
-        if ("seriesNumber" in where && target.seriesNumber !== where.seriesNumber) return { count: 0 };
-        Object.assign(target, data);
-        log.push(`${target.id}:${JSON.stringify(data)}`);
-        return { count: 1 };
+        const targets = rows.filter(r => where.id.in.includes(r.id) && r.meetingSeriesId === null);
+        for (const target of targets) {
+          Object.assign(target, data);
+          log.push(`${target.id}:${JSON.stringify(data)}`);
+        }
+        return { count: targets.length };
       },
+    },
+    $executeRaw: async ({ values }: { values: (string | number)[] }) => {
+      let count = 0;
+      for (let i = 1; i < values.length; i += 2) {
+        const target = rows.find(r => r.id === values[i] && r.seriesNumber === null);
+        if (!target || options.refuseNumberUpdate) continue;
+        target.seriesNumber = values[i + 1] as number;
+        log.push(`${target.id}:${JSON.stringify({ seriesNumber: target.seriesNumber })}`);
+        count += 1;
+      }
+      return count;
     },
     termMeetingSeries: {
       upsert: async ({ where, create }: any) => {

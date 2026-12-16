@@ -1,9 +1,10 @@
+import { smallExemplarSnapshot } from "./exemplar-test-fixture";
 import { expect, it } from "vitest";
-import { ExemplarImportService, genericDemoExemplarSnapshot } from "./exemplar-import-service";
+import { ExemplarImportService } from "./exemplar-import-service";
 
 const service = new ExemplarImportService();
 function invalid(path: string, value: unknown) {
-  const snapshot = structuredClone(genericDemoExemplarSnapshot);
+  const snapshot = structuredClone(smallExemplarSnapshot);
   const parts = path.split(".");
   let target = snapshot as unknown as Record<string, unknown>;
   for (const part of parts.slice(0, -1)) target = target[part] as Record<string, unknown>;
@@ -28,14 +29,14 @@ it.each([
   expect(() => service.stage(invalid(path, value))).toThrow(problemPath);
 });
 it.each([
-  ["topics", 501, genericDemoExemplarSnapshot.topics[0], "$.topics"],
-  ["activities", 501, genericDemoExemplarSnapshot.activities[0], "$.activities"],
-  ["learningModules", 101, genericDemoExemplarSnapshot.learningModules[0], "$.learningModules"],
-  ["activities.0.topicActions", 51, genericDemoExemplarSnapshot.activities[0].topicActions![0], "$.activities[0].topicActions"],
-  ["activities.1.milestoneTemplates", 21, genericDemoExemplarSnapshot.activities[1].milestoneTemplates![0], "$.activities[1].milestoneTemplates"],
+  ["topics", 501, smallExemplarSnapshot.topics[0], "$.topics"],
+  ["activities", 501, smallExemplarSnapshot.activities[0], "$.activities"],
+  ["learningModules", 101, smallExemplarSnapshot.learningModules[0], "$.learningModules"],
+  ["activities.0.topicActions", 51, smallExemplarSnapshot.activities[0].topicActions![0], "$.activities[0].topicActions"],
+  ["activities.1.milestoneTemplates", 21, smallExemplarSnapshot.activities[1].milestoneTemplates![0], "$.activities[1].milestoneTemplates"],
 ])("bounds %s", (path, count, item, problemPath) => {
   expect(() => service.stage(invalid(path, Array.from({ length: count }, () => item)))).toThrow(problemPath);
 });
 it("accepts the generic snapshot", () => {
-  expect(service.stage(genericDemoExemplarSnapshot).snapshot).toEqual(genericDemoExemplarSnapshot);
+  expect(service.stage(smallExemplarSnapshot).snapshot).toEqual(smallExemplarSnapshot);
 });

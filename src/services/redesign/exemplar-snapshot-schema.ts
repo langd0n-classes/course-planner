@@ -30,7 +30,7 @@ export const exemplarSnapshotSchema = z.strictObject({
     stableCode: key, typeKey: key, learningModuleCode: optionalKey,
     title: label, summary: optionalText,
     milestoneTemplates: z.array(z.strictObject({
-      role: z.enum(["release", "due", "review"]), label,
+      role: z.enum(["release", "due", "review", "phase_release"]), label,
       linkedActivityCode: key.optional(), relativeDays: z.number().int().min(-3650).max(3650),
       defaultTime: z.string().max(5).regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/), timeZone,
     })).max(20).optional(),

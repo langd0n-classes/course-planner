@@ -1,6 +1,7 @@
 "use client";
 
-import type { CalendarEntry, CalendarMeeting, MeetingState } from "@/lib/term-calendar";
+import type { CalendarEntry, CalendarMilestone, MeetingState } from "@/lib/term-calendar";
+import type { OpenCalendarItem } from "./useCalendarItemInspector";
 import { meetingSeriesLabel } from "@/lib/term-calendar";
 
 /** Formats a `YYYY-MM-DD` calendar date without any time-zone shift. */
@@ -50,11 +51,12 @@ type EntryProps = {
   timeZone: string;
   compact?: boolean;
   learningModuleLabels: Map<string, string>;
-  onOpenMeeting: (meeting: CalendarMeeting, trigger: HTMLElement) => void;
+  openItem: OpenCalendarItem;
+  milestoneTitle: (entry: CalendarMilestone) => string;
 };
 
 /** One calendar entry: a meeting button, a gap, a holiday, a cancellation, or a milestone marker. */
-export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabels, onOpenMeeting }: EntryProps) {
+export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabels, openItem, milestoneTitle }: EntryProps) {
   if (entry.kind === "holiday") {
     return (
       <div className="rounded-lg border border-[#683a32]/30 bg-[#ffedea] px-2 py-1 text-xs text-[#4d251e]">
@@ -79,12 +81,19 @@ export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabe
     );
   }
   if (entry.kind === "milestone") {
+    const role = entry.role.replace("_", " ");
+    const title = milestoneTitle(entry);
+    const date = formatLongDate(entry.date);
+    const label = `${role} · ${entry.label}`;
+    const context = [!label.includes(title) && title, !label.includes(date) && date].filter(Boolean);
     return (
-      <div className="flex items-center gap-1 text-xs text-[#4d251e]">
+      <button type="button" data-event-key={entry.key} data-event-activity-id={entry.activity.id}
+        aria-label={`${[label, ...context].join(", ")}. Open details.`} onClick={(event) => openItem(entry.activity.id, event.currentTarget)}
+        className="flex w-full items-center gap-1 rounded px-1 text-left text-xs text-[#4d251e] hover:bg-[#ffedea]">
         <span aria-hidden="true" className="text-[#683a32]">◆</span>
-        <span className="font-semibold capitalize">{entry.role.replace("_", " ")}</span>
+        <span className="font-semibold capitalize">{role}</span>
         <span className="truncate">· {entry.label}</span>
-      </div>
+      </button>
     );
   }
   const style = STATE_STYLE[entry.state];
@@ -93,7 +102,8 @@ export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabe
     <button
       type="button"
       data-event-key={entry.key}
-      onClick={(event) => onOpenMeeting(entry, event.currentTarget)}
+      data-event-activity-id={entry.activity.id}
+      onClick={(event) => openItem(entry.activity.id, event.currentTarget)}
       aria-label={`${meetingSeriesLabel(entry)}${entry.numberTentative ? " (tentative number)" : ""}, ${entry.title}, ${formatLongDate(entry.date)}, ${MEETING_STATE_LABEL[entry.state]}. Open details.`}
       className={`block w-full rounded-lg border px-2 py-1.5 text-left text-xs transition-colors hover:border-[#00362a] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00362a] ${style.box}`}
     >
