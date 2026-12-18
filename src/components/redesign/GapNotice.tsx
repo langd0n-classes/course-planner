@@ -7,11 +7,11 @@ import type { ReactNode } from "react";
 // sessions, a class day with nothing planned) renders through this shared
 // dashed-outline treatment so gaps are visually consistent and impossible
 // to miss, instead of blending into "just another empty list."
-export default function GapNotice({ title, children }: { title: string; children?: ReactNode }) {
+export default function GapNotice({ title, children }: { title?: string; children?: ReactNode }) {
   return (
     <div className="rounded border border-dashed border-amber-400 bg-amber-50/60 px-3 py-2 text-sm text-amber-800">
-      <p className="font-medium">{title}</p>
-      {children ? <div className="mt-1 text-amber-700">{children}</div> : null}
+      {title ? <p className="font-medium">{title}</p> : null}
+      {children ? <div className={title ? "mt-1" : undefined}>{children}</div> : null}
     </div>
   );
 }

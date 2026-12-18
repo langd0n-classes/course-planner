@@ -1,9 +1,11 @@
 "use client";
 
-import type { CalendarEntry, CalendarMilestone, MeetingState } from "@/lib/term-calendar";
+import type { CalendarEntry, CalendarGap, CalendarMilestone, MeetingState } from "@/lib/term-calendar";
 import type { OpenCalendarItem } from "./useCalendarItemInspector";
 import { meetingSeriesLabel } from "@/lib/term-calendar";
 import { formatDate, formatShortDate } from "@/lib/calendar-date-format";
+
+import ActionNotice, { type NoticeAction } from "./ActionNotice";
 
 export { formatDate, formatShortDate };
 
@@ -50,11 +52,12 @@ type EntryProps = {
   compact?: boolean;
   learningModuleLabels: Map<string, string>;
   openItem: OpenCalendarItem;
+  gapResolution?: (gap: CalendarGap) => { action: NoticeAction } | { reason: string };
   milestoneTitle: (entry: CalendarMilestone) => string;
 };
 
 /** One calendar entry: a meeting button, a gap, a holiday, a cancellation, or a milestone marker. */
-export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabels, openItem, milestoneTitle }: EntryProps) {
+export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabels, openItem, milestoneTitle, gapResolution }: EntryProps) {
   if (entry.kind === "holiday") {
     return (
       <div className="rounded-lg border border-[#683a32]/30 bg-[#ffedea] px-2 py-1 text-xs text-[#4d251e]">
@@ -65,9 +68,9 @@ export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabe
   }
   if (entry.kind === "gap") {
     return (
-      <div className="rounded-lg border border-dashed border-[#8f4e00] bg-transparent px-2 py-1.5 text-xs text-[#5c3100]" data-entry="gap">
-        <span className="font-semibold">Gap</span> · no {entry.typeLabel.toLowerCase()} scheduled
-        {entry.startTimeLocal ? <span className="ml-1 tabular-nums">({entry.startTimeLocal})</span> : null}
+      <div data-entry="gap">
+        <ActionNotice title={`Gap · no ${entry.typeLabel.toLowerCase()} scheduled${entry.startTimeLocal ? ` (${entry.startTimeLocal})` : ""}`}
+          {...(gapResolution?.(entry) ?? { reason: "Meeting placement is unavailable here." })} />
       </div>
     );
   }

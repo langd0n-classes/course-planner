@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TermOrderResult } from "@/lib/term-order-checks";
 import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
 
@@ -109,12 +109,15 @@ it("shows singular undated copy, missing labels, milestone totals and unmapped a
   lists.forEach((list) => expect(list.getAttribute("role")).toBe("list"));
   expect(lists[0].textContent).toContain("missing");
   expect(lists[0].querySelectorAll("time")).toHaveLength(1);
-  expect(lists[1].textContent).toContain("missing: 1 undated milestone");
+  expect(lists[1].textContent).toContain("missing · undated milestone");
 });
-it("lists each undated Activity once with its label and milestone count", () => {
+it("names each undated object and opens the selected milestone", () => {
+  const resolveUndated = vi.fn();
   render(
     <TermOrderFindingsPanel
       activityLabels={{ a: "Workshop" }}
+      milestoneLabels={{ m1: "Draft due", m2: "Final due" }}
+      resolveUndated={resolveUndated}
       result={{
         ...empty,
         undated: {
@@ -129,7 +132,8 @@ it("lists each undated Activity once with its label and milestone count", () => 
       }}
     />,
   );
-  expect(screen.getAllByRole("listitem").map((row) => row.textContent)).toEqual(
-    ["Workshop: 2 undated milestones", "b: 0 undated milestones"],
-  );
+  expect(screen.getByText("Workshop · Draft due")).toBeInTheDocument();
+  expect(screen.getByText("Workshop · Final due")).toBeInTheDocument();
+  fireEvent.click(screen.getAllByRole("button", { name: "Date milestone" })[1]);
+  expect(resolveUndated).toHaveBeenCalledWith({ termActivityId: "a", milestoneId: "m2" });
 });

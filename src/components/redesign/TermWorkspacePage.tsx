@@ -1,10 +1,11 @@
 "use client";
 
-import { effectiveRevision, isUndatedMeeting, localDate } from "@/lib/term-revision-rules";
+import { effectiveRevision, localDate } from "@/lib/term-revision-rules";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { countMilestoneDatingChanges } from "@/lib/milestone-dating-count";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type {
+  ActivityTypeVersionDto,
   CalendarSlotDto,
   CalendarSlotTeachingDaySwapDto,
   TermDto,
@@ -20,13 +21,12 @@ import type {
   TopicPrerequisiteDto,
   MilestoneDatingPreviewResponse,
 } from "@/lib/redesign-contract";
-import { buildTermCalendarTimeline } from "@/lib/redesign-workspace";
-import {
-  capacityBadgeClass,
-  formatCapacitySourceLabel,
-  formatInstructionalCapacityLabel,
-  isCapacityAdvisory,
-} from "./CalendarCapacityPresentation";
+import { formatCapacitySourceLabel, formatInstructionalCapacityLabel } from "./CalendarCapacityPresentation";
+import { buildTermCalendarTimeline, buildTermDailyDriver } from "@/lib/redesign-workspace";
+import { buildTermCoverage } from "@/lib/term-coverage";
+import { formatCalendarDateTime, formatShortDate } from "@/lib/calendar-date-format";
+import { instantToZonedInput, readZonedInput } from "@/lib/zoned-time";
+import TargetedScheduleForm from "./TargetedScheduleForm";
 import { checkTermOrder } from "@/lib/term-order-checks";
 import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
 import DateMilestonesPanel from "./DateMilestonesPanel";
@@ -36,12 +36,12 @@ import type { TermStep } from "@/lib/term-step";
 import AdoptLearningModulePanel from "./AdoptLearningModulePanel";
 import ActivityAdoptionPanel from "./ActivityAdoptionPanel";
 import DeliveredRevisionEditor from "./DeliveredRevisionEditor";
-import GapNotice from "./GapNotice";
+import ActionNotice from "./ActionNotice";
 import TermActivityEffortList from "./TermActivityEffortList";
 import ActiveTermDailyDriver from "./ActiveTermDailyDriver";
 import TermCalendar from "./TermCalendar";
 import { InstitutionTermSource } from "./InstitutionTermPicker";
-import { buildTermWorkspaceModel, meetingSeriesLabel, meetingZoneResolver, summarizeTermPlanning } from "@/lib/term-calendar";
+import { activityTypeKey, buildTermWorkspaceModel, meetingZoneResolver, summarizeTermPlanning, type CalendarGap } from "@/lib/term-calendar";
 import LifecycleConfirmPanel from "./LifecycleConfirmPanel";
 
 type Props = {
@@ -115,8 +115,12 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const [siblingTerms, setSiblingTerms] = useState<TermDto[]>([]);
   const [termActivities, setTermActivities] = useState<Awaited<ReturnType<typeof redesignApi.listTermActivitiesWithRevisions>>["termActivities"]>([]);
   const [activityRevisions, setActivityRevisions] = useState<Awaited<ReturnType<typeof redesignApi.listTermActivitiesWithRevisions>>["revisionsByTermActivityId"]>({});
-  const [coverageHealth, setCoverageHealth] = useState<Awaited<ReturnType<typeof redesignApi.computeCoverageHealth>> | null>(null);
-  const [assessments, setAssessments] = useState<Awaited<ReturnType<typeof redesignApi.listTermAssessments>>>([]);
+  const [activityTypes, setActivityTypes] = useState<ActivityTypeVersionDto[]>([]);
+  const [showActivityAdoption, setShowActivityAdoption] = useState(step === "activities");
+  const [placementGap, setPlacementGap] = useState<CalendarGap>();
+  const [datingActivityId, setDatingActivityId] = useState<Id>();
+  const [datingMilestoneId, setDatingMilestoneId] = useState<Id>();
+  const [placementActivityId, setPlacementActivityId] = useState<Id>();
   const [availableTopicVersions, setAvailableTopicVersions] = useState<TopicVersionDto[]>([]);
   const [topicVersionsById, setTopicVersionsById] = useState(new Map<Id, TopicVersionDto>());
   const [editingTermLearningModuleId, setEditingTermLearningModuleId] = useState<Id | null>(null);
@@ -133,7 +137,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const [pendingTransition, setPendingTransition] = useState<TermLifecycleTransition | null>(null);
   const [transitionBusy, setTransitionBusy] = useState(false);
   const [transitionError, setTransitionError] = useState<string | null>(null);
-  const [showAllCalendarRows, setShowAllCalendarRows] = useState(false);
   const [exceptionAction, setExceptionAction] = useState<TermCalendarExceptionAction>("modify");
   const [exceptionCalendarSlotId, setExceptionCalendarSlotId] = useState("");
   const [exceptionTargetDate, setExceptionTargetDate] = useState("");
@@ -147,10 +150,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const [exceptionError, setExceptionError] = useState<string | null>(null);
   const [calendarAnnouncement, setCalendarAnnouncement] = useState("");
   const transitionButtonRef = useRef<HTMLButtonElement | null>(null);
-  const undatedMeetings = termActivities.filter(activity => {
-    const revision = activityRevisions[activity.id]?.planned;
-    return !activity.archivedAt && revision?.detail.behaviorFamily === "meeting" && revision.detail.status !== "canceled" && isUndatedMeeting({ delivered: activityRevisions[activity.id]?.delivered, planned: revision.detail });
-  });
   const termTimeZone = term?.meetingPatterns?.[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const todayInTermZone = localDate(new Date(), termTimeZone)!;
   const meetingTimeZone = useMemo(
@@ -189,8 +188,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         loadedTermLearningModules,
         loadedCalendarSlots,
         loadedCalendarExceptions,
-        loadedCoverageHealth,
-        loadedAssessments,
+        loadedActivityTypes,
         loadedLearningModules,
         loadedTopics,
         loadedActivities,
@@ -201,8 +199,14 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         redesignApi.listTermLearningModules(termId),
         redesignApi.listCalendarSlots(termId),
         redesignApi.listTermCalendarExceptions(termId),
-        redesignApi.computeCoverageHealth(termId),
-        redesignApi.listTermAssessments(termId),
+        (async () => {
+          const enabled = await redesignApi.listCourseActivityTypeVersions(loadedTerm.courseId);
+          if (!enabled.length) return [];
+          const ids = new Set(enabled.map(({ activityTypeVersionId }) => activityTypeVersionId));
+          const types = await redesignApi.listActivityTypes();
+          const versions = await Promise.all(types.map(({ id }) => redesignApi.listActivityTypeVersions(id)));
+          return versions.flat().filter(({ id }) => ids.has(id)).sort((a, b) => a.label.localeCompare(b.label));
+        })().catch(() => []),
         redesignApi.listLearningModules(loadedTerm.courseId),
         redesignApi.listTopics(loadedTerm.courseId),
         redesignApi.listTermActivitiesWithRevisions(termId),
@@ -269,7 +273,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
       }
       const nextTopicVersionsById = new Map(currentTopicVersions.map(version => [version.id, version]));
       const missingTopicVersionIds = [...referencedTopicVersionIds]
-        .filter(id => !nextTopicVersionsById.has(id)).slice(0, 100);
+        .filter(id => !nextTopicVersionsById.has(id));
       const resolvedTopicVersions = await Promise.allSettled(
         missingTopicVersionIds.map(id => redesignApi.getTopicVersion(id)),
       );
@@ -294,8 +298,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
       setCalendarExceptions(loadedCalendarExceptions);
       setTermActivities(loadedActivities.termActivities);
       setActivityRevisions(loadedActivities.revisionsByTermActivityId);
-      setCoverageHealth(loadedCoverageHealth);
-      setAssessments(loadedAssessments);
+      setActivityTypes(loadedActivityTypes);
       setAvailableTopicVersions(
         currentTopicVersions.slice().sort((left, right) => left.title.localeCompare(right.title)),
       );
@@ -357,7 +360,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     () => new Map(moduleWorkspaces.map((workspace) => [workspace.termLearningModule.id, workspace.termLearningModule.sequence])),
     [moduleWorkspaces],
   );
-  // One occurrence model feeds the calendar, the planning gaps, and the timeline below.
+  // The occurrence model provides local dates for coverage and planning.
   const calendarModel = useMemo(
     () => buildTermWorkspaceModel({
       term: term ?? { startDate: "", endDate: "", meetingPatterns: [] },
@@ -382,7 +385,45 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     [calendarSlots, calendarExceptions, todayInTermZone],
   );
 
-  const visibleCalendarRows = showAllCalendarRows ? calendarTimeline.allRows : calendarTimeline.windowRows;
+  const coverage = useMemo(() => buildTermCoverage(
+    calendarModel, termActivities, activityRevisions, availableTopicVersions,
+    new Map([...topicVersionsById].map(([id, topic]) => [id, topic.topicId])),
+  ), [calendarModel, termActivities, activityRevisions, availableTopicVersions, topicVersionsById]);
+  const undatedMeetings = calendarModel.undatedMeetings;
+  const datingActivity = termActivities.find(({ id }) => id === datingActivityId);
+  const datingRevision = datingActivity && effectiveRevision(activityRevisions[datingActivity.id]);
+  const targetedMeetings = undatedMeetings.filter(({ activity }) => {
+    if (placementActivityId) return activity.id === placementActivityId;
+    if (!placementGap) return false;
+    return !placementGap.typeVersionId || activity.activityTypeVersionId === placementGap.typeVersionId
+      || activityTypeKey(activity.activityTypeId, activity.activityTypeVersionId) === placementGap.typeKey;
+  });
+  const nextMeeting = useMemo(() => buildTermDailyDriver({
+    termActivities, revisionsByTermActivityId: activityRevisions, today: todayInTermZone, timeZone: termTimeZone,
+  }).nextMeeting, [termActivities, activityRevisions, todayInTermZone, termTimeZone]);
+
+  function focusPanel(id: string) {
+    requestAnimationFrame(() => {
+      const panel = document.getElementById(id);
+      panel?.focus({ preventScroll: true });
+      panel?.scrollIntoView?.({ block: "start" });
+    });
+  }
+
+  function openPlacement(gap?: CalendarGap, activityId?: Id) {
+    setPlacementGap(gap);
+    setPlacementActivityId(activityId);
+    setShowPlaceMeetings(true);
+    focusPanel("term-step-meetings");
+  }
+
+  function openDating(activityId?: Id, milestoneId?: Id) {
+    setDatingActivityId(activityId);
+    setDatingMilestoneId(milestoneId);
+    setDatingAnnouncement("");
+    setShowDateMilestones(true);
+    focusPanel("term-step-milestones");
+  }
   const topicLabels = useMemo(
     () => new Map([...topicVersionsById.entries()].map(([id, topic]) => [id, topic.title])),
     [topicVersionsById],
@@ -430,8 +471,8 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     setExceptionCalendarSlotId(exception.calendarSlotId ?? "");
     setExceptionTargetDate(exception.targetDate ?? "");
     setExceptionActivityTypeVersionId(exception.activityTypeVersionId ?? "");
-    setExceptionStartsAt(exception.startsAt ?? "");
-    setExceptionEndsAt(exception.endsAt ?? "");
+    setExceptionStartsAt(instantToZonedInput(exception.startsAt, termTimeZone));
+    setExceptionEndsAt(instantToZonedInput(exception.endsAt, termTimeZone));
     setExceptionLabel(exception.label ?? "");
     setExceptionReason(exception.reason ?? "");
     setEditingExceptionId(exception.id);
@@ -442,13 +483,21 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     event.preventDefault();
     setExceptionBusy(true);
     setExceptionError(null);
+    const original = calendarExceptions.find(({ id }) => id === editingExceptionId);
+    const startsAt = readZonedInput(exceptionStartsAt, original?.startsAt, termTimeZone);
+    const endsAt = readZonedInput(exceptionEndsAt, original?.endsAt, termTimeZone);
+    if ((exceptionStartsAt && !startsAt) || (exceptionEndsAt && !endsAt)) {
+      setExceptionError(`Enter valid local dates and times in ${termTimeZone}.`);
+      setExceptionBusy(false);
+      return;
+    }
     const input = {
       action: exceptionAction,
       activityTypeVersionId: exceptionActivityTypeVersionId || null,
       calendarSlotId: exceptionCalendarSlotId || null,
       targetDate: exceptionTargetDate || null,
-      startsAt: exceptionStartsAt || null,
-      endsAt: exceptionEndsAt || null,
+      startsAt,
+      endsAt,
       label: exceptionLabel || null,
       reason: exceptionReason || null,
     };
@@ -549,7 +598,48 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         learningModuleLabels={learningModuleLabels}
         learningModuleSequences={learningModuleSequences}
         topicLabels={topicLabels}
-        onPlaceMeetings={term.status !== "closed" && undatedMeetings.length > 0 ? () => setShowPlaceMeetings(true) : undefined}
+        onPlaceMeetings={term.status !== "closed" && undatedMeetings.length > 0 ? openPlacement : undefined}
+        onDateMilestones={term.status !== "closed" ? openDating : undefined}
+        coverage={coverage}
+        calendarModel={calendarModel}
+        onCorrectTopicActions={term.status === "active" && nextMeeting ? (id) =>
+          id === nextMeeting.activity.id ? () => focusPanel("today-add-topic-action") : undefined : undefined}
+        effortEditor={<TermActivityEffortList courseId={term.courseId} activities={termActivities} revisions={activityRevisions} status={term.status} onApplied={loadWorkspace} />}
+        attentionExtras={calendarSlots.length || hasDatedMeetings || orderResult.undated.count || planning.unresolvedSpecialSlots.length || planning.cancelledMeetings.length ? (
+          <div className="mt-3 space-y-2">
+            {classDays.length ? <p className="text-sm text-slate-600">{TODAY_SIGNAL_COPY[calendarTimeline.todaySignal]} {calendarTimeline.completedClassDays} of {calendarTimeline.totalClassDays} class days reached ({calendarTimeline.progressPercent}%).</p> : null}
+            {planning.unresolvedSpecialSlots.length ? <details className="text-sm">
+              <summary className="cursor-pointer">{planning.unresolvedSpecialSlots.length} special/finals slot(s) need an explicit alternate schedule.</summary>
+              <ul className="mt-2 space-y-2">{planning.unresolvedSpecialSlots.map((slot) => <li key={slot.id}>
+                <ActionNotice title={`${slot.label ?? "Finals"} · ${formatShortDate(slot.date)}`}
+                  action={{ label: "Record alternate schedule", onClick: () => { if (!exceptionBusy) void handleResolveSpecialSlot(slot); } }} />
+              </li>)}</ul>
+            </details> : null}
+            {planning.cancelledMeetings.length ? <p className="text-sm">{planning.cancelledMeetings.length} cancelled meeting(s) keep their dates and numbers in the calendar.</p> : null}
+      {(hasDatedMeetings || orderResult.undated.count > 0) ? <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        {prerequisitesFailed ? <p className="mb-3 text-sm text-amber-800">Prerequisite order was not checked because the prerequisite pairs could not be loaded.</p> : null}
+        <TermOrderFindingsPanel resolveUndated={term.status === "closed" ? undefined : (item) => {
+          if (!item.milestoneId && effectiveRevision(activityRevisions[item.termActivityId])?.detail.behaviorFamily === "meeting") openPlacement(undefined, item.termActivityId);
+          else openDating(item.termActivityId, item.milestoneId ?? undefined);
+        }} milestoneLabels={Object.fromEntries(Object.values(activityRevisions).flatMap((pair) =>
+          effectiveRevision(pair)?.milestones.map(({ id, label }) => [id, label]) ?? []))}
+          result={orderResult} activityLabels={Object.fromEntries(termActivities.map(activity => [activity.id, activity.adoptedLabel]))} />
+      </div> : null}
+
+            {calendarSlots.length ? <details className="text-sm">
+              <summary id="term-calendar-sources" className="cursor-pointer">Calendar date sources and capacity</summary>
+              <ul className="mt-2 grid max-h-72 gap-2 overflow-auto sm:grid-cols-2">
+                {calendarTimeline.allRows.map(({ slot, provenance }) => <li key={slot.id} className="rounded bg-slate-50 p-2">
+                  <p>{formatShortDate(slot.date)} · {slot.label ?? formatSlotTypeLabel(slot.slotType)}</p>
+                  <p>{provenance === "calendar_inherited" ? "Institution calendar" : "Term-specific"} · {formatInstructionalCapacityLabel(slot.instructionalCapacity)}</p>
+                  {slot.capacityReason ? <p>{slot.capacityReason}</p> : null}
+                  {slot.instructionalCapacity !== "normal" && slot.capacitySource ? <p>Capacity source: {formatCapacitySourceLabel(slot.capacitySource)}</p> : null}
+                  {slot.source ? <p>Schedule source: {slot.source}</p> : null}
+                </li>)}
+              </ul>
+            </details> : null}
+          </div>
+        ) : undefined}
         onApplied={loadWorkspace}
         headerActions={transition ? (
           <div className="flex flex-col items-end gap-3">
@@ -593,36 +683,31 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           <InstitutionTermSource term={term.calendarSource} />
         </section>
       ) : null}
-      <section className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm" aria-label="Term setup and summary">
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div className="rounded-2xl bg-slate-50 p-4">
-            <p className="text-xs uppercase tracking-wide text-slate-500">Class days</p>
-            <p className="mt-1 text-2xl font-semibold text-slate-900">{classDays.length}</p>
-          </div>
-          <div className={`rounded-2xl p-4 ${calendarModel.meetings.length === 0 ? "bg-amber-50" : "bg-slate-50"}`}>
-            <p className="text-xs uppercase tracking-wide text-slate-500">Meetings</p>
-            <p className={`mt-1 text-2xl font-semibold ${calendarModel.meetings.length === 0 ? "text-amber-700" : "text-slate-900"}`}>
-              {calendarModel.meetings.length}
-            </p>
-          </div>
-          <div className={`rounded-2xl p-4 ${(coverageHealth?.uncovered ?? 0) > 0 ? "bg-amber-50" : "bg-slate-50"}`}>
-            <p className="text-xs uppercase tracking-wide text-slate-500">Uncovered topics</p>
-            <p className={`mt-1 text-2xl font-semibold ${(coverageHealth?.uncovered ?? 0) > 0 ? "text-amber-700" : "text-slate-900"}`}>
-              {coverageHealth?.uncovered ?? 0}
-            </p>
-          </div>
-          <div className="rounded-2xl bg-slate-50 p-4">
-            <p className="text-xs uppercase tracking-wide text-slate-500">Assessments</p>
-            <p className="mt-1 text-2xl font-semibold text-slate-900">{assessments.length}</p>
-          </div>
+      <section aria-label="Term setup and summary" className="space-y-2">
+        <h2 className="text-lg font-semibold">Term setup</h2>
+        <div className="flex flex-wrap gap-4 text-sm">
+          <a className="underline" href={term.status !== "closed" && term.academicCalendarVersionId ? "#term-step-class-days" : "#term-calendar-sources"} onClick={() => {
+            if (term.status !== "closed" && term.academicCalendarVersionId) {
+              setShowEditCalendar(true);
+              focusPanel("term-step-class-days");
+            } else {
+              const summary = document.getElementById("term-calendar-sources");
+              const details = summary?.closest("details");
+              if (details) details.open = true;
+              summary?.focus();
+            }
+          }}>{classDays.length} class days</a>
+          <a className="underline" href="#term-calendar-heading"><span>{calendarModel.meetings.length} <span>Meetings</span></span></a>
+          <a className="underline" href="#term-coverage" onClick={() => {
+            const control = document.getElementById("term-coverage");
+            if (control?.getAttribute("aria-pressed") === "false") control.click();
+            control?.focus();
+          }}>{coverage.uncovered} uncovered Topics</a>
+          {coverage.assessments.length ? <a className="underline" href="#term-assessments" onClick={() => {
+            const details = document.querySelector<HTMLDetailsElement>("#term-assessments");
+            if (details) { details.open = true; details.querySelector("summary")?.focus(); }
+          }}>{coverage.assessments.length} assessments</a> : null}
         </div>
-      </section>
-
-      {term.status !== "closed" && undatedMeetings.length > 0 ? <section id="term-step-meetings" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Meeting placement">
-        <p className="text-sm text-slate-700">{undatedMeetings.length} undated meeting(s).</p>
-        <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => setShowPlaceMeetings(true)}>Place meetings on the calendar</button>
-        {showPlaceMeetings ? <><button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => setShowPlaceMeetings(false)}>Close placement</button><PlaceMeetingsPanel termId={termId} onApplied={async () => { setShowPlaceMeetings(false); await loadWorkspace(); }} /></> : null}
-      </section> : null}
       {term.status !== "closed" && term.academicCalendarVersionId ? <section id="term-step-class-days" tabIndex={-1} aria-label="Edit calendar" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <p className="text-sm text-slate-700">Change the days and times this course meets, then preview the effect on the calendar.</p>
         <button type="button" aria-expanded={showEditCalendar} aria-controls="edit-calendar-panel" className="mt-2 w-full rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-sky-800 sm:w-auto" onClick={() => setShowEditCalendar((open) => !open)}>Edit calendar</button>
@@ -630,121 +715,42 @@ export default function TermWorkspacePage({ termId, step }: Props) {
       </section> : null}
       {step === "class-days" && term.status !== "closed" && !term.academicCalendarVersionId ? (
         <p id="term-step-class-days" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-700 shadow-sm">
-          This Term does not use an Institution calendar, so its class days cannot be changed here. Create a Term from an Institution calendar to set class days.
+          This Term does not use an Institution calendar, so its class days cannot be changed here. This Term uses its saved dates.
         </p>
       ) : null}
-      {term.status !== "closed" && (datingCount > 0 || blockedDatingCount > 0) ? <section id="term-step-milestones" tabIndex={-1} aria-label="Milestone dating" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {term.status !== "closed" && undatedMeetings.length > 0 ? <section id="term-step-meetings" tabIndex={-1} className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm" aria-label="Meeting placement">
+        <p className="text-sm text-slate-700">{undatedMeetings.length} undated meeting(s).</p>
+        <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => openPlacement()}>Place meetings on the calendar</button>
+        {showPlaceMeetings ? <><button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => setShowPlaceMeetings(false)}>Close placement</button>{targetedMeetings.length ? <TargetedScheduleForm key={placementGap?.key ?? placementActivityId}
+          mode="meeting" candidates={targetedMeetings} gap={placementGap} calendarSlots={calendarSlots}
+          timeZone={termTimeZone} todayInTermZone={todayInTermZone}
+          meetingTimeZone={(activity) => meetingTimeZone(activity, { date: placementGap?.date })}
+          onApplied={async () => { setShowPlaceMeetings(false); await loadWorkspace(); }} />
+          : <PlaceMeetingsPanel termId={termId} onApplied={async () => { setShowPlaceMeetings(false); await loadWorkspace(); }} />}</> : null}
+      </section> : null}
+      {term.status !== "closed" && (datingCount > 0 || blockedDatingCount > 0 || datingActivityId || calendarModel.undatedMilestones.length > 0) ? <section id="term-step-milestones" tabIndex={-1} aria-label="Milestone dating" className="scroll-mt-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <p className="text-sm text-slate-700">{datingCount > 0
           ? `${datingCount} milestone(s) ready to date or create.`
-          : `${blockedDatingCount} milestone(s) cannot be dated from the calendar yet.`}</p>
-        <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => { setDatingAnnouncement(""); setShowDateMilestones(true); }}>{datingCount > 0 ? "Date milestones" : "Show the reasons"}</button>
+          : blockedDatingCount ? `${blockedDatingCount} milestone(s) cannot be dated from the calendar yet.` : "Milestone dating"}</p>
+        <button type="button" className="mt-2 text-sm font-medium text-sky-800 underline" onClick={() => openDating()}>{blockedDatingCount && !datingCount ? "Show the reasons" : "Date milestones"}</button>
         {showDateMilestones ? <>
-          <button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => setShowDateMilestones(false)}>Close milestone dating</button>
-          <DateMilestonesPanel termId={termId} timeZone={term?.meetingPatterns?.[0]?.timeZone ?? null} onApplied={async (count) => { setShowDateMilestones(false); await loadWorkspace(); setDatingAnnouncement(`${count} milestone(s) dated or created.`); }} />
+          <button type="button" className="ml-4 text-sm text-slate-600 underline" onClick={() => { setShowDateMilestones(false); setDatingActivityId(undefined); }}>Close milestone dating</button>
+          {datingActivity && datingRevision
+            ? <TargetedScheduleForm key={`${datingActivity.id}:${datingMilestoneId ?? ""}`} mode="milestone" initialMilestoneId={datingMilestoneId} candidates={[{ activity: datingActivity, revision: datingRevision }]}
+              timeZone={termTimeZone} todayInTermZone={todayInTermZone} onApplied={async () => { setShowDateMilestones(false); setDatingActivityId(undefined); await loadWorkspace(); setDatingAnnouncement("Milestone date saved."); }} />
+            : <DateMilestonesPanel termId={termId} onEditItem={openDating} timeZone={term?.meetingPatterns?.[0]?.timeZone ?? null} onApplied={async (count) => { setShowDateMilestones(false); await loadWorkspace(); setDatingAnnouncement(`${count} milestone(s) dated or created.`); }} />}
         </> : null}
       </section> : null}
       {datingFailed ? <p role="status" className="text-sm text-amber-800">Milestone dates could not be checked. <button type="button" className="underline" onClick={() => void loadWorkspace()}>Retry</button></p> : null}
-      {hasDatedMeetings ? <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        {prerequisitesFailed ? <p className="mb-3 text-sm text-amber-800">Prerequisite order was not checked because the prerequisite pairs could not be loaded.</p> : null}
-        <TermOrderFindingsPanel result={orderResult} activityLabels={Object.fromEntries(termActivities.map(activity => [activity.id, activity.adoptedLabel]))} />
-      </div> : null}
-      <TermActivityEffortList courseId={term.courseId} activities={termActivities} revisions={activityRevisions} status={term.status} onApplied={loadWorkspace} />
-
-      <ActiveTermDailyDriver
-        termActivities={termActivities}
-        revisionsByTermActivityId={activityRevisions}
-        today={todayInTermZone}
-        timeZone={termTimeZone}
-        meetingTimeZone={meetingTimeZone}
-        calendarSlots={calendarSlots}
-        learningModuleLabels={learningModuleLabels}
-        topicLabels={topicLabels}
-        editable={term.status === "active"}
-        onPlaceMeetings={term.status !== "closed" ? () => setShowPlaceMeetings(true) : undefined}
-        onApplied={loadWorkspace}
-      />
-
-      <section className="grid gap-6 xl:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">Planning gaps</h2>
-          <div className="mt-4 space-y-3">
-            {planning.gaps.length === 0 && planning.undatedMeetings.length === 0 && planning.unresolvedSpecialSlots.length === 0 ? (
-              <p className="text-sm text-slate-500">No date gaps visible right now.</p>
-            ) : null}
-            {planning.gaps.length > 0 ? (
-              <GapNotice title={`${planning.gaps.length} expected meeting(s) have no meeting scheduled.`}>
-                {planning.gaps.slice(0, 5).map((gap) => `${gap.date} (${gap.typeLabel})`).join(", ")}
-                {planning.gaps.length > 5 ? ` +${planning.gaps.length - 5} more` : ""}
-              </GapNotice>
-            ) : null}
-            {planning.undatedMeetings.length > 0 ? (
-              <GapNotice title={`${planning.undatedMeetings.length} meeting(s) have no date.`}>
-                {planning.undatedMeetings.slice(0, 5).map(({ activity, revision }) => revision.title || activity.adoptedLabel).join(", ")}
-                {planning.undatedMeetings.length > 5 ? ` +${planning.undatedMeetings.length - 5} more` : ""}
-              </GapNotice>
-            ) : null}
-            {planning.unresolvedSpecialSlots.length > 0 ? (
-              <GapNotice title={`${planning.unresolvedSpecialSlots.length} special/finals slot(s) need an explicit alternate schedule.`}>
-                <div className="space-y-2">
-                  {planning.unresolvedSpecialSlots.slice(0, 5).map((slot) => (
-                    <div key={slot.id} className="flex flex-wrap items-center gap-2">
-                      <span>{slot.label ?? slot.date}</span>
-                      <button type="button" onClick={() => void handleResolveSpecialSlot(slot)} disabled={exceptionBusy} className="rounded-md border border-amber-300 bg-white px-2 py-1 text-xs font-medium text-amber-800 disabled:opacity-60">
-                        Record alternate schedule
-                      </button>
-                    </div>
-                  ))}
-                  {planning.unresolvedSpecialSlots.length > 5 ? <span>+{planning.unresolvedSpecialSlots.length - 5} more</span> : null}
-                </div>
-              </GapNotice>
-            ) : null}
-            {planning.cancelledMeetings.length > 0 ? (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
-                <span className="font-medium">{planning.cancelledMeetings.length} meeting(s) cancelled.</span>{" "}
-                Each keeps its date and number. Place another meeting on the date to cover it.
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">Coverage health</h2>
-          {coverageHealth ? (
-            <dl className="mt-4 grid gap-3 sm:grid-cols-2">
-              <div className="rounded-xl bg-slate-50 p-3">
-                <dt className="text-xs uppercase tracking-wide text-slate-500">Fully covered</dt>
-                <dd className="mt-0.5 text-xl font-semibold text-slate-900">{coverageHealth.fullyCovered}</dd>
-              </div>
-              <div className="rounded-xl bg-slate-50 p-3">
-                <dt className="text-xs uppercase tracking-wide text-slate-500">Partially covered</dt>
-                <dd className="mt-0.5 text-xl font-semibold text-slate-900">{coverageHealth.partiallyCovered}</dd>
-              </div>
-              <div className={`rounded-xl p-3 ${coverageHealth.uncovered > 0 ? "bg-amber-50" : "bg-slate-50"}`}>
-                <dt className="text-xs uppercase tracking-wide text-slate-500">Uncovered</dt>
-                <dd className={`mt-0.5 text-xl font-semibold ${coverageHealth.uncovered > 0 ? "text-amber-700" : "text-slate-900"}`}>
-                  {coverageHealth.uncovered}
-                </dd>
-              </div>
-              <div className="rounded-xl bg-slate-50 p-3">
-                <dt className="text-xs uppercase tracking-wide text-slate-500">Total tracked</dt>
-                <dd className="mt-0.5 text-xl font-semibold text-slate-900">{coverageHealth.totalTopics}</dd>
-              </div>
-            </dl>
-          ) : (
-            <p className="mt-4 text-sm text-slate-500">Coverage data not available.</p>
-          )}
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-semibold text-slate-900">Calendar exceptions</h2>
+      <details className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <summary className="cursor-pointer font-semibold text-slate-900">Calendar exceptions</summary>
         <p className="mt-1 text-sm text-slate-600">Record Term-specific cancel, add, replace, or modify decisions without changing the institution calendar.</p>
         <p aria-live="polite" className="sr-only">{calendarAnnouncement}</p>
         {exceptionError ? <p className="mt-3 text-sm text-rose-700">{exceptionError}</p> : null}
         <div className="mt-4 space-y-2">
           {calendarExceptions.length === 0 ? <p className="text-sm text-slate-500">No Term calendar exceptions recorded.</p> : calendarExceptions.map((exception) => (
             <div key={exception.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-sm">
-              <span><span className="font-medium capitalize text-slate-900">{exception.action}</span>{exception.label ? ` · ${exception.label}` : ""}{exception.targetDate ? ` · ${exception.targetDate}` : ""}{exception.reason ? ` · ${exception.reason}` : ""}</span>
+              <span><span className="font-medium capitalize text-slate-900">{exception.action}</span>{exception.label ? ` · ${exception.label}` : ""}{exception.targetDate ? ` · ${exception.targetDate}` : ""}{exception.startsAt ? ` · ${formatCalendarDateTime(exception.startsAt, termTimeZone)}` : ""}{exception.endsAt ? ` to ${formatCalendarDateTime(exception.endsAt, termTimeZone)}` : ""}{exception.reason ? ` · ${exception.reason}` : ""}</span>
               <span className="flex gap-2"><button type="button" onClick={() => beginEditingException(exception)} className="text-sky-700">Edit</button><button type="button" onClick={() => void handleDeleteCalendarException(exception.id)} disabled={exceptionBusy} className="text-rose-700 disabled:opacity-60">Delete</button></span>
             </div>
           ))}
@@ -755,182 +761,24 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           <label className="text-sm text-slate-700">Target date<input aria-label="Exception target date" type="date" value={exceptionTargetDate} onChange={(event) => setExceptionTargetDate(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
           <label className="text-sm text-slate-700">Label<input aria-label="Exception label" value={exceptionLabel} onChange={(event) => setExceptionLabel(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
           <label className="text-sm text-slate-700">Reason<input aria-label="Exception reason" value={exceptionReason} onChange={(event) => setExceptionReason(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
-          <label className="text-sm text-slate-700">Activity type version ID (required for add)<input aria-label="Exception activity type version ID" value={exceptionActivityTypeVersionId} onChange={(event) => setExceptionActivityTypeVersionId(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
-          <label className="text-sm text-slate-700">Starts at (ISO date-time)<input aria-label="Exception starts at" value={exceptionStartsAt} onChange={(event) => setExceptionStartsAt(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
-          <label className="text-sm text-slate-700">Ends at (ISO date-time)<input aria-label="Exception ends at" value={exceptionEndsAt} onChange={(event) => setExceptionEndsAt(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
+          <label className="text-sm text-slate-700">Activity type<select aria-label="Exception activity type" required={exceptionAction === "add"} value={exceptionActivityTypeVersionId} onChange={(event) => setExceptionActivityTypeVersionId(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2">
+            <option value="">Any activity type</option>
+            {activityTypes.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            {exceptionActivityTypeVersionId && !activityTypes.some(({ id }) => id === exceptionActivityTypeVersionId) ? <option value={exceptionActivityTypeVersionId}>
+              {termActivities.find(({ activityTypeVersionId }) => activityTypeVersionId === exceptionActivityTypeVersionId)?.adoptedLabel ?? "Previously recorded activity type"}
+            </option> : null}
+          </select></label>
+          <label className="text-sm text-slate-700">Starts at ({termTimeZone})<input aria-label="Exception starts at" type="datetime-local" value={exceptionStartsAt} onChange={(event) => setExceptionStartsAt(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
+          <label className="text-sm text-slate-700">Ends at ({termTimeZone})<input aria-label="Exception ends at" type="datetime-local" value={exceptionEndsAt} onChange={(event) => setExceptionEndsAt(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
           <div className="flex items-end gap-2"><button type="submit" disabled={exceptionBusy} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">{editingExceptionId ? "Save exception" : "Create exception"}</button>{editingExceptionId ? <button type="button" onClick={resetExceptionForm} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700">Cancel edit</button> : null}</div>
         </form>
-      </section>
+      </details>
 
-      {calendarSlots.length > 0 ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-900">Calendar timeline</h2>
-              <p className="mt-1 text-sm text-slate-500">
-                {classDays.length} class day{classDays.length === 1 ? "" : "s"} in this term
-                {showAllCalendarRows
-                  ? ` · showing all ${calendarTimeline.allRows.length} dated slots`
-                  : ` · showing ${visibleCalendarRows.length} dates around today`}
-              </p>
-            </div>
-            {(calendarTimeline.hiddenBeforeCount > 0 || calendarTimeline.hiddenAfterCount > 0) ? (
-              <button
-                type="button"
-                aria-controls="term-calendar-timeline"
-                aria-expanded={showAllCalendarRows}
-                onClick={() => setShowAllCalendarRows((current) => !current)}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700"
-              >
-                {showAllCalendarRows ? "Show less" : "Show all"}
-              </button>
-            ) : null}
-          </div>
-
-          <div className="mt-4 rounded-2xl bg-slate-50 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium text-slate-900">Semester progress</p>
-                <p className="mt-1 text-sm text-slate-600">{TODAY_SIGNAL_COPY[calendarTimeline.todaySignal]}</p>
-              </div>
-              <div className="min-w-[14rem] flex-1">
-                <div className="flex items-center justify-between text-xs font-medium uppercase tracking-wide text-slate-500">
-                  <span>
-                    {calendarTimeline.completedClassDays} of {calendarTimeline.totalClassDays} class days reached
-                  </span>
-                  <span>{calendarTimeline.progressPercent}%</span>
-                </div>
-                <div className="mt-2 h-2 rounded-full bg-slate-200">
-                  <div
-                    className="h-2 rounded-full bg-sky-600 transition-[width]"
-                    style={{ width: `${calendarTimeline.progressPercent}%` }}
-                  />
-                </div>
-              </div>
-            </div>
-            {!showAllCalendarRows && (calendarTimeline.hiddenBeforeCount > 0 || calendarTimeline.hiddenAfterCount > 0) ? (
-              <p className="mt-3 text-xs text-slate-500">
-                {calendarTimeline.hiddenBeforeCount > 0 ? `${calendarTimeline.hiddenBeforeCount} earlier` : "No earlier"}
-                {" · "}
-                {calendarTimeline.hiddenAfterCount > 0 ? `${calendarTimeline.hiddenAfterCount} later` : "No later"} dates hidden.
-              </p>
-            ) : null}
-          </div>
-
-          <div id="term-calendar-timeline" className="mt-4 divide-y divide-slate-100">
-            {visibleCalendarRows.map((row) => {
-              const { slot, isClassDay, isToday, provenance } = row;
-              const dayEntries = calendarModel.entriesByDate.get(slot.date) ?? [];
-              const dayMeetings = dayEntries.filter((entry) => entry.kind === "meeting");
-              const dayGaps = dayEntries.filter((entry) => entry.kind === "gap");
-              const isGap = isClassDay && dayGaps.length > 0;
-
-              return (
-                <div
-                  key={slot.id}
-                  className={`flex items-start gap-4 py-3 ${
-                    isToday ? "rounded-xl bg-sky-50 px-3" : ""
-                  } ${isGap ? "bg-amber-50/70 px-3" : ""}`}
-                >
-                  <span className={`w-24 shrink-0 text-sm tabular-nums ${isGap ? "text-amber-700" : "text-slate-600"}`}>
-                    {slot.date}
-                  </span>
-                  <span
-                    className={`w-24 shrink-0 rounded-md px-1.5 py-0.5 text-center text-xs font-medium ${
-                      slot.slotType === "class_day"
-                        ? "bg-sky-50 text-sky-800"
-                        : slot.slotType === "holiday"
-                          ? "bg-rose-50 text-rose-700"
-                          : "bg-slate-100 text-slate-600"
-                    }`}
-                  >
-                    {formatSlotTypeLabel(slot.slotType)}
-                  </span>
-                  <div className="min-w-0 flex-1 space-y-2">
-                    <div className="flex flex-wrap items-start gap-2">
-                      <span className={`rounded-full border px-2 py-1 text-xs font-medium ${provenance === "calendar_inherited" ? "border-sky-200 bg-sky-50 text-sky-800" : "border-violet-200 bg-violet-50 text-violet-800"}`}>
-                        {provenance === "calendar_inherited" ? "Institution calendar" : "Term-specific"}
-                      </span>
-                      <span
-                        className={`rounded-full border px-2 py-1 text-xs font-medium ${capacityBadgeClass(slot.instructionalCapacity)}`}
-                        aria-label={`Instructional capacity: ${formatInstructionalCapacityLabel(slot.instructionalCapacity)}`}
-                      >
-                        {formatInstructionalCapacityLabel(slot.instructionalCapacity)}
-                      </span>
-                      {isCapacityAdvisory(slot) ? (
-                        <>
-                          <span className="rounded-full border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700">
-                            Capacity source: {formatCapacitySourceLabel(slot.capacitySource)}
-                          </span>
-                          {slot.capacityReason ? (
-                            <span className="min-w-0 text-xs text-slate-500">{slot.capacityReason}</span>
-                          ) : null}
-                          {slot.source ? (
-                            <span className="min-w-0 text-xs text-slate-500">Schedule source: {slot.source}</span>
-                          ) : null}
-                        </>
-                      ) : null}
-                    </div>
-
-                    {dayMeetings.map((entry) => entry.kind === "meeting" ? (
-                      <p key={entry.key} className="truncate text-sm font-medium text-slate-900">
-                        {meetingSeriesLabel(entry)}: {entry.title}
-                        {entry.state === "cancelled" ? <span className="ml-2 text-xs font-normal text-rose-600">cancelled</span> : null}
-                      </p>
-                    ) : null)}
-                    {dayGaps.map((entry) => entry.kind === "gap" ? (
-                      <p key={entry.key} className="text-xs font-medium text-amber-700">
-                        Planning gap: no {entry.typeLabel.toLowerCase()} scheduled.
-                      </p>
-                    ) : null)}
-                    {dayMeetings.length === 0 && dayGaps.length === 0 ? (
-                      <p className="text-sm text-slate-400">{slot.label ?? (isClassDay ? "No meeting expected" : "—")}</p>
-                    ) : null}
-                  </div>
-                  {isToday ? (
-                    <span className="rounded-full bg-sky-100 px-2 py-1 text-xs font-medium text-sky-800">
-                      Today
-                    </span>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      ) : null}
-
-      {assessments.length > 0 ? (
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="text-lg font-semibold text-slate-900">Assessments</h2>
-          <div className="mt-4 space-y-2">
-            {assessments.map((assessment) => (
-              <div key={assessment.id} className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-4 py-3">
-                <div>
-                  <p className="text-sm font-medium text-slate-900">
-                    {assessment.code}: {assessment.title}
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    {assessment.assessmentType}
-                    {assessment.dueDate ? ` · due ${assessment.dueDate}` : ""}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-
-      <section className="space-y-5">
+      <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 id="term-step-modules" tabIndex={-1} className="scroll-mt-4 text-lg font-semibold text-slate-900">Planned vs. delivered learning modules</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              {term.status === "active"
-                ? "Active terms can record delivery changes as immutable revisions."
-                : term.status === "closed"
-                  ? "Closed terms show the delivered snapshot read-only."
-                  : "Planned terms can still adopt course learning modules before delivery begins."}
-            </p>
+
           </div>
           {term.status !== "closed" && adoptableLearningModuleCount > 0 ? (
             <button
@@ -962,7 +810,8 @@ export default function TermWorkspacePage({ termId, step }: Props) {
 
         {term.status !== "closed" && moduleWorkspaces.length > 0 ? (
           <div id="term-step-activities" role="group" aria-label="Activity adoption" tabIndex={-1} className="scroll-mt-4">
-            <ActivityAdoptionPanel
+            <button type="button" aria-expanded={showActivityAdoption} onClick={() => setShowActivityAdoption((open) => !open)} className="text-sm font-medium text-sky-800 underline">Adopt Activities</button>
+            {showActivityAdoption ? <ActivityAdoptionPanel
               key={moduleWorkspaces.map((row) => `${row.termLearningModule.id}:${row.termLearningModule.learningModuleVersionId}`).join(",")}
               termId={term.id}
               selections={moduleWorkspaces.flatMap((row) => row.termLearningModule.learningModuleVersionId ? [{
@@ -970,14 +819,13 @@ export default function TermWorkspacePage({ termId, step }: Props) {
                 learningModuleVersionId: row.termLearningModule.learningModuleVersionId,
               }] : [])}
               onAdopted={loadWorkspace}
-            />
+            /> : null}
           </div>
         ) : null}
 
         {courseLearningModules.length === 0 ? (
-          <GapNotice title="No course learning modules exist yet.">
-            Create them in the course workspace before adopting them into this term.
-          </GapNotice>
+          <ActionNotice title="No course learning modules exist yet."
+            action={{ label: "Create learning modules", href: `/courses/${term.courseId}` }} />
         ) : null}
 
         {courseLearningModules.length > 0 && adoptableLearningModuleCount === 0 ? (
@@ -987,13 +835,13 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         ) : null}
 
         {moduleWorkspaces.length === 0 && courseLearningModules.length > 0 ? (
-          <GapNotice title="No learning modules adopted for this term yet.">
-            Adopt one or more course learning modules to start building the term plan.
-          </GapNotice>
+          <ActionNotice title="No learning modules adopted for this term yet."
+            {...(term.status === "closed" ? { reason: "This Term is closed." }
+              : { action: { label: "Open module adoption", onClick: () => { setShowAdoptPanel(true); focusPanel("term-step-modules"); } } })} />
         ) : null}
 
         {moduleWorkspaces.length > 0 ? (
-          <div className="space-y-5">
+          <div className="divide-y divide-slate-200">
             {moduleWorkspaces.map((workspace) => {
               const isEditing = editingTermLearningModuleId === workspace.termLearningModule.id;
               const effectiveDeliveredVersion = workspace.deliveredVersion ?? workspace.plannedVersion;
@@ -1001,23 +849,49 @@ export default function TermWorkspacePage({ termId, step }: Props) {
                 currentVersionsByLearningModuleId.get(workspace.termLearningModule.learningModuleId) ?? null;
 
               return (
-                <article key={workspace.termLearningModule.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                  <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div>
-                      <h3 className="text-xl font-semibold text-slate-900">{workspace.plannedVersion.title}</h3>
-                      <p className="mt-1 text-sm text-slate-500">
-                        Sequence {workspace.termLearningModule.sequence} · planned rev. {workspace.plannedVersion.revision}
-                        {workspace.deliveredVersion
-                          ? ` · delivered rev. ${workspace.deliveredVersion.revision}`
-                          : " · no in-term revisions yet"}
-                        {moduleCurrentVersion && moduleCurrentVersion.id !== workspace.plannedVersion.id
-                          ? ` · course is now at rev. ${moduleCurrentVersion.revision}`
-                          : ""}
-                      </p>
-                      {workspace.termLearningModule.notes ? (
-                        <p className="mt-2 text-sm text-slate-600">{workspace.termLearningModule.notes}</p>
-                      ) : null}
+                <article key={workspace.termLearningModule.id} className="py-2">
+                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                    <details className="min-w-0 flex-1 text-sm">
+                      <summary className="cursor-pointer">
+                        <span className="font-semibold text-slate-900">{workspace.plannedVersion.title}</span>
+                        <span className="ml-2 text-xs text-slate-600">
+                          Sequence {workspace.termLearningModule.sequence} · planned rev. {workspace.plannedVersion.revision}
+                          {workspace.deliveredVersion ? ` · delivered rev. ${workspace.deliveredVersion.revision}` : ""}
+                          {moduleCurrentVersion && moduleCurrentVersion.id !== workspace.plannedVersion.id
+                            ? ` · course rev. ${moduleCurrentVersion.revision}` : ""}
+                        </span>
+                      </summary>
+                      {workspace.termLearningModule.notes ? <p className="mt-2 text-slate-600">{workspace.termLearningModule.notes}</p> : null}
+                      <div className="mt-2 grid gap-3 xl:grid-cols-2">
+                    <div className="rounded-xl bg-slate-50 p-4">
+                      <p className="mb-2 text-sm font-medium text-slate-700">Planned snapshot</p>
+                      {workspace.plannedVersion.learningObjectives.length > 0 ? (
+                        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                          {workspace.plannedVersion.learningObjectives.map((objective) => (
+                            <li key={objective}>{objective}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
+                      )}
                     </div>
+
+                    {workspace.deliveredVersion ? <div className="rounded-xl bg-slate-50 p-4">
+                      <p className="mb-2 text-sm font-medium text-slate-700">
+                        {term.status === "closed" ? "Delivered snapshot" : "Current delivery snapshot"}
+                      </p>
+                      {effectiveDeliveredVersion.learningObjectives.length > 0 ? (
+                        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                          {effectiveDeliveredVersion.learningObjectives.map((objective) => (
+                            <li key={objective}>{objective}</li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
+                      )}
+                    </div> : null}
+                      </div>
+                    </details>
                     {term.status === "active" ? (
                       <button
                         type="button"
@@ -1035,36 +909,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
                         Read-only snapshot
                       </span>
                     ) : null}
-                  </div>
-
-                  <div className="mt-5 grid gap-5 xl:grid-cols-2">
-                    <div className="rounded-xl bg-slate-50 p-4">
-                      <p className="mb-2 text-sm font-medium text-slate-700">Planned snapshot</p>
-                      {workspace.plannedVersion.learningObjectives.length > 0 ? (
-                        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
-                          {workspace.plannedVersion.learningObjectives.map((objective) => (
-                            <li key={objective}>{objective}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
-                      )}
-                    </div>
-
-                    <div className="rounded-xl bg-slate-50 p-4">
-                      <p className="mb-2 text-sm font-medium text-slate-700">
-                        {term.status === "closed" ? "Delivered snapshot" : "Current delivery snapshot"}
-                      </p>
-                      {effectiveDeliveredVersion.learningObjectives.length > 0 ? (
-                        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
-                          {effectiveDeliveredVersion.learningObjectives.map((objective) => (
-                            <li key={objective}>{objective}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
-                      )}
-                    </div>
                   </div>
 
                   {workspace.diff.topicChanges.length > 0 ? (
@@ -1111,7 +955,22 @@ export default function TermWorkspacePage({ termId, step }: Props) {
             })}
           </div>
         ) : null}
+        </section>
       </section>
+      {term.status === "active" ? <ActiveTermDailyDriver
+        termActivities={termActivities}
+        revisionsByTermActivityId={activityRevisions}
+        today={todayInTermZone}
+        timeZone={termTimeZone}
+        meetingTimeZone={meetingTimeZone}
+        calendarSlots={calendarSlots}
+        learningModuleLabels={learningModuleLabels}
+        topicLabels={topicLabels}
+        editable={term.status === "active"}
+        onPlaceMeetings={undatedMeetings.length ? () => openPlacement() : undefined}
+        onApplied={loadWorkspace}
+      /> : null}
+
     </div>
   );
 }

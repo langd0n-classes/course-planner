@@ -382,7 +382,7 @@ describe("teaching-day swap on the Term calendar", () => {
     const tuesday = screen.getByRole("region", { name: "Tue, Feb 10" });
     expect(within(tuesday).getByText("Follows Monday schedule")).toBeTruthy();
     expect(within(tuesday).getByText(/no lecture scheduled/i)).toBeTruthy();
-    expect(within(tuesday).getByText("(10:00)")).toBeTruthy();
+    expect(within(tuesday).getByText(/no lecture scheduled \(10:00\)/i)).toBeTruthy();
     // The unswapped Wednesday expects nothing, and the Monday meeting is not a gap.
     expect(within(screen.getByRole("region", { name: "Wed, Feb 11" })).queryByText(/no lecture scheduled/i)).toBeNull();
     expect(within(screen.getByRole("region", { name: "Mon, Feb 9" })).queryByText(/no lecture scheduled/i)).toBeNull();
@@ -495,7 +495,7 @@ describe("calendar work windows", () => {
     })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
     expect(screen.queryByRole("region", { name: "Work windows" })).toBeNull();
-    expect(within(attention).queryByText(/Draft exercise/)).toBeNull();
+    expect(within(attention).getByText(/Draft exercise/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Tue, Feb 10.*1 milestone/ })).toBeTruthy();
   });
 });
@@ -825,4 +825,74 @@ describe("opening work details", () => {
     await act(async () => {});
     expect(within(screen.getByRole("dialog", { name: "Intro 1" })).getByText("Delivery")).toBeTruthy();
   });
+});
+
+it("expands the remaining attention gaps without changing the calendar view", async () => {
+  await renderCalendar({ today: "2026-02-04", meetings: [], slots: Array.from({ length: 20 }, (_, i) => ({
+    ...slots[0], id: `many-${i}`, date: `2026-02-${String(i + 3).padStart(2, "0")}`,
+  })), term: term({ meetingPatterns: [] }) });
+  const attention = screen.getByRole("region", { name: "Needs attention" });
+  fireEvent.click(within(attention).getByRole("button", { name: /more gaps/ }));
+  expect(within(attention).getAllByText(/No meeting on/)).toHaveLength(20);
+  expect(screen.getByLabelText("Work week calendar")).toBeVisible();
+});
+
+it.each(["active", "closed"] as const)("keeps coverage available for a Term with status %s and switches to workload without moving the selected week", (status) => {
+  const view = calendarElement({ today: "2026-02-04", term: term({ status }) });
+  render({ ...view, props: { ...view.props, coverage: {
+    topics: [{ id: "sampling", title: "Sampling", gaps: ["Never practiced"], events: [
+      { date: "2026-02-10", activityId: "l8", action: "introduced", title: "Intro 8" },
+    ] }], uncovered: 0, fullyCovered: 0, assessments: [],
+  } } });
+  fireEvent.click(screen.getByRole("button", { name: "Work week" }));
+  fireEvent.click(screen.getByRole("button", { name: /Next/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Coverage" }));
+  fireEvent.change(screen.getByLabelText("Topic"), { target: { value: "sampling" } });
+  expect(screen.getByText("Never practiced")).toBeInTheDocument();
+  const date = within(screen.getByRole("region", { name: "Tue, Feb 10" }));
+  expect(date.getByText("I1")).toHaveAttribute("aria-hidden", "true");
+  expect(date.getByText(/1 introduced/i)).toHaveClass("sr-only");
+  fireEvent.click(screen.getByRole("button", { name: "Workload" }));
+  expect(screen.getByRole("region", { name: "Workload for Mon, Feb 9" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Coverage" })).toHaveAttribute("aria-pressed", "false");
+});
+
+it("opens milestone dating for the inspected item", async () => {
+  const onDateMilestones = vi.fn();
+  const work = {
+    activity: createTermActivity({ id: "essay", adoptedLabel: "Essay" }),
+    pair: { delivered: null, planned: createTermActivityRevision({
+      title: "Essay", detail: createCourseworkRevisionDetail(),
+      milestones: [createTermActivityMilestone({ role: "release", occursAt: "2026-02-03T14:00:00Z" })],
+    }) },
+  };
+  const element = calendarElement({ today: "2026-02-04", meetings: [work] });
+  render({ ...element, props: { ...element.props, onDateMilestones } });
+  fireEvent.click(screen.getByRole("button", { name: /Essay · No dated due milestone/ }));
+  const drawer = screen.getByRole("dialog", { name: "Essay" });
+  fireEvent.click(within(drawer).getByRole("button", { name: "Date milestones" }));
+  expect(onDateMilestones).toHaveBeenCalledWith("essay", "new-due");
+});
+
+it("passes the date and Activity Type of a week gap to meeting placement", async () => {
+  const onPlaceMeetings = vi.fn();
+  const unplaced = lecture("unplaced", null, "2026-02-03");
+  unplaced.pair.planned.detail = createMeetingRevisionDetail({ startsAt: null, endsAt: null });
+  const element = calendarElement({ today: "2026-02-03", meetings: [unplaced] });
+  render({ ...element, props: { ...element.props, onPlaceMeetings } });
+  fireEvent.click(within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: "Place a meeting" }));
+  expect(onPlaceMeetings).toHaveBeenCalledWith(expect.objectContaining({ date: "2026-02-03", typeVersionId: LECTURE }));
+});
+
+it("selects the attention gap date and opens placement", () => {
+  const onPlaceMeetings = vi.fn();
+  const unplaced = lecture("unplaced", null, "2026-02-03");
+  unplaced.pair.planned.detail = createMeetingRevisionDetail({ startsAt: null, endsAt: null });
+  const element = calendarElement({ today: "2026-02-03", meetings: [unplaced] });
+  render({ ...element, props: { ...element.props, onPlaceMeetings } });
+  const attention = screen.getByRole("region", { name: "Needs attention" });
+  fireEvent.click(within(attention).getByRole("button", { name: /No lecture on Feb 3$/ }));
+  expect(onPlaceMeetings).toHaveBeenCalledWith(expect.objectContaining({ date: "2026-02-03" }));
+  expect(within(attention).getByRole("button", { name: /No lecture on Feb 3$/ })).toHaveClass("min-h-6", "min-w-6");
+  expect(screen.getByText("Showing the week of Tue, Feb 3.")).toBeInTheDocument();
 });

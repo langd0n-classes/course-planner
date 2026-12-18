@@ -56,9 +56,7 @@ it("previews on open, shows dates in the Term zone, creations, reasons and the k
   const refresh = vi.fn();
   setMockBackend({ previewMilestoneDating: load, applyMilestoneDating: apply });
   mount(refresh);
-  expect(await screen.findByText(/09:00/)).toHaveTextContent(
-    "America/New_York",
-  );
+  expect(await screen.findByText(/09:00/)).toHaveTextContent("09:00 EST");
   expect(
     screen.getByRole("heading", { name: "Milestones to create (1)" }),
   ).toBeInTheDocument();

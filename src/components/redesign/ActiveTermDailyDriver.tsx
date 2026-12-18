@@ -1,5 +1,7 @@
 "use client";
 
+import { formatCalendarDateTime } from "@/lib/calendar-date-format";
+
 import { useMemo, useRef, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type {
@@ -268,7 +270,7 @@ export default function ActiveTermDailyDriver(props: Props) {
             tabIndex={-1}
             className="text-2xl font-semibold text-slate-950"
           >
-            Active Term daily driver
+            Today
           </h2>
         </div>
         {!props.editable ? (
@@ -288,8 +290,8 @@ export default function ActiveTermDailyDriver(props: Props) {
                 {meeting.revision.title}
               </p>
               <p className="text-sm text-slate-600">
-                {meeting.revision.detail.behaviorFamily === "meeting"
-                  ? meeting.revision.detail.startsAt
+                {meetingStartsAt
+                  ? formatCalendarDateTime(meetingStartsAt, meetingZone)
                   : ""}{" "}
                 · meeting {meeting.meetingOrdinal} of {driver.totalMeetings}
               </p>
@@ -389,6 +391,7 @@ export default function ActiveTermDailyDriver(props: Props) {
                   <label className="block text-xs text-slate-600">
                     Add Topic action
                     <select
+                      id="today-add-topic-action"
                       aria-label="Add Topic action"
                       value={topicVersionId}
                       onChange={(event) =>
@@ -433,7 +436,7 @@ export default function ActiveTermDailyDriver(props: Props) {
               <p className="mt-2 font-semibold text-slate-950">
                 {nextMilestone.label}
               </p>
-              <p className="text-sm text-slate-600">{nextMilestone.occursAt}</p>
+              <p className="text-sm text-slate-600">{formatCalendarDateTime(nextMilestone.occursAt, milestoneZone)}</p>
               {props.editable ? (
                 <>
                   <label className="mt-3 block text-xs text-slate-600">

@@ -15,6 +15,8 @@ import { instantToZonedInput, readZonedInput, zoneAbbreviation, zoneLabel } from
 import { formatLongDate, formatTimeRange, MeetingStateBadge } from "./TermCalendarParts";
 import InspectorDrawer from "./InspectorDrawer";
 
+import ActionNotice from "./ActionNotice";
+
 export const ACTION_LABEL = { introduced: "I · Introduced", practiced: "P · Practiced", assessed: "A · Assessed" } as const;
 
 type Props = {
@@ -29,6 +31,7 @@ type Props = {
   /** Delivery can be recorded only in an active Term. */
   editable: boolean;
   onClose: () => void;
+  onCorrectTopicActions?: () => void;
   /** Called after a delivery record is applied; the parent reloads and closes the inspector. */
   onApplied: (message: string) => Promise<void>;
 };
@@ -304,7 +307,9 @@ export default function MeetingInspector(props: Props) {
           </div>
         ) : null}
         {error ? <p role="alert" className="mt-2 text-sm text-[#ba1a1a]">{error}</p> : null}
-        <p className="mt-3 text-xs text-[#50625b]">Topic-action corrections are on the daily driver below.</p>
+        {props.editable ? <ActionNotice title="Topic-action corrections"
+          {...(props.onCorrectTopicActions ? { action: { label: "Edit Topic actions in Today", onClick: props.onCorrectTopicActions } }
+            : { reason: "Today offers Topic-action corrections for the next scheduled meeting." })} /> : null}
       </section>
     </InspectorDrawer>
   );
