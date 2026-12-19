@@ -1,14 +1,28 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { redesignApi, setMockBackend } from "@/lib/redesign-api-client";
-import type { ActivityVersionLearningModuleScopeDto } from "@/lib/redesign-contract";
+import { setMockBackend } from "@/lib/redesign-api-client";
+import type { ActivityVersionLearningModuleScopeDto, CourseActivityBoardResponse } from "@/lib/redesign-contract";
 import ActivityBoard from "./ActivityBoard";
 
 const activity = { id: "a-1", courseId: "course-1", stableCode: "W1", currentVersionId: "av-1", archivedAt: null };
 const version = { id: "av-1", activityId: "a-1", revision: 1, title: "Probability workshop", summary: null, activityTypeVersionId: "type-1", changeSummary: null, publishedAt: null, detail: { behaviorFamily: "meeting" as const, defaultDurationMinutes: null, modality: null, preparationNotes: null, authoringNotes: null }, milestoneTemplates: [] };
-function renderBoard(onMove = vi.fn(async () => {}), initialScopes: ActivityVersionLearningModuleScopeDto[] = [], replaceActivityLmScope: (id: string, scopes: Array<{ learningModuleId: string; emphasis?: string | null; notes?: string | null }>) => Promise<ActivityVersionLearningModuleScopeDto[]> = async (_id, scopes) => scopes.map((scope, index) => ({ id: `scope-${index}`, activityVersionId: "av-1", learningModuleId: scope.learningModuleId, emphasis: scope.emphasis ?? null, notes: scope.notes ?? null })), learningModules = [{ id: "lm-1", courseId: "course-1", stableCode: "PROB", currentVersionId: "lmv-1", archivedAt: null }] ) {
-  setMockBackend({ listCourseActivities: vi.fn(async () => [activity]), getActivity: vi.fn(async () => ({ activity, currentVersion: version })), listActivityTopicActions: vi.fn(async () => [{ id: "ta-1", activityVersionId: "av-1", topicVersionId: "tv-1", action: "introduced" as const, notes: null, provenance: null, siblings: [{ activityVersionId: "av-2", activityId: "a-2", activityStableCode: "W2", action: "introduced" as const }] }]), listActivityLmScope: vi.fn(async () => initialScopes), replaceActivityLmScope, replaceActivityTopicActions: vi.fn(async () => []) });
+function renderBoard(onMove = vi.fn(async () => {}), initialScopes: ActivityVersionLearningModuleScopeDto[] = [], replaceActivityLmScope: (id: string, scopes: Array<{ learningModuleId: string; emphasis?: string | null; notes?: string | null }>) => Promise<ActivityVersionLearningModuleScopeDto[]> = async (_id, scopes) => scopes.map((scope, index) => ({ id: `scope-${index}`, activityVersionId: "av-1", learningModuleId: scope.learningModuleId, emphasis: scope.emphasis ?? null, notes: scope.notes ?? null })), learningModules = [{ id: "lm-1", courseId: "course-1", stableCode: "PROB", currentVersionId: "lmv-1", archivedAt: null }], loadBoard?: () => Promise<CourseActivityBoardResponse>) {
+  setMockBackend({
+    getCourseActivityBoard: loadBoard ?? (async () => ({
+      activities: [{
+        activity, currentVersion: version,
+        topicActions: [{ id: "ta-1", activityVersionId: "av-1", topicVersionId: "tv-1", action: "introduced", notes: null, provenance: null,
+          siblings: [{ activityVersionId: "av-2", activityId: "a-2", activityStableCode: "W2", action: "introduced" }] }],
+        learningModuleScopes: initialScopes,
+      }],
+      effortSizes: [],
+      topicIdsByVersionId: { "tv-1": "topic-1" },
+    })),
+    listCourseEffortSizes: vi.fn(async () => []),
+    listCourseEffortPartKinds: vi.fn(async () => []),
+    replaceActivityLmScope, replaceActivityTopicActions: vi.fn(async () => []),
+  });
   render(<ActivityBoard courseId="course-1" learningModules={learningModules} currentVersionsByLearningModuleId={new Map(learningModules.map((module, index) => [module.id, { id: module.currentVersionId!, learningModuleId: module.id, revision: 1, title: module.id === "lm-1" ? "Probability" : "Statistics", description: null, studentDescription: null, learningObjectives: [], notes: null, defaultSequence: index + 1, changeSummary: null, publishedAt: null, topics: [] }]))} topics={[{ id: "topic-1", courseId: "course-1", stableCode: "P1", currentVersionId: "tv-1", archivedAt: null }]} currentVersionsByTopicId={new Map([["topic-1", { id: "tv-1", topicId: "topic-1", revision: 1, title: "Random variables", category: null, description: null, changeSummary: null, publishedAt: null }]])} onMove={onMove} />);
   return onMove;
 }
@@ -17,6 +31,7 @@ describe("ActivityBoard", () => {
   it("uses the shared move action for keyboard move controls", async () => {
     const onMove = renderBoard();
     const control = await screen.findByLabelText("Move Probability workshop to");
+    expect(screen.getByRole("region", { name: "Probability" })).toHaveAttribute("tabindex", "0");
     fireEvent.change(control, { target: { value: "lm-1" } });
     await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1"));
     expect(screen.getByText("Moved activity to Probability.")).toBeInTheDocument();
@@ -106,21 +121,100 @@ describe("ActivityBoard", () => {
   });
 });
 
-it("shows a size load error with a working retry", async () => {
-  const sizes = vi
-    .spyOn(redesignApi, "listCourseEffortSizes")
+it("keeps Topic gaps hidden until the board loads and opens the selected Topic after retry", async () => {
+  const load = vi.fn<() => Promise<CourseActivityBoardResponse>>().mockRejectedValueOnce(new Error("Board unavailable")).mockResolvedValue({
+    activities: [{ activity, currentVersion: version, topicActions: [], learningModuleScopes: [] }],
+    effortSizes: [],
+    topicIdsByVersionId: {},
+  });
+  renderBoard(undefined, undefined, undefined, undefined, load);
+  expect(screen.getByText("Loading Activity board…")).toBeInTheDocument();
+  expect(screen.queryByText("No activity placement")).toBeNull();
+  await screen.findByRole("alert");
+  expect(screen.queryByText("No activity placement")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Retry Activity board" }));
+  fireEvent.click(await screen.findByRole("button", { name: "No activity placement" }));
+  fireEvent.change(screen.getByLabelText("Activity for Random variables"), { target: { value: "av-1" } });
+  expect(screen.getByRole("heading", { name: "Probability workshop" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Introduce Random variables" })).toBeInTheDocument();
+  expect(load).toHaveBeenCalledTimes(2);
+  setMockBackend(null);
+});
+
+const courseworkBoard: CourseActivityBoardResponse = {
+  activities: [{
+    activity,
+    currentVersion: {
+      ...version,
+      detail: {
+        behaviorFamily: "coursework",
+        submissionPolicy: null,
+        releasePolicy: null,
+        authoringNotes: null,
+        effortMinMinutes: 30,
+        effortMaxMinutes: 45,
+      },
+    },
+    topicActions: [],
+    learningModuleScopes: [],
+  }],
+  effortSizes: [],
+  topicIdsByVersionId: {},
+};
+
+const boardProps = {
+  courseId: "course-1",
+  learningModules: [],
+  currentVersionsByLearningModuleId: new Map(),
+  topics: [],
+  currentVersionsByTopicId: new Map(),
+};
+
+it("keeps an open Activity's unsaved effort during a board refresh", async () => {
+  let finishRefresh!: (board: CourseActivityBoardResponse) => void;
+  const refresh = new Promise<CourseActivityBoardResponse>((resolve) => { finishRefresh = resolve; });
+  const load = vi.fn().mockResolvedValueOnce(courseworkBoard).mockReturnValueOnce(refresh);
+  setMockBackend({
+    getCourseActivityBoard: load,
+    listCourseEffortSizes: async () => [],
+    listCourseEffortPartKinds: async () => [],
+  });
+
+  const { rerender } = render(<ActivityBoard {...boardProps} effortSettingsRevision={0} />);
+  fireEvent.click(await screen.findByRole("button", { name: /Probability workshop/ }));
+  const estimate = screen.getByLabelText("Estimate low minutes");
+  fireEvent.change(estimate, { target: { value: "35" } });
+
+  rerender(<ActivityBoard {...boardProps} effortSettingsRevision={1} />);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText("Loading Activity board…")).toBeNull();
+  expect(screen.getByLabelText("Estimate low minutes")).toBe(estimate);
+  await act(async () => finishRefresh(courseworkBoard));
+  expect(screen.getByLabelText("Estimate low minutes")).toHaveValue(35);
+});
+
+it("shows an effort-size load error with a working retry", async () => {
+  const sizes = vi.fn()
     .mockRejectedValueOnce(new Error("Sizes unavailable"))
-    .mockResolvedValue([]);
-  renderBoard();
-  expect(
-    await screen.findByText(/Unable to load effort sizes/),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Retry effort sizes" }));
-  await waitFor(() => expect(sizes).toHaveBeenCalledTimes(2));
-  await waitFor(() =>
-    expect(
-      screen.queryByText(/Unable to load effort sizes/),
-    ).not.toBeInTheDocument(),
-  );
-  sizes.mockRestore();
+    .mockResolvedValue([{
+      id: "size-1", courseId: "course-1", scale: "student", label: "Short", sequence: 1,
+      minMinutes: 30, maxMinutes: 45, createdAt: "", updatedAt: "",
+    }]);
+
+  setMockBackend({
+    getCourseActivityBoard: async () => courseworkBoard,
+    listCourseEffortSizes: sizes,
+    listCourseEffortPartKinds: async () => [],
+  });
+  try {
+    render(<ActivityBoard {...boardProps} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Probability workshop/ }));
+    expect(await screen.findByText("Unable to load effort sizes.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry effort sizes" }));
+    expect(await screen.findByRole("option", { name: /Short/ })).toBeInTheDocument();
+    expect(screen.queryByText("Unable to load effort sizes.")).toBeNull();
+    expect(sizes).toHaveBeenCalledTimes(2);
+  } finally {
+    setMockBackend(null);
+  }
 });

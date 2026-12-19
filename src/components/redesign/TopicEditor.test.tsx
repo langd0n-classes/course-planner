@@ -77,7 +77,25 @@ describe("TopicEditor", () => {
     fireEvent.change(screen.getByLabelText("Topic code"), {
       target: { value: "topic-selecting-rows" },
     });
-    fireEvent.click(screen.getByRole("checkbox", { name: /Sample spaces/i }));
+    const search = screen.getByRole("searchbox", { name: "Search prerequisites" });
+    expect(screen.queryByRole("button", { name: /Sample spaces/ })).toBeNull();
+    fireEvent.change(search, { target: { value: "SQL1" } });
+    expect(screen.queryByRole("button", { name: /Selecting/ })).toBeNull();
+    expect(screen.getByText("No matching Topics.")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search prerequisites" }), {
+      target: { value: "sample" },
+    });
+    const result = screen.getByRole("button", { name: /Sample spaces/ });
+    expect(result).toHaveTextContent("PROB1 · Probability");
+    expect(screen.getByText("1 matching Topic.")).toHaveAttribute("aria-live", "polite");
+    fireEvent.click(result);
+    const remove = screen.getByRole("button", { name: "Remove Sample spaces" });
+    expect(remove).toHaveClass("min-h-8", "min-w-8");
+    fireEvent.click(remove);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search prerequisites" }), {
+      target: { value: "sample" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Sample spaces/ }));
     fireEvent.click(screen.getByRole("button", { name: "Save topic" }));
 
     await waitFor(() => {
@@ -398,6 +416,7 @@ describe("Topic detail edits", () => {
     expect(
       screen.getByRole("region", { name: /saved topic changed while you were editing/i }),
     ).toBeInTheDocument();
+    expect(screen.getByText("Review these differences before saving your draft again.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Save topic" })).toBeDisabled();
   });
 

@@ -2,16 +2,18 @@
 
 import Link from "next/link";
 import type { Id, TopicDto, TopicVersionDto } from "@/lib/redesign-contract";
-import GapNotice from "./GapNotice";
+import ActionNotice from "./ActionNotice";
 
 type Props = {
   courseId: Id;
+  onCreateTopic?: () => void;
   topics: TopicDto[];
   currentVersionsByTopicId: Map<Id, TopicVersionDto | null>;
 };
 
 export default function TopicBrowser({
   courseId,
+  onCreateTopic,
   topics,
   currentVersionsByTopicId,
 }: Props) {
@@ -21,10 +23,9 @@ export default function TopicBrowser({
       className="min-w-0 grid gap-2 sm:grid-cols-2 lg:grid-cols-3"
     >
       {topics.length === 0 ? (
-        <GapNotice title="No topics yet.">
-          Create a Topic, then connect it to activities with introduced,
-          practiced, or assessed actions.
-        </GapNotice>
+        <ActionNotice title="No topics yet." {...(onCreateTopic
+          ? { action: { label: "Create a Topic", onClick: onCreateTopic } }
+          : { reason: "Topic creation is unavailable here." })} />
       ) : (
         topics.map((topic) => {
           const version = currentVersionsByTopicId.get(topic.id);

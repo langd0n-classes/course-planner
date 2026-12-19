@@ -280,6 +280,7 @@ function buildCourseWorkspaceBackend(options?: {
     listTopicPrerequisites: vi.fn(async () => []),
     replaceTopicPrerequisites: vi.fn(async () => []),
     listCourseActivities: vi.fn(async () => []),
+    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {} })),
     listActivityTypes: vi.fn(async () => activityTypes.map((entry) => entry.activityType)),
     listActivityTypeVersions: vi.fn(async (activityTypeId: string) => {
       const entry = activityTypes.find((candidate) => candidate.activityType.id === activityTypeId);
@@ -315,7 +316,7 @@ describe("CourseWorkspacePage", () => {
     vi.clearAllMocks();
   });
 
-  it("leads with the activity board and keeps Topic browsing secondary", async () => {
+  it("shows setup and Terms before the Activity board and keeps Topic browsing secondary", async () => {
     const { backend } = buildCourseWorkspaceBackend();
     setMockBackend(backend);
     render(<CourseWorkspacePage courseId="course-1" />);
@@ -323,10 +324,26 @@ describe("CourseWorkspacePage", () => {
     const browser = screen.getByText("Browse topics").closest("details")!;
     expect(browser).not.toHaveAttribute("open");
     expect(board.compareDocumentPosition(browser) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(board.compareDocumentPosition(screen.getByRole("heading", { name: "Terms" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    for (const name of ["Link an institution", "Terms", "Learning modules"]) {
+      expect(board.compareDocumentPosition(screen.getByRole("heading", { name })) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    }
+    expect(screen.queryByRole("heading", { name: "Student effort sizes" })).toBeNull();
     expect(screen.queryByText("Unassigned topics")).not.toBeInTheDocument();
     expect(screen.queryByText(/Modules group related topics/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Topic description")).not.toBeInTheDocument();
+  });
+
+  it("opens and focuses meeting Activity Type creation from the calendar link", async () => {
+    window.history.replaceState(null, "", "/courses/course-1#new-activity-type");
+    const { backend } = buildCourseWorkspaceBackend();
+    setMockBackend(backend);
+    try {
+      render(<CourseWorkspacePage courseId="course-1" />);
+      expect(await screen.findByLabelText("Activity type label")).toHaveFocus();
+      expect(screen.getByLabelText("Activity category")).toHaveValue("meeting");
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("opens the secondary browser when returning from a Topic page", async () => {
@@ -425,7 +442,7 @@ describe("CourseWorkspacePage", () => {
     render(<CourseWorkspacePage courseId="course-1" />);
 
     await screen.findByRole("heading", { name: "Learning modules" });
-    fireEvent.click(screen.getByRole("button", { name: "New module" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create a module to organize learning activities" }));
     fireEvent.change(await screen.findByLabelText(/^Stable code/), {
       target: { value: "lm-intro-ds" },
     });
@@ -447,7 +464,7 @@ describe("CourseWorkspacePage", () => {
 
     await screen.findByRole("button", { name: "Introduction to Data Science" });
     fireEvent.click(screen.getByText("Browse topics"));
-    fireEvent.click(screen.getByRole("button", { name: "New topic" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create a Topic" }));
     fireEvent.change(screen.getByLabelText("Topic title"), {
       target: { value: "Pandas basics" },
     });
@@ -472,10 +489,10 @@ describe("CourseWorkspacePage", () => {
 
     render(<CourseWorkspacePage courseId="course-1" />);
 
-    await screen.findByRole("button", { name: "Link institution to create a term" });
-    fireEvent.click(screen.getByRole("button", { name: "Link institution to create a term" }));
+    await screen.findByRole("button", { name: "Link an institution first, then create the first term." });
+    fireEvent.click(screen.getByRole("button", { name: "Link an institution first, then create the first term." }));
 
-    expect(await screen.findByLabelText("Institution name")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Institution name")).toHaveFocus();
   });
 
   it("saves compact topic edits through the real topic identity and version handlers", async () => {
@@ -568,13 +585,14 @@ describe("CourseWorkspacePage", () => {
     fireEvent.change(screen.getByLabelText("Activity type label"), {
       target: { value: "Discussion" },
     });
-    fireEvent.change(screen.getByLabelText("Stable behavior family"), {
+    fireEvent.change(screen.getByLabelText("Activity category"), {
       target: { value: "meeting" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create activity type" }));
 
     await waitFor(() => {
       expect(createActivityType).toHaveBeenCalledWith({
+        courseId: "course-1",
         behaviorFamily: "meeting",
         version: {
           label: "Discussion",
@@ -586,7 +604,7 @@ describe("CourseWorkspacePage", () => {
 
     await screen.findByRole("cell", { name: "Discussion" });
     expect(screen.getByText("meeting")).toBeInTheDocument();
-    expect(screen.getByText("Historical version 1")).toBeInTheDocument();
+    expect(screen.getByText("Version 1")).toBeInTheDocument();
   });
 });
 
@@ -642,10 +660,11 @@ describe("CourseWorkspacePage activity board moves", () => {
     });
     setMockBackend({
       ...backend,
-      listCourseActivities: vi.fn(async () => [activity]),
-      getActivity: vi.fn(async () => ({ activity, currentVersion: activityVersion })),
-      listActivityTopicActions: vi.fn(async () => []),
-      listActivityLmScope: vi.fn(async () => []),
+      getCourseActivityBoard: vi.fn(async () => ({
+        activities: [{ activity, currentVersion: activityVersion, topicActions: [], learningModuleScopes: [] }],
+        effortSizes: [],
+        topicIdsByVersionId: {},
+      })),
       createLearningModuleVersion,
     });
     render(<CourseWorkspacePage courseId="course-1" />);
@@ -754,4 +773,55 @@ describe("workspace version editors", () => {
   });
 
 
+});
+
+it("opens Course editing from the placeholder and saves the identity fields", async () => {
+  const { backend } = buildCourseWorkspaceBackend();
+  const updateCourse = vi.fn(async (_id, input) => ({ ...course, ...input }));
+  const course = { ...await backend.getCourse(), numberIsPlaceholder: true, description: null };
+  setMockBackend({ ...backend, getCourse: async () => course, updateCourse });
+  render(<CourseWorkspacePage courseId="course-1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Placeholder number" }));
+  const title = screen.getByLabelText("Course title");
+  expect(title).toHaveFocus();
+  fireEvent.change(title, { target: { value: "Planning Workshop" } });
+  fireEvent.change(screen.getByLabelText("Course number"), { target: { value: "EDUC 221" } });
+  fireEvent.change(screen.getByLabelText("Course description"), { target: { value: "Course design" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save course details" }));
+  expect(await screen.findByRole("heading", { name: "EDUC 221 · Planning Workshop" })).toBeInTheDocument();
+  expect(updateCourse).toHaveBeenCalledWith("course-1", expect.objectContaining({
+    title: "Planning Workshop", number: "EDUC 221", description: "Course design", numberIsPlaceholder: false,
+  }));
+  setMockBackend(null);
+});
+
+it("shows both demo meeting patterns when Create Term opens", async () => {
+  const activityTypes = ["Lecture", "Discussion/Lab", "Coursework", "Knowledge Check"].map((label, index) => ({
+    activityType: {
+      id: `type-${index}`, instructorId: "instructor-1",
+      behaviorFamily: (["meeting", "meeting", "coursework", "assessment"] as const)[index],
+      currentVersionId: `version-${index}`, archivedAt: null,
+    },
+    currentVersion: {
+      id: `version-${index}`, activityTypeId: `type-${index}`, label,
+      revision: 1, description: null, changeSummary: null, publishedAt: null,
+    },
+  }));
+  const { backend } = buildCourseWorkspaceBackend({
+    linkedInstitutions: [{ id: "i1", name: "Demo Institution", shortName: "internal-id" }],
+    calendars: [{ id: "c1", institutionId: "i1", name: "2026–27", academicYear: "2026-27", version: 1, sourceUri: null, publishedAt: null, archivedAt: null }],
+    activityTypes,
+  });
+  setMockBackend({ ...backend, listInstitutionTerms: async () => [], listAcademicCalendarVersions: async () => [] });
+  render(<CourseWorkspacePage courseId="course-1" />);
+  await screen.findByRole("heading", { name: "Terms" });
+  expect(screen.queryByRole("heading", { name: "Create Term" })).toBeNull();
+  expect(screen.queryByText("internal-id")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Create first term" }));
+  expect(await screen.findByRole("group", { name: "Lecture meeting pattern" })).toBeInTheDocument();
+  expect(screen.getByRole("group", { name: "Discussion/Lab meeting pattern" })).toBeInTheDocument();
+  expect(screen.queryByText(/Add a meeting Activity Type/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Select or add an institution term" }));
+  expect(screen.getByRole("textbox", { name: "Term name" })).toHaveFocus();
+  setMockBackend(null);
 });

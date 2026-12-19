@@ -1200,6 +1200,23 @@ function assertEffortOrder(rows: { id: Id }[], ids: Id[]) { if (ids.length !== r
 export function reorderCourseEffortSizes(courseId: Id, ids: Id[]) { const rows = listCourseEffortSizes(courseId); assertEffortOrder(rows, ids); for (const row of rows) store.effortSizes.set(row.id, { ...row, sequence: ids.indexOf(row.id) }); return listCourseEffortSizes(courseId); }
 export function reorderCourseEffortPartKinds(courseId: Id, ids: Id[]) { const rows = listCourseEffortPartKinds(courseId); assertEffortOrder(rows, ids); for (const row of rows) store.effortKinds.set(row.id, { ...row, sequence: ids.indexOf(row.id) }); return listCourseEffortPartKinds(courseId); }
 export function listCourseActivities(courseId: Id) { getCourse(courseId); return [...store.activities.values()].filter((row) => row.courseId === courseId && !row.archivedAt).map((row) => structuredClone(row)); }
+export function getCourseActivityBoard(courseId: Id) {
+  const activities = listCourseActivities(courseId).map(({ id }) => {
+    const detail = getActivity(id);
+    return {
+      ...detail,
+      topicActions: detail.currentVersion ? listActivityTopicActions(detail.currentVersion.id) : [],
+      learningModuleScopes: detail.currentVersion ? listActivityLmScope(detail.currentVersion.id) : [],
+    };
+  });
+  return {
+    activities,
+    effortSizes: listCourseEffortSizes(courseId),
+    topicIdsByVersionId: Object.fromEntries(
+      [...store.topicVersions.values()].map((version) => [version.id, version.topicId]),
+    ),
+  };
+}
 export function getActivity(id: Id) { const activity = store.activities.get(id); if (!activity) throw new MockNotFoundError("Activity not found"); return { activity: structuredClone(activity), currentVersion: activity.currentVersionId ? getActivityVersion(activity.currentVersionId) : null }; }
 export function getActivityVersion(id: Id) { const version = store.activityVersions.get(id); if (!version) throw new MockNotFoundError("Activity version not found"); return structuredClone(version); }
 export function listActivityTopicActions(id: Id) {

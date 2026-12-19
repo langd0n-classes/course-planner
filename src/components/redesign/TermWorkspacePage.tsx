@@ -623,6 +623,10 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           else openDating(item.termActivityId, item.milestoneId ?? undefined);
         }} milestoneLabels={Object.fromEntries(Object.values(activityRevisions).flatMap((pair) =>
           effectiveRevision(pair)?.milestones.map(({ id, label }) => [id, label]) ?? []))}
+          activityTitles={Object.fromEntries(Object.entries(activityRevisions).flatMap(([id, pair]) => {
+            const revision = effectiveRevision(pair);
+            return revision ? [[id, revision.title]] : [];
+          }))}
           result={orderResult} activityLabels={Object.fromEntries(termActivities.map(activity => [activity.id, activity.adoptedLabel]))} />
       </div> : null}
 

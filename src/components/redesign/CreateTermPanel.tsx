@@ -15,7 +15,8 @@ import type {
 } from "@/lib/redesign-contract";
 import { redesignApi, type TermCreationInput } from "@/lib/redesign-api-client";
 import { isValidTimeZone } from "@/lib/time-zone";
-import InstitutionTermPicker, { InstitutionTermSource } from "./InstitutionTermPicker";
+import ActionNotice from "./ActionNotice";
+import InstitutionTermPicker, { InstitutionTermSource, type InstitutionTermPickerHandle } from "./InstitutionTermPicker";
 import ScheduleEffectList from "./ScheduleEffectList";
 import MeetingPatternFields, {
   buildMeetingPatterns,
@@ -45,7 +46,9 @@ type Props = {
   meetingTypes?: MeetingTypeOption[];
   onTermCreated: () => void;
   onResolveMissingInstitution?: () => void;
-  onResolveMissingCalendar?: () => void;
+  onResolveMissingCalendar?: (institutionId: Id) => void;
+  onAddMeetingType?: () => void;
+  focusOnOpen?: boolean;
 };
 
 type PanelState =
@@ -97,8 +100,14 @@ export default function CreateTermPanel({
   onTermCreated,
   onResolveMissingInstitution,
   onResolveMissingCalendar,
+  onAddMeetingType,
+  focusOnOpen,
 }: Props) {
-  const initialInstitutionId = institutions[0]?.id ?? "";
+  const pickerRef = useRef<InstitutionTermPickerHandle>(null);
+  const meetingFieldsRef = useRef<HTMLFieldSetElement>(null);
+  const timeZoneInput = () => meetingFieldsRef.current?.querySelector<HTMLElement>('[aria-label="Meeting time zone"]');
+  const [termsLoad, setTermsLoad] = useState<{ calendarId: Id; failed: boolean } | null>(null);
+  const initialInstitutionId = institutions.find((institution) => calendars.some((calendar) => calendar.institutionId === institution.id))?.id ?? institutions[0]?.id ?? "";
   const [institutionId, setInstitutionId] = useState(initialInstitutionId);
   const [academicCalendarId, setAcademicCalendarId] = useState("");
   const [code, setCode] = useState("");
@@ -151,16 +160,18 @@ export default function CreateTermPanel({
   async function loadInstitutionTerms(calendarId: Id, preferName?: string) {
     const requestId = ++termsRequestRef.current;
     setInstitutionTerms([]);
+    setTermsLoad(null);
     if (!calendarId) return;
     try {
       const terms = await redesignApi.listInstitutionTerms(calendarId);
       if (requestId !== termsRequestRef.current) return;
       setInstitutionTerms(terms);
+      setTermsLoad({ calendarId, failed: false });
       setSelectedTermName((current) =>
         terms.some((term) => term.name === (preferName ?? current)) ? (preferName ?? current) : (terms[0]?.name ?? ""),
       );
     } catch {
-      if (requestId === termsRequestRef.current) setInstitutionTerms([]);
+      if (requestId === termsRequestRef.current) setTermsLoad({ calendarId, failed: true });
     }
   }
 
@@ -274,6 +285,9 @@ export default function CreateTermPanel({
   const missingDays = manualDates && selectedDays.length === 0;
   const missingTerm = !manualDates && !selectedTerm;
   const missingPatterns = !manualDates && !patternsComplete(meetingTypes, patternRows);
+  const invalidTimeZone = !manualDates && !isValidTimeZone(timeZone.trim());
+  const termsLoading = academicCalendarId && termsLoad?.calendarId !== academicCalendarId;
+  const focusMeetingFields = () => meetingFieldsRef.current?.querySelector<HTMLElement>("input")?.focus();
 
   if (panelState.phase === "preview") {
     const { preview, applying, error } = panelState;
@@ -339,7 +353,9 @@ export default function CreateTermPanel({
 
         {preview.conflicts.length > 0 ? (
           <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3">
-            <p className="text-sm font-medium text-rose-800">Conflicts (must resolve before applying)</p>
+            <ActionNotice title="Resolve calendar conflicts before creating the term" action={{
+              label: "Edit term details", onClick: handleBackToForm,
+            }} />
             <ul className="mt-2 list-disc pl-4 text-sm text-rose-700">
               {preview.conflicts.map((conflict: CalendarMaterializationConflictDto, i) => (
                 <li key={i}>{conflict.message}</li>
@@ -519,7 +535,7 @@ export default function CreateTermPanel({
       <div className="mb-4">
         <h2 className="text-lg font-semibold text-slate-900">Create Term</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Choose the institution and academic calendar first so the term starts with the right container.
+          Preview your meeting dates before creating the term.
         </p>
       </div>
 
@@ -527,6 +543,7 @@ export default function CreateTermPanel({
         <label className="text-sm text-slate-700">
           <span className="mb-1 block font-medium">Institution <span className="text-rose-700">(required)</span></span>
           <select
+            ref={focusOnOpen ? focusOnMount : undefined}
             aria-label="Institution"
             value={institutionId}
             onChange={(event) => setInstitutionId(event.target.value)}
@@ -535,7 +552,7 @@ export default function CreateTermPanel({
           >
             {institutions.map((institution) => (
               <option key={institution.id} value={institution.id}>
-                {institution.shortName ?? institution.name}
+                {institution.name}
               </option>
             ))}
           </select>
@@ -552,7 +569,7 @@ export default function CreateTermPanel({
               void loadCalendarVersion(nextCalendarId);
             }}
             className="w-full rounded-lg border border-slate-300 px-3 py-2"
-            disabled={formDisabled}
+            disabled={submitting || visibleCalendars.length === 0}
           >
             {visibleCalendars.map((calendar) => (
               <option key={calendar.id} value={calendar.id}>
@@ -586,8 +603,9 @@ export default function CreateTermPanel({
           />
         </label>
 
-        {!manualDates && academicCalendarId ? (
+        {!manualDates && academicCalendarId && !termsLoading && !termsLoad?.failed ? (
           <InstitutionTermPicker
+            ref={pickerRef}
             academicCalendarId={academicCalendarId}
             terms={institutionTerms}
             selectedName={selectedTermName}
@@ -652,7 +670,7 @@ export default function CreateTermPanel({
           {calendarPeriods.filter((period) => period.kind === "special_schedule").length > 0 ? (
             <div className="mt-3 rounded-lg border border-violet-200 bg-violet-50 p-3">
               <p className="text-sm font-medium text-violet-900">Special and finals schedules</p>
-              <p className="mt-1 text-xs text-violet-800">These periods require an explicit alternate/manual schedule; they are not merged into the regular pattern.</p>
+              <p className="mt-1 text-xs text-violet-800">Alternate meeting times can be set on the Term calendar once the Term exists.</p>
               <ul className="mt-2 space-y-1 text-xs text-violet-900">
                 {calendarPeriods.filter((period) => period.kind === "special_schedule").map((period) => (
                   <li key={period.id}>{period.label}: {period.startsOn} – {period.endsOn}</li>
@@ -664,16 +682,21 @@ export default function CreateTermPanel({
       ) : null}
 
       {!manualDates ? (
-        <fieldset className="mt-4">
+        <fieldset ref={meetingFieldsRef} className="mt-4">
           <legend className="text-sm font-medium text-slate-700">Meeting Patterns <span className="text-rose-700">(required)</span></legend>
           <p className="mt-1 text-xs text-slate-500">
             Choose the days and times for each meeting type. Holidays and teaching-day swaps from the institution term apply on top.
             One-off changes to this course&apos;s meetings are made on its Term calendar.
           </p>
-          <MeetingPatternFields types={meetingTypes} rows={patternRows} timeZone={timeZone} onChange={setPatternRows} onTimeZoneChange={setTimeZoneEdit} timeZoneSource={timeZoneSource} />
+          {meetingTypes.length > 0
+            ? <MeetingPatternFields types={meetingTypes} rows={patternRows} timeZone={timeZone} onChange={setPatternRows} onTimeZoneChange={setTimeZoneEdit} timeZoneSource={timeZoneSource} />
+            : <ActionNotice {...(onAddMeetingType
+              ? { action: { label: "Add a meeting Activity Type", onClick: onAddMeetingType } }
+              : { reason: "This Course has no enabled meeting Activity Type. You can enter dates manually." })} />}
+
         </fieldset>
       ) : (
-      <fieldset className="mt-4">
+      <fieldset ref={meetingFieldsRef} className="mt-4">
         <legend className="text-sm font-medium text-slate-700">Meeting Pattern <span className="text-rose-700">(required)</span></legend>
         <p className="mt-1 text-xs text-slate-500">Select the weekdays when lecture sessions meet.</p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -707,23 +730,27 @@ export default function CreateTermPanel({
 
       <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
         {formDisabled && !submitting ? (
-          <div role="status" className="flex flex-wrap items-center gap-2 text-sm text-amber-700">
-            <span>Before previewing:</span>
-            {missingInstitution ? <span>link an institution</span> : null}
-            {missingInstitution && onResolveMissingInstitution ? (
-              <button type="button" onClick={onResolveMissingInstitution} className="underline">
-                Link institution to create a term
-              </button>
-            ) : null}
-            {missingCalendar ? <span>create an academic calendar</span> : null}
-            {missingCalendar && onResolveMissingCalendar ? (
-              <button type="button" onClick={onResolveMissingCalendar} className="underline">
-                Create an academic calendar
-              </button>
-            ) : null}
-            {missingDays ? <span>select at least one meeting day</span> : null}
-            {missingTerm ? <span>select or add an institution term</span> : null}
-            {missingPatterns && !missingTerm ? <span>set a day, start time, and end time for at least one meeting type</span> : null}
+          <div role="status" className="flex flex-wrap items-center gap-2">
+            {missingInstitution ? <ActionNotice title="Before previewing" {...(onResolveMissingInstitution
+              ? { action: { label: "Link an institution to create a term", onClick: onResolveMissingInstitution } }
+              : { reason: "This Course needs an institution. Linking is unavailable here." })} />
+              : missingCalendar ? <ActionNotice title="Before previewing" {...(onResolveMissingCalendar
+                ? { action: { label: "Create an academic calendar", onClick: () => onResolveMissingCalendar(institutionId) } }
+                : { reason: "This institution needs an academic calendar. Calendar creation is unavailable here." })} />
+              : missingDays ? <ActionNotice title="Before previewing" action={{ label: "Select at least one meeting day", onClick: focusMeetingFields }} />
+              : missingTerm ? termsLoading ? <p className="text-sm text-slate-600">Loading institution terms…</p>
+                : termsLoad?.failed ? <ActionNotice title="Unable to load institution terms" action={{
+                  label: "Retry institution terms", onClick: () => void loadInstitutionTerms(academicCalendarId),
+                }} />
+                : <ActionNotice title="Before previewing" action={{
+                  label: "Select or add an institution term", onClick: () => pickerRef.current?.focus(),
+                }} />
+              : missingPatterns && meetingTypes.length > 0 ? <ActionNotice title="Before previewing" action={{
+                label: "Set a day, start time, and end time for at least one meeting type", onClick: focusMeetingFields,
+              }} />
+              : invalidTimeZone ? <ActionNotice title="Before previewing" action={{
+                label: "Enter a valid time zone", onClick: () => timeZoneInput()?.focus(),
+              }} /> : null}
           </div>
         ) : null}
         <button
@@ -736,4 +763,8 @@ export default function CreateTermPanel({
       </div>
     </form>
   );
+}
+
+function focusOnMount(element: HTMLElement | null) {
+  element?.focus();
 }

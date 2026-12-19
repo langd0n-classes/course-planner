@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { activityEffortDraft } from "@/lib/effort";
 import { normalizeActivityEffort } from "./effort-service";
 import { ConcurrencyConflictError, DomainInvariantError } from "./errors";
@@ -141,6 +142,51 @@ export async function listActivitiesForCourse(db: RedesignDb, instructorId: stri
       where: { courseId, archivedAt: null },
       orderBy: [{ createdAt: "asc" }, { stableCode: "asc" }],
     });
+  });
+}
+
+export async function readCourseActivityBoard(db: RedesignDb, instructorId: string, courseId: string) {
+  return db.$transaction(async (tx) => {
+    await getOwnedCourseForInstructor(tx, instructorId, courseId);
+    const { activity, courseEffortSize, activityVersionTopicAction } = tx as Pick<
+      Prisma.TransactionClient, "activity" | "courseEffortSize" | "activityVersionTopicAction"
+    >;
+    const [activities, effortSizes] = await Promise.all([
+      activity.findMany({
+        where: { courseId, archivedAt: null },
+        include: { currentVersion: { include: {
+          ...versionHydration,
+          topicActions: { orderBy: { createdAt: "asc" }, include: { topicVersion: { select: { topicId: true } } } },
+          learningModuleScopes: { orderBy: { learningModuleId: "asc" } },
+        } } },
+        orderBy: [{ createdAt: "asc" }, { stableCode: "asc" }],
+      }),
+      courseEffortSize.findMany({
+        where: { courseId, scale: "student" },
+        orderBy: [{ sequence: "asc" }, { id: "asc" }],
+      }),
+    ]);
+    const actions = activities.flatMap((activity) => activity.currentVersion?.topicActions ?? []);
+    const topicIdsByVersionId = Object.fromEntries(
+      actions.map((action) => [action.topicVersionId, action.topicVersion.topicId]),
+    );
+    const related = actions.length === 0 ? [] : await activityVersionTopicAction.findMany({
+      where: {
+        topicVersionId: { in: Object.keys(topicIdsByVersionId) },
+        activityVersion: { activity: { courseId } },
+      },
+      include: { activityVersion: { select: { activity: { select: { id: true, stableCode: true } } } } },
+    });
+    const siblingGroups = Map.groupBy(related, (row) => `${row.topicVersionId}:${row.action}`);
+    const actionsByVersionId = Map.groupBy(actions.map((row) => ({
+      ...row,
+      siblings: (siblingGroups.get(`${row.topicVersionId}:${row.action}`) ?? [])
+        .filter((sibling) => sibling.id !== row.id)
+        .map(({ activityVersionId, action, activityVersion: { activity } }) => ({
+          activityVersionId, action, activityId: activity.id, activityStableCode: activity.stableCode,
+        })),
+    })), (row) => row.activityVersionId);
+    return { activities, effortSizes, actionsByVersionId, topicIdsByVersionId };
   });
 }
 

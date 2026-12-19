@@ -9,12 +9,14 @@ export type TermOrderFindingsPanelProps = {
   result: TermOrderResult;
   resolveUndated?: (item: UndatedTermOrderItem) => void;
   milestoneLabels?: Readonly<Record<Id, string>>;
+  activityTitles?: Readonly<Record<Id, string>>;
   activityLabels: Readonly<Record<Id, string>>;
 };
 
 export default function TermOrderFindingsPanel({
   result,
   activityLabels,
+  activityTitles,
   resolveUndated,
   milestoneLabels,
 }: TermOrderFindingsPanelProps) {
@@ -86,7 +88,7 @@ export default function TermOrderFindingsPanel({
           {result.undated.items.map((item) => {
             const { termActivityId, milestoneId } = item;
             return <li key={`${termActivityId}:${milestoneId ?? "activity"}`}>
-              <ActionNotice title={`${activityLabels[termActivityId] ?? termActivityId}${milestoneId ? ` · ${milestoneLabels?.[milestoneId] ?? "undated milestone"}` : ""}`}
+              <ActionNotice title={`${activityTitles?.[termActivityId] ?? activityLabels[termActivityId] ?? termActivityId}${milestoneId ? ` · ${milestoneLabels?.[milestoneId] ?? "undated milestone"}` : ""}`}
                 {...(resolveUndated ? { action: { label: milestoneId ? "Date milestone" : "Date Activity", onClick: () => resolveUndated(item) } }
                   : { reason: "Dating controls are unavailable for this Term." })} />
             </li>;

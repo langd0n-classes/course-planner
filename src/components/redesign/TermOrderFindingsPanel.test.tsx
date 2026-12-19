@@ -137,3 +137,17 @@ it("names each undated object and opens the selected milestone", () => {
   fireEvent.click(screen.getAllByRole("button", { name: "Date milestone" })[1]);
   expect(resolveUndated).toHaveBeenCalledWith({ termActivityId: "a", milestoneId: "m2" });
 });
+
+it("shows the Activity title for an undated coursework item and opens its dating control", () => {
+  const resolveUndated = vi.fn();
+  const item = { termActivityId: "a", milestoneId: null };
+  render(<TermOrderFindingsPanel
+    activityLabels={{ a: "Coursework" }}
+    activityTitles={{ a: "Simulation Sensitivity Exercise" }}
+    resolveUndated={resolveUndated}
+    result={{ ...empty, undated: { count: 1, items: [item] } }}
+  />);
+  expect(screen.getByText("Simulation Sensitivity Exercise")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Date Activity" }));
+  expect(resolveUndated).toHaveBeenCalledWith(item);
+});

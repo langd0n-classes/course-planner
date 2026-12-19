@@ -531,6 +531,7 @@ export const upsertActivityTypeVersionSchema = z.object({
 });
 
 export const createActivityTypeSchema = z.object({
+  courseId: z.string().uuid().optional(),
   behaviorFamily: z.enum(["meeting", "coursework", "assessment"]),
   createdByInstructorId: z.string().uuid(),
   version: upsertActivityTypeVersionSchema,
