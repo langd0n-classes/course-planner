@@ -80,7 +80,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     });
 
     return created({
-      learningModule: toLearningModuleDto(createdLearningModule.learningModule),
+      learningModule: toLearningModuleDto(createdLearningModule),
       currentVersion: toLearningModuleVersionDto(createdLearningModule.currentVersion),
     } satisfies CreateLearningModuleResponse);
   } catch (error) {
