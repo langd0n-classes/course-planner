@@ -10,7 +10,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("./course-service", () => ({ createInstitution: mocks.createInstitution, createAcademicCalendar: mocks.createAcademicCalendar }));
 vi.mock("./academic-calendar-service", () => ({ createAcademicCalendarVersion: mocks.createAcademicCalendarVersion, previewTermCalendar: mocks.previewTermCalendar, applyTermCalendar: mocks.applyTermCalendar }));
 vi.mock("./offering-service", () => ({ adoptLearningModulesForTerm: mocks.adoptLearningModulesForTerm }));
-vi.mock("./term-activity-service", () => ({ previewTermActivityAdoption: mocks.previewTermActivityAdoption, applyTermActivityAdoption: mocks.applyTermActivityAdoption }));
+vi.mock("./term-activity-service", async importOriginal => ({
+  ...await importOriginal<typeof import("./term-activity-service")>(),
+  previewTermActivityAdoption: mocks.previewTermActivityAdoption,
+  applyTermActivityAdoption: mocks.applyTermActivityAdoption,
+}));
 
 vi.mock("./meeting-placement-service", () => ({ previewMeetingPlacement: mocks.previewPlacement, applyMeetingPlacement: mocks.applyPlacement }));
 vi.mock("./milestone-dating-service", () => ({ previewMilestoneDating: mocks.previewDating, applyMilestoneDating: mocks.applyDating }));
@@ -130,6 +134,8 @@ describe("loadDemoCourse", () => {
         { activityTypeVersionId: "lab", activityTypeVersion: { label: "Discussion/Lab" } },
       ]) },
       learningModule: { findMany: vi.fn(async () => modules) },
+      termMeetingPattern: { findFirst: vi.fn(async () => ({ timeZone: "America/New_York" })) },
+      termActivity: { findMany: vi.fn(async () => []) },
     };
     const db = { $transaction: async <T>(fn: (arg: typeof tx) => Promise<T>) => fn(tx) };
     const importer = { apply: vi.fn(async (): Promise<{ ambiguities: Array<{ path: string }> }> => ({ ambiguities: [] })) };
@@ -185,6 +191,7 @@ describe("loadDemoCourse", () => {
     expect(importer.apply).toHaveBeenCalledTimes(1);
     expect(seedDemoEffort).toHaveBeenCalledTimes(1);
     expect(seedDemoEffort).toHaveBeenCalledWith(tx, "owner-course");
+    expect(mocks.createInstitution).toHaveBeenCalledExactlyOnceWith(expect.anything(), { instructorId: "owner", name: "Demo Institution v2 (owner)" });
   });
 
   it("puts both Terms of one academic year on one Academic Calendar", async () => {

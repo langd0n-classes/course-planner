@@ -1,5 +1,5 @@
 import { effectiveEffort } from "../src/lib/effort";
-import { previewTermCalendar, applyTermCalendar } from "../src/services/redesign/academic-calendar-service";
+import { previewTermCalendar, applyTermCalendar, createAcademicCalendarVersion } from "../src/services/redesign/academic-calendar-service";
 import { assertSeedForceAllowed } from "../prisma/seed-guard";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -8,12 +8,17 @@ import { localDate } from "../src/lib/term-revision-rules";
 import { previewMilestoneDating, applyMilestoneDating } from "../src/services/redesign/milestone-dating-service";
 import { advancePlannedRevisions, createRevisionSnapshots, revisionInclude } from "../src/services/redesign/term-activity-service";
 import { assignTermMeetingNumbers } from "../src/services/redesign/meeting-series-service";
-import { demoSemesters, loadDemoCourse } from "../src/services/redesign/demo-course-service";
+import { demoSemesters, loadDemoCourse, recordDemoMeetingDelivery } from "../src/services/redesign/demo-course-service";
+import { NotFoundError } from "../src/services/redesign/errors";
 
-async function checkSchedule(db: PrismaClient, termId: string, expectedGaps: string[]) {
+async function checkSchedule(db: Prisma.TransactionClient, termId: string, expectedGaps: string[], loadDay: string) {
   const rows = await db.termActivity.findMany({
     where: { termId },
-    include: { activity: true, plannedRevision: { include: { meetingDetail: true, milestones: true, topicActions: true } } },
+    include: {
+      activity: true,
+      plannedRevision: { include: revisionInclude },
+      deliveredRevision: { include: revisionInclude },
+    },
   });
   const slots = await db.calendarSlot.findMany({ where: { termId } });
   const classDays = new Set(slots.filter(slot => slot.slotType === "class_day").map(slot => slot.date.toISOString().slice(0, 10)));
@@ -21,20 +26,50 @@ async function checkSchedule(db: PrismaClient, termId: string, expectedGaps: str
   assert.ok(slots.some(slot => slot.slotType === "break_day"));
   const occupied = new Set<string>();
   const events = [];
+  let differences = 0;
+  let firstLabDay: string | undefined;
   for (const row of rows) {
     const revision = row.plannedRevision!;
     const meeting = revision.meetingDetail;
     let time = meeting?.startsAt;
     if (meeting) {
       assert.ok(meeting.startsAt && meeting.endsAt && meeting.calendarSlotId);
-      assert.equal(row.deliveredRevisionId, null);
       const day = localDate(meeting.startsAt, "America/New_York")!;
+      if (row.activity.stableCode === "ACT-LAB-01") firstLabDay = day;
+      const delivered = row.deliveredRevision;
+      assert.equal(Boolean(delivered), day < loadDay, `Delivery on ${day} with load day ${loadDay}`);
+      if (delivered) {
+        const meetingContent = ({ calendarSlotId, startsAt, endsAt, status, modality, overrideReason, overrideEvidence }: typeof meeting) =>
+          ({ calendarSlotId, startsAt, endsAt, status, modality, overrideReason, overrideEvidence });
+        const actions = (entry: typeof revision) => entry.topicActions.map(({ topicVersionId, action, notes, provenance }) =>
+          ({ topicVersionId, action, notes, provenance }));
+        const milestones = (entry: typeof revision) => entry.milestones.map(({
+          sourceTemplateId, role, label, linkedTermActivityId, occursAt, timeZone, anchorPolicy, notes, provenance,
+        }) => ({ sourceTemplateId, role, label, linkedTermActivityId, occursAt, timeZone, anchorPolicy, notes, provenance }));
+        assert.notEqual(delivered.id, revision.id);
+        assert.equal(delivered.baseActivityVersionId, revision.baseActivityVersionId);
+        assert.equal(delivered.title, revision.title);
+        assert.equal(delivered.summary, revision.summary);
+        assert.deepEqual(meetingContent(delivered.meetingDetail!), meetingContent(meeting));
+        assert.deepEqual(milestones(delivered), milestones(revision));
+        assert.equal(row.lifecycleState, meeting.status);
+        if (row.activity.stableCode === "ACT-LAB-01") {
+          assert.ok(delivered.changeReason);
+          assert.equal(actions(delivered).length, actions(revision).length - 1);
+          assert.ok(actions(delivered).every(action => actions(revision).some(planned =>
+            planned.topicVersionId === action.topicVersionId && planned.action === action.action)));
+          differences++;
+        } else {
+          assert.deepEqual(actions(delivered), actions(revision));
+        }
+      }
       assert.ok(classDays.has(day));
       occupied.add(day);
       const isLecture = row.activity.stableCode.startsWith("ACT-LEC-");
       assert.ok((isLecture ? [2, 4] : [5]).includes(new Date(day).getUTCDay()));
       assert.equal(meeting.endsAt.getTime() - meeting.startsAt.getTime(), (isLecture ? 75 : 50) * 60_000);
     } else {
+      assert.equal(row.deliveredRevisionId, null);
       const milestones = revision.milestones;
       const due = milestones.find(milestone => milestone.role === "due")?.occursAt;
       const releases = milestones.filter(milestone => milestone.role === "release" || milestone.role === "phase_release");
@@ -51,13 +86,15 @@ async function checkSchedule(db: PrismaClient, termId: string, expectedGaps: str
       }
       time = due ?? releases[0]?.occursAt;
     }
-    for (const action of revision.topicActions) {
+    for (const action of (row.deliveredRevision ?? revision).topicActions) {
       if (time) events.push({ action, time });
     }
   }
   assert.equal(rows.filter(row => row.activity.stableCode.startsWith("ACT-LEC-")).length, 27);
   assert.equal(rows.filter(row => row.activity.stableCode.startsWith("ACT-LAB-")).length, 13);
   assert.equal(occupied.size, 40);
+  assert.ok(firstLabDay);
+  assert.equal(differences, Number(firstLabDay < loadDay));
   assert.deepEqual([...classDays].filter(day => !occupied.has(day)).sort(), expectedGaps);
   const introduced = new Set<string>();
   const practiced = new Set<string>();
@@ -140,24 +177,35 @@ async function main() {
   db.$on("query", () => { queryCount += 1; });
   try {
     const runId = randomUUID();
-    // One fixed date for every load and assertion, so a semester boundary
-    // between two calls cannot change the expected Terms.
-    const today = new Date("2026-11-16T12:00:00Z");
+    // It is still September 8 in New York. That day's lecture remains planned.
+    const today = new Date("2026-09-09T02:00:00Z");
     const other = await db.instructor.create({ data: { email: `other-${runId}@example.test`, name: "Other" } });
     const owner = await db.instructor.create({ data: { email: `owner-${runId}@example.test`, name: "Owner" } });
     queryCount = 0;
     const started = performance.now();
-    const spring = await loadDemoCourse(db, other.id, undefined, new Date("2027-02-01"));
+    const spring = await loadDemoCourse(db, other.id, undefined, new Date("2027-01-15"));
     console.log(`First demo load: ${(performance.now() - started).toFixed(1)} ms, ${queryCount} database queries`);
     assert.ok(queryCount < 400, `First demo load used ${queryCount} database statements (expected fewer than 400)`);
     const springTerm = await db.term.findFirstOrThrow({ where: { courseId: spring.courseId, code: "SP27" } });
-    await checkSchedule(db, springTerm.id, ["2027-04-29", "2027-04-30"]);
-    await checkBatchRevisions(db, springTerm.id);
+    await checkSchedule(db, springTerm.id, ["2027-04-29", "2027-04-30"], "2027-01-14");
     const priorInstitution = await db.institution.create({ data: { name: `Demo Institution (${owner.id})` } });
     const priorCourse = await db.course.create({ data: {
       instructorId: owner.id, shortId: "000", number: "EX 100", title: "Earlier Demo", demoKey: "generic-demo-v1",
       institutions: { create: { institutionId: priorInstitution.id } },
     } });
+    const lateDay = new Date("2026-12-01T17:00:00Z");
+    const lateInstructor = await db.instructor.create({ data: { email: `late-${runId}@example.test`, name: "Late" } });
+    queryCount = 0;
+    const lateStarted = performance.now();
+    const late = await loadDemoCourse(db, lateInstructor.id, undefined, lateDay);
+    console.log(`Late demo load: ${(performance.now() - lateStarted).toFixed(1)} ms, ${queryCount} database queries`);
+    assert.ok(queryCount < 600, `Late demo load used ${queryCount} database statements (expected fewer than 600)`);
+    const [lateSemester] = demoSemesters(lateDay);
+    const lateTerm = await db.term.findUniqueOrThrow({
+      where: { courseId_code: { courseId: late.courseId, code: lateSemester.code } },
+    });
+    await checkSchedule(db, lateTerm.id, ["2026-12-10", "2026-12-11"], "2026-12-01");
+    assert.ok(await db.termActivity.count({ where: { termId: lateTerm.id, deliveredRevisionId: { not: null } } }) > 20);
     const readOtherInstructor = () => db.instructor.findUniqueOrThrow({
       where: { id: other.id },
       include: {
@@ -244,8 +292,75 @@ async function main() {
     assert.equal(currentTerm.learningModules.length, course.learningModules.length);
     assert.equal(currentTerm.activities.length, course.activities.length);
     assert.ok(currentTerm.activities.length > 0);
-        assert.notEqual(currentTerm.institutionId, priorInstitution.id);
-    await checkSchedule(db, currentTerm.id, ["2026-12-10", "2026-12-11"]);
+    assert.notEqual(currentTerm.institutionId, priorInstitution.id);
+    await checkSchedule(db, currentTerm.id, ["2026-12-10", "2026-12-11"], "2026-09-08");
+    await checkBatchRevisions(db, currentTerm.id);
+    const afterTermDelivery = {
+      instructorId: owner.id, termId: currentTerm.id, today: new Date("2026-12-12T12:00:00Z"),
+    };
+    const deliveryState = () => db.termActivity.findMany({
+      where: { termId: currentTerm.id }, orderBy: { id: "asc" },
+      include: { revisions: { orderBy: { revision: "asc" } } },
+    });
+    const beforeDelivery = await deliveryState();
+    await assert.rejects(db.$transaction(tx => recordDemoMeetingDelivery(tx, {
+      ...afterTermDelivery, instructorId: other.id,
+    })), NotFoundError);
+    await assert.rejects(db.$transaction(async tx => {
+      await tx.term.update({ where: { id: currentTerm.id }, data: { status: "closed" } });
+      await recordDemoMeetingDelivery(tx, afterTermDelivery);
+    }), { name: "DomainInvariantError", message: "Delivered revisions may only be created for active Terms" });
+    const pendingMeetings = await db.termActivity.findMany({
+      where: {
+        termId: currentTerm.id, deliveredRevisionId: null,
+        plannedRevision: { meetingDetail: { calendarSlotId: { not: null } } },
+      },
+    });
+    assert.ok(pendingMeetings.length > 1);
+    const [racingMeeting] = pendingMeetings;
+    for (const pointerChange of [
+      { plannedRevisionId: null },
+      { deliveredRevisionId: racingMeeting.plannedRevisionId },
+    ]) {
+      let changedPointers: number | undefined;
+      await assert.rejects(db.$transaction(tx => recordDemoMeetingDelivery(new Proxy(tx, {
+        get(target, key, receiver) {
+          if (key !== "$executeRaw") return Reflect.get(target, key, receiver);
+          return async (query: Prisma.Sql) => {
+            await tx.termActivity.update({ where: { id: racingMeeting.id }, data: pointerChange });
+            changedPointers = await tx.$executeRaw(query);
+            return changedPointers;
+          };
+        },
+      }), afterTermDelivery)), { name: "ConcurrencyConflictError" });
+      assert.equal(changedPointers, pendingMeetings.length - 1);
+    }
+    assert.deepEqual(await deliveryState(), beforeDelivery);
+    console.log("Postgres demo delivery: ownership, closed Term, and atomic rollback on stale planned or delivered pointers passed");
+    const deliveryTimestampChecked = new Error("delivery timestamp checked");
+    await assert.rejects(db.$transaction(async tx => {
+      await tx.$executeRaw`SET LOCAL TIME ZONE 'America/New_York'`;
+      const timestampBefore = await tx.termActivity.findUniqueOrThrow({
+        where: { id: racingMeeting.id }, select: { updatedAt: true },
+      });
+      await tx.termActivityMilestone.create({ data: {
+        termActivityRevisionId: racingMeeting.plannedRevisionId!,
+        role: "due", label: "Meeting checkpoint",
+        anchorPolicy: "fixed_instant", occursAt: new Date("2026-12-04T19:00:00Z"),
+      } });
+      await recordDemoMeetingDelivery(tx, afterTermDelivery);
+      const timestampAfter = await tx.termActivity.findUniqueOrThrow({
+        where: { id: racingMeeting.id }, select: { updatedAt: true },
+      });
+      const expectedUpdatedAt = await tx.$queryRaw<Array<{ timestamp: Date }>>`
+        SELECT (now() AT TIME ZONE 'UTC') AS timestamp
+      `;
+      assert.ok(timestampAfter.updatedAt > timestampBefore.updatedAt);
+      assert.ok(Math.abs(timestampAfter.updatedAt.getTime() - expectedUpdatedAt[0].timestamp.getTime()) < 1_000);
+      await checkSchedule(tx, currentTerm.id, ["2026-12-10", "2026-12-11"], "2026-12-12");
+      throw deliveryTimestampChecked;
+    }, { timeout: 30_000 }), error => error === deliveryTimestampChecked);
+    console.log("Postgres demo delivery: New York session timestamp and before, inside, and after the Term passed");
     const workExamples = await db.termActivity.findMany({
       where: { termId: currentTerm.id, activity: { stableCode: { in: [
         "ACT-TEAM-PROJECT", "ACT-FINAL-PROJECT", "ACT-CHECK-01", "ACT-OPEN-PRACTICE", "ACT-PREP-07",
@@ -488,8 +603,10 @@ async function main() {
     const nextTerm = termFor(next.code);
     assert.equal(nextTerm.learningModules.length, 0);
     assert.equal(nextTerm.activities.length, 0);
+    assert.equal(new Set([currentTerm.academicCalendarId, nextTerm.academicCalendarId]).size,
+      current.academicYear === next.academicYear ? 1 : 2);
+
     const calendarCount = await db.academicCalendar.count({ where: { institutionId: currentTerm.institutionId } });
-    assert.equal(calendarCount, current.academicYear === next.academicYear ? 1 : 2);
 
     const countsBefore = await Promise.all([
       db.course.count(), db.term.count(), db.institution.count(), db.academicCalendar.count(),
@@ -517,10 +634,54 @@ async function main() {
       [...new Set([current.code, next.code, laterCurrent.code, laterNext.code])].sort(),
     );
     assert.ok(laterTerms.find((term) => term.code === laterCurrent.code)!.activities.length > 0);
+    assert.deepEqual(
+      laterTerms.find(term => term.id === currentTerm.id)!.activities.map(activity => [activity.id, activity.deliveredRevisionId]).sort(),
+      currentTerm.activities.map(activity => [activity.id, activity.deliveredRevisionId]).sort(),
+    );
     assert.equal(await db.course.count({ where: { instructorId: owner.id } }), 2);
-    const otherAfter = await readOtherInstructor();
-    assert.deepEqual(otherAfter, otherBefore);
+
+    // B has Fall 2027 and will add Spring 2028 on the next load. A already
+    // has both Terms and publishes an update to the same academic year.
+    const otherFall = await db.term.findUniqueOrThrow({
+      where: { courseId_code: { courseId: spring.courseId, code: laterCurrent.code } },
+      include: { academicCalendar: true },
+    });
+    const ownerFall = laterTerms.find(term => term.code === laterCurrent.code)!;
+    const ownerCalendar = await db.academicCalendar.findUniqueOrThrow({ where: { id: ownerFall.academicCalendarId! } });
+    const published = await createAcademicCalendarVersion(db, {
+      instructorId: owner.id,
+      academicCalendarId: ownerCalendar.id,
+      academicYear: ownerCalendar.academicYear,
+      name: "Owner's revised demo calendar",
+    });
+    assert.notEqual(published.version.id, ownerCalendar.currentVersionId);
+    assert.equal((await db.academicCalendar.findUniqueOrThrow({ where: { id: ownerCalendar.id } })).currentVersionId,
+      published.version.id);
+    assert.deepEqual(await db.academicCalendar.findUniqueOrThrow({ where: { id: otherFall.academicCalendarId! } }),
+      otherFall.academicCalendar, "Publishing A's calendar changed B's calendar");
+    assert.deepEqual(await readOtherInstructor(), otherBefore);
     assert.equal(await db.activityType.count({ where: { instructorId: other.id } }), otherTypesBefore);
+
+    assert.deepEqual(await loadDemoCourse(db, other.id, undefined, later), { courseId: spring.courseId, created: false });
+    const otherNewTerm = await db.term.findUniqueOrThrow({
+      where: { courseId_code: { courseId: spring.courseId, code: laterNext.code } },
+    });
+    assert.equal(otherNewTerm.institutionId, otherFall.institutionId);
+    assert.equal(otherNewTerm.academicCalendarId, otherFall.academicCalendarId);
+    assert.equal(otherNewTerm.academicCalendarVersionId, otherFall.academicCalendarVersionId);
+    assert.notEqual(otherNewTerm.academicCalendarVersionId, published.version.id);
+    const otherAfterLoad = await readOtherInstructor();
+    for (const originalCourse of otherBefore.courses) {
+      const reloaded = otherAfterLoad.courses.find(row => row.id === originalCourse.id)!;
+      assert.deepEqual({ ...reloaded, terms: reloaded.terms.filter(term => term.id !== otherNewTerm.id) }, originalCourse);
+    }
+    assert.equal(calendarCount, current.academicYear === next.academicYear ? 1 : 2);
+    assert.notEqual(currentTerm.institutionId, springTerm.institutionId);
+    for (const [term, instructor] of [[currentTerm, owner], [springTerm, other]] as const) {
+      assert.equal((await db.institution.findUniqueOrThrow({ where: { id: term.institutionId } })).name,
+        `Demo Institution v2 (${instructor.id})`);
+    }
+    console.log("Postgres demo calendar isolation: A's publication left B's calendar, existing Terms, and next load independent");
 
     const ambiguous = await db.instructor.create({ data: { email: `ambiguous-${runId}@example.test`, name: "Ambiguous" } });
     const coursesBefore = await db.course.count();
