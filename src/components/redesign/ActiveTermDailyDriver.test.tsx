@@ -236,7 +236,7 @@ describe("ActiveTermDailyDriver in the Term's zone", () => {
     apply.focus();
     fireEvent.click(apply);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Apply correction" })).toBeNull());
-    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Active Term daily driver" }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Today" }));
   });
 });
 

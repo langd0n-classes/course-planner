@@ -5,6 +5,7 @@ import { formatEffortRange } from "@/lib/effort";
 import { milestoneDate, workItemEffort, workWindowDates } from "@/lib/term-calendar";
 import { isValidTimeZone } from "@/lib/time-zone";
 import { zoneAbbreviation } from "@/lib/zoned-time";
+import ActionNotice from "./ActionNotice";
 import InspectorDrawer from "./InspectorDrawer";
 import { ACTION_LABEL, useMeetingMaterials } from "./MeetingInspector";
 import { formatLongDate, formatTimeRange } from "./TermCalendarParts";
@@ -16,6 +17,7 @@ type Props = {
   timeZone: string;
   learningModuleLabels: Map<Id, string>;
   topicLabels: Map<Id, string>;
+  onDateMilestones?: (milestoneId?: Id) => void;
   onClose: () => void;
 };
 
@@ -28,10 +30,15 @@ function DetailSection({ label, children }: { label: string; children: React.Rea
   );
 }
 
-export function WorkItemInspector({ activity, revision, delivered, timeZone, learningModuleLabels, topicLabels, onClose }: Props) {
+export function WorkItemInspector({ activity, revision, delivered, timeZone, learningModuleLabels, topicLabels, onClose, onDateMilestones }: Props) {
   const { start, end, phases } = workWindowDates(revision, timeZone);
   const effort = workItemEffort(revision);
   const materials = useMeetingMaterials(revision.topicActions.map(({ topicVersionId }) => topicVersionId));
+  const missingDue = revision.milestones.find(({ role }) => role === "due")?.id ?? "new-due";
+  const missingRelease = revision.milestones.find(({ role }) => role === "release")?.id ?? "new-release";
+  const dating = onDateMilestones
+    ? { action: { label: "Date milestones", onClick: () => onDateMilestones(end && !start ? missingRelease : missingDue) } }
+    : { reason: "Milestone dating is unavailable for this Term." };
   const moduleId = activity.termLearningModuleId;
 
   return (
@@ -43,8 +50,8 @@ export function WorkItemInspector({ activity, revision, delivered, timeZone, lea
       <DetailSection label="Work window">
         {start ? <p>Starts {formatLongDate(start.date)}</p> : null}
         {end ? <p>Due {formatLongDate(end.date)}</p> : null}
-        {!start || !end ? <p>{!start && !end ? "No dated start or due milestones." : !start ? "No dated start milestone." : "No dated due milestone."}</p> : null}
-        {start && end && end.date < start.date ? <p>Due date is before the work window starts.</p> : null}
+        {!start || !end ? <ActionNotice title={!start && !end ? "No dated start or due milestones." : !start ? "No dated start milestone." : "No dated due milestone."} {...dating} /> : null}
+        {start && end && end.date < start.date ? <ActionNotice title="Due date is before the work window starts." {...dating} /> : null}
         {phases.length > 0 ? (
           <ul aria-label="Phases" className="list-disc pl-5">
             {phases.map(({ date, milestone }) => <li key={milestone.id}>{milestone.label} · {formatLongDate(date)}</li>)}

@@ -2,26 +2,23 @@
 
 import { useId } from "react";
 import type { Id } from "@/lib/redesign-contract";
-import type { TermOrderResult } from "@/lib/term-order-checks";
+import ActionNotice from "./ActionNotice";
+import type { TermOrderResult, UndatedTermOrderItem } from "@/lib/term-order-checks";
 
 export type TermOrderFindingsPanelProps = {
   result: TermOrderResult;
+  resolveUndated?: (item: UndatedTermOrderItem) => void;
+  milestoneLabels?: Readonly<Record<Id, string>>;
   activityLabels: Readonly<Record<Id, string>>;
 };
 
 export default function TermOrderFindingsPanel({
   result,
   activityLabels,
+  resolveUndated,
+  milestoneLabels,
 }: TermOrderFindingsPanelProps) {
   const headingId = useId();
-  const undatedActivities = new Map<Id, number>();
-  for (const item of result.undated.items) {
-    undatedActivities.set(
-      item.termActivityId,
-      (undatedActivities.get(item.termActivityId) ?? 0) +
-        (item.milestoneId === null ? 0 : 1),
-    );
-  }
   return (
     <section
       aria-labelledby={headingId}
@@ -84,14 +81,16 @@ export default function TermOrderFindingsPanel({
           ? " Check is incomplete; undated items were not compared."
           : ""}
       </p>
-      {undatedActivities.size > 0 && (
-        <ul role="list" aria-label="Undated Activities">
-          {[...undatedActivities].map(([id, count]) => (
-            <li key={id}>
-              {activityLabels[id] ?? id}: {count} undated{" "}
-              {count === 1 ? "milestone" : "milestones"}
-            </li>
-          ))}
+      {result.undated.count > 0 && (
+        <ul role="list" aria-label="Undated Activities" className="space-y-1">
+          {result.undated.items.map((item) => {
+            const { termActivityId, milestoneId } = item;
+            return <li key={`${termActivityId}:${milestoneId ?? "activity"}`}>
+              <ActionNotice title={`${activityLabels[termActivityId] ?? termActivityId}${milestoneId ? ` · ${milestoneLabels?.[milestoneId] ?? "undated milestone"}` : ""}`}
+                {...(resolveUndated ? { action: { label: milestoneId ? "Date milestone" : "Date Activity", onClick: () => resolveUndated(item) } }
+                  : { reason: "Dating controls are unavailable for this Term." })} />
+            </li>;
+          })}
         </ul>
       )}
       {result.unmappedActionCount > 0 && (

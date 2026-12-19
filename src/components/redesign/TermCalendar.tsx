@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useMemo, useState, type ReactNode } from "react";
 import type {
   CalendarSlotDto,
   CalendarSlotTeachingDaySwapDto,
@@ -28,10 +28,15 @@ import {
   visibleRange,
   workWindowDates,
   type CalendarMeeting,
+  type CalendarGap,
   type CalendarMilestone,
   type CalendarView,
   type ClippedWorkWindow,
+  type TermCalendarModel,
 } from "@/lib/term-calendar";
+import type { CoverageEvent, TermCoverage } from "@/lib/term-coverage";
+import TermCoveragePanel, { coverageSignals } from "./TermCoveragePanel";
+import ActionNotice from "./ActionNotice";
 import { effectiveRevision } from "@/lib/term-revision-rules";
 import { buildTermWorkload } from "@/lib/term-workload";
 import TermWorkloadPanel, { formatWorkloadEffort, OutsideTermEffortList, WorkloadItemList } from "./TermWorkloadPanel";
@@ -63,7 +68,13 @@ type Props = {
   topicLabels: Map<Id, string>;
   /** Setup, adoption, placement, and lifecycle controls rendered beside the calendar title. */
   headerActions?: React.ReactNode;
-  onPlaceMeetings?: () => void;
+  onPlaceMeetings?: (gap?: CalendarGap) => void;
+  onDateMilestones?: (activityId?: Id, milestoneId?: Id) => void;
+  coverage?: TermCoverage;
+  calendarModel?: TermCalendarModel;
+  onCorrectTopicActions?: (id: Id) => (() => void) | undefined;
+  attentionExtras?: ReactNode;
+  effortEditor?: ReactNode;
   onApplied: () => Promise<void>;
 };
 
@@ -234,14 +245,31 @@ export default function TermCalendar(props: Props) {
   const [view, setView] = useState<CalendarView>(() => defaultCalendarView(term.status));
   const [anchor, setAnchor] = useState(() => clamp(today, term.startDate, term.endDate));
   const [rollingDays, setRollingDays] = useState<number>(DEFAULT_ROLLING_DAYS);
-  const [showWorkload, setShowWorkload] = useState(false);
+  const [overlay, setOverlay] = useState<"workload" | "coverage" | null>(null);
+  const [topicId, setTopicId] = useState("");
+  const [showAllGaps, setShowAllGaps] = useState(false);
+  const showWorkload = overlay === "workload";
+  const showCoverage = overlay === "coverage" && props.coverage;
+  const coverageByDate = useMemo(() => {
+    const byDate = new Map<string, CoverageEvent[]>();
+    if (!showCoverage) return byDate;
+    for (const topic of showCoverage.topics) {
+      if (topicId && topic.id !== topicId) continue;
+      for (const event of topic.events) {
+        const events = byDate.get(event.date) ?? [];
+        events.push(event);
+        byDate.set(event.date, events);
+      }
+    }
+    return byDate;
+  }, [showCoverage, topicId]);
   const [explicitDate, setExplicitDate] = useState(false);
   const { openActivityId, openItem, close, calendarRef, headingRef } = useCalendarItemInspector();
   const [announcement, setAnnouncement] = useState("");
 
   const model = useMemo(
     () =>
-      buildTermWorkspaceModel({
+      props.calendarModel ?? buildTermWorkspaceModel({
         term,
         today,
         timeZone,
@@ -252,7 +280,7 @@ export default function TermCalendar(props: Props) {
         revisionsByTermActivityId: props.revisionsByTermActivityId,
         learningModuleSequences: props.learningModuleSequences,
       }),
-    [term, today, timeZone, props.calendarSlots, props.teachingDaySwaps, props.exceptions, props.termActivities, props.revisionsByTermActivityId, props.learningModuleSequences],
+    [props.calendarModel, term, today, timeZone, props.calendarSlots, props.teachingDaySwaps, props.exceptions, props.termActivities, props.revisionsByTermActivityId, props.learningModuleSequences],
   );
 
   const workload = useMemo(
@@ -332,9 +360,17 @@ export default function TermCalendar(props: Props) {
   }, [props.calendarSlots, props.teachingDaySwaps]);
   const entryProps = {
     timeZone, learningModuleLabels: props.learningModuleLabels, openItem,
+    gapResolution: (gap: CalendarGap) => {
+      const place = props.onPlaceMeetings;
+      const compatible = model.undatedMeetings.some(({ activity }) => !gap.typeVersionId
+        || activity.activityTypeVersionId === gap.typeVersionId || (activity.activityTypeId && activity.activityTypeId === gap.typeKey));
+      return place && compatible
+        ? { action: { label: "Place a meeting", onClick: () => place(gap) } }
+        : { reason: term.status === "closed" ? "This Term is closed." : "No unplaced meeting of this type is available." };
+    },
     milestoneTitle: (entry: CalendarMilestone) => itemTitle(entry.activity),
   };
-  const incompleteWorkWindows = range ? model.incompleteWorkWindows : [];
+  const incompleteWorkWindows = model.incompleteWorkWindows;
   const attentionCount = model.awaitingConfirmation.length + model.gaps.length + model.undatedMeetings.length + incompleteWorkWindows.length;
   const pastGaps = model.gaps.filter((gap) => gap.date < today);
 
@@ -409,19 +445,21 @@ export default function TermCalendar(props: Props) {
         ) : (
           <button type="button" onClick={() => { setAnchor(clamp(today, term.startDate, term.endDate)); setExplicitDate(false); setView("work_week"); setAnnouncement("Showing today."); }} className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-1.5 text-sm font-medium hover:bg-[#f3f4f1]">Today</button>
         )}
-        {range ? (
-          <button
+        <button
             type="button"
             aria-pressed={showWorkload}
-            onClick={() => setShowWorkload((shown) => !shown)}
+            onClick={() => setOverlay(showWorkload ? null : "workload")}
             className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${showWorkload ? "border-[#00362a] bg-[#00362a] text-white" : "border-[#c0c8c4] bg-white hover:bg-[#f3f4f1]"}`}
           >
             Workload
           </button>
-        ) : null}
+        {props.coverage ? <button type="button" id="term-coverage" aria-pressed={Boolean(showCoverage)}
+          onClick={() => setOverlay(showCoverage ? null : "coverage")}
+          className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-1.5 text-sm font-medium aria-pressed:bg-[#00362a] aria-pressed:text-white">Coverage</button> : null}
         <p className="text-sm font-semibold tabular-nums text-[#1a1c1b]" aria-live="polite">{rangeLabel}</p>
       </div>
 
+      {showCoverage ? <TermCoveragePanel coverage={showCoverage} topicId={topicId} onTopic={setTopicId} itemControl={itemControl} /> : null}
       {view === "whole_term" ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Whole term calendar">
           {termMonths(term.startDate, term.endDate).map((monthStart) => (
@@ -445,7 +483,9 @@ export default function TermCalendar(props: Props) {
                         const gaps = entries.filter((entry) => entry.kind === "gap");
                         const holiday = entries.find((entry) => entry.kind === "holiday");
                         const milestones = entries.filter((entry) => entry.kind === "milestone");
+                        const signals = coverageSignals(coverageByDate.get(date) ?? []);
                         const flags = [
+                          ...signals.map(({ label }) => label),
                           meetings.length ? `${meetings.length} meeting${meetings.length === 1 ? "" : "s"}` : null,
                           gaps.length ? `${gaps.length} gap${gaps.length === 1 ? "" : "s"}` : null,
                           holiday && holiday.kind === "holiday" ? holiday.label : null,
@@ -472,11 +512,12 @@ export default function TermCalendar(props: Props) {
                               {meetings.length ? <span className="text-[#1e4d40]">●{meetings.length > 1 ? meetings.length : ""}</span> : null}
                               {gaps.length ? <span className="font-bold text-[#8f4e00]">!</span> : null}
                               {milestones.length ? <span className="text-[#683a32]">◆</span> : null}
+                              {signals.map(({ symbol }) => <b key={symbol}>{symbol}</b>)}
                             </span>
                           </button>
                         );
                       })}
-                      {week ? (
+                      {week && !showCoverage ? (
                         <div role="group" aria-label={`Workload for ${formatLongDate(week.weekStart)}`} className="self-center text-center text-[11px] leading-tight tabular-nums text-[#404945]">
                           <p className="font-semibold">{formatWorkloadEffort(week.total)}</p>
                           {week.hasOverlap ? <p>Overlapping work</p> : null}
@@ -517,6 +558,9 @@ export default function TermCalendar(props: Props) {
                       Follows {WEEKDAY_LABEL[swapByDate.get(date)!.effectiveWeekday]} schedule
                     </p>
                   ) : null}
+                  {coverageByDate.has(date) ? <p className="mt-1 text-xs font-semibold">{coverageSignals(coverageByDate.get(date)!).map(({ symbol, label }) => (
+                    <span className="mr-1" key={symbol}><span aria-hidden="true">{symbol}</span><span className="sr-only">{label}</span></span>
+                  ))}</p> : null}
                   <div className="mt-2 space-y-1.5">
                     {entries.length === 0 ? <p className="text-xs text-[#717975]">{outside ? "Outside the term" : "Nothing scheduled"}</p> : null}
                     {entries.map((entry) => <CalendarEntryView key={entry.key} entry={entry} {...entryProps} />)}
@@ -543,51 +587,74 @@ export default function TermCalendar(props: Props) {
         </section>
       ) : null}
 
+      {showWorkload ? props.effortEditor : null}
+      {props.coverage?.assessments.length ? <details id="term-assessments" className="rounded-xl border border-slate-200 bg-white p-3 text-sm">
+        <summary className="cursor-pointer">Assessments ({props.coverage.assessments.length})</summary>
+        <ul className="mt-2 grid gap-2 sm:grid-cols-2">
+          {props.coverage.assessments.map((activity) => <li key={activity.id}><button {...itemControl(activity.id, "assessment", itemTitle(activity))} className="min-h-6 min-w-6 text-left text-[#1e4d40] underline">{itemTitle(activity)}</button></li>)}
+        </ul>
+      </details> : null}
       <section aria-labelledby="calendar-attention" className="rounded-xl border border-[#c0c8c4] bg-white p-4">
         <h2 id="calendar-attention" tabIndex={-1} className="scroll-mt-4 text-sm font-semibold text-[#1a1c1b]">Needs attention</h2>
-        {attentionCount === 0 && model.undatedMilestones.length === 0 ? (
+        {model.gaps.length ? <p className="mt-1 text-sm text-[#404945]">
+          {model.gaps.length === 1 ? "1 expected meeting has" : `${model.gaps.length} expected meetings have`} no meeting scheduled.
+        </p> : null}
+        {attentionCount === 0 && model.undatedMilestones.length === 0 && !props.attentionExtras ? (
           <p className="mt-1 text-sm text-[#404945]">Nothing needs attention.</p>
         ) : (
           <ul className="mt-2 space-y-2 text-sm">
             {model.awaitingConfirmation.map((meeting) => (
               <li key={meeting.key} className="flex flex-wrap items-center gap-2">
                 <MeetingStateBadge state="awaiting_confirmation" />
-                <button type="button" data-event-key={`attention:${meeting.key}`} data-event-activity-id={meeting.activity.id} onClick={(event) => openItem(meeting.activity.id, event.currentTarget)} className="font-medium text-[#1e4d40] underline">
+                <button type="button" data-event-key={`attention:${meeting.key}`} data-event-activity-id={meeting.activity.id} onClick={(event) => openItem(meeting.activity.id, event.currentTarget)} className="min-h-6 min-w-6 font-medium text-[#1e4d40] underline">
                   {meetingSeriesLabel(meeting)} · {formatShortDate(meeting.date)}
                 </button>
               </li>
             ))}
-            {model.gaps.slice(0, 12).map((gap) => (
+            {model.gaps.slice(0, showAllGaps ? undefined : 12).map((gap) => (
               <li key={gap.key} className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full border border-dashed border-[#8f4e00] px-2 py-0.5 text-[11px] font-semibold text-[#5c3100]">Gap{gap.date < today ? " · past" : ""}</span>
-                <button type="button" onClick={() => selectDate(gap.date)} className="font-medium text-[#1e4d40] underline">
+                <button type="button" onClick={() => {
+                  const { action } = entryProps.gapResolution(gap);
+                  selectDate(gap.date);
+                  action?.onClick();
+                }} className="min-h-6 min-w-6 font-medium text-[#1e4d40] underline">
                   No {gap.typeLabel.toLowerCase()} on {formatShortDate(gap.date)}
                 </button>
               </li>
             ))}
-            {model.gaps.length > 12 ? <li className="text-[#404945]">…and {model.gaps.length - 12} more gaps{pastGaps.length ? ` (${pastGaps.length} in the past)` : ""}.</li> : null}
+            {model.gaps.length > 12 ? <li>
+              <ActionNotice action={{
+                label: showAllGaps ? "Show fewer gaps" : `…and ${model.gaps.length - 12} more gaps.`,
+                expanded: showAllGaps, onClick: () => setShowAllGaps((open) => !open),
+              }}>{pastGaps.length ? <span>{pastGaps.length} past gaps · </span> : null}</ActionNotice>
+            </li> : null}
             {model.undatedMeetings.length > 0 ? (
               <li className="flex flex-wrap items-center gap-2">
                 <span className="rounded-full bg-[#fff0db] px-2 py-0.5 text-[11px] font-semibold text-[#5c3100]">Undated</span>
                 <span>{model.undatedMeetings.length} meeting{model.undatedMeetings.length === 1 ? "" : "s"} without a date: {model.undatedMeetings.slice(0, 4).map(({ activity, revision }) => revision.title || activity.adoptedLabel).join(", ")}{model.undatedMeetings.length > 4 ? "…" : ""}</span>
-                {props.onPlaceMeetings ? <button type="button" onClick={props.onPlaceMeetings} className="font-medium text-[#1e4d40] underline">Place meetings on the calendar</button> : null}
+                {props.onPlaceMeetings ? <button type="button" onClick={() => props.onPlaceMeetings?.()} className="min-h-6 min-w-6 font-medium text-[#1e4d40] underline">Place meetings on the calendar</button> : null}
               </li>
             ) : null}
             {incompleteWorkWindows.map(({ activity, title, reason }) => {
               const label = `${title} · ${reason === "missing_due" ? "No dated due milestone" : "Due date is before the work window starts"}`;
               return (
                 <li key={activity.id} className="text-[#404945]">
-                  <button {...itemControl(activity.id, "attention", label)} className="text-left font-medium text-[#1e4d40] underline">
+                  <button {...itemControl(activity.id, "attention", label)} className="min-h-6 min-w-6 text-left font-medium text-[#1e4d40] underline">
                     {label}
                   </button>
                 </li>
               );
             })}
             {model.undatedMilestones.length > 0 ? (
-              <li className="text-[#404945]">{model.undatedMilestones.length} milestone{model.undatedMilestones.length === 1 ? "" : "s"} without a date. Date them in the setup controls below.</li>
+              <li><ActionNotice title={`${model.undatedMilestones.length} milestone(s) without a date.`}
+                {...(props.onDateMilestones
+                  ? { action: { label: "Review undated milestones", onClick: () => props.onDateMilestones?.() } }
+                  : { reason: "Milestone dating is unavailable for this Term." })} /></li>
             ) : null}
           </ul>
         )}
+        {props.attentionExtras}
       </section>
 
       {openMeeting ? (
@@ -601,6 +668,10 @@ export default function TermCalendar(props: Props) {
           learningModuleLabels={props.learningModuleLabels}
           topicLabels={props.topicLabels}
           editable={term.status === "active"}
+          onCorrectTopicActions={props.onCorrectTopicActions?.(openMeeting.activity.id) ? () => {
+            close(false);
+            props.onCorrectTopicActions?.(openMeeting.activity.id)?.();
+          } : undefined}
           onClose={close}
           onApplied={async (message) => {
             await props.onApplied();
@@ -611,7 +682,8 @@ export default function TermCalendar(props: Props) {
       ) : openActivity && openRevision ? (
         <WorkItemInspector key={openActivity.id} activity={openActivity} revision={openRevision}
           delivered={Boolean(openPair?.delivered)} timeZone={timeZone}
-          learningModuleLabels={props.learningModuleLabels} topicLabels={props.topicLabels} onClose={close} />
+          learningModuleLabels={props.learningModuleLabels} topicLabels={props.topicLabels} onClose={close}
+          onDateMilestones={props.onDateMilestones ? (milestoneId) => { close(false); props.onDateMilestones?.(openActivity.id, milestoneId); } : undefined} />
       ) : null}
     </section>
   );

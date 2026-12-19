@@ -4,9 +4,13 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { countMilestoneDatingChanges } from "@/lib/milestone-dating-count";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type {
+  Id,
   MilestoneDatingPreviewResponse,
   MilestoneDatingReason,
 } from "@/lib/redesign-contract";
+
+import ActionNotice from "./ActionNotice";
+import { formatCalendarDateTime } from "@/lib/calendar-date-format";
 
 const reasons: Record<MilestoneDatingReason, string> = {
   invalid_time_zone: "The template has an invalid time zone.",
@@ -19,17 +23,19 @@ const reasons: Record<MilestoneDatingReason, string> = {
   no_default_time: "The template has no default time.",
   no_time_zone: "The template has no time zone.",
   local_time_does_not_exist:
-    "This local time does not exist because the clocks move forward. Change the template time and preview again.",
+    "The template time falls in the hour skipped when the clocks move forward.",
 };
 type Props = {
   termId: string;
   timeZone: string | null;
+  onEditItem?: (activityId: Id, milestoneId?: Id) => void;
   onApplied: (count: number) => void | Promise<void>;
 };
 export default function DateMilestonesPanel({
   termId,
   timeZone,
   onApplied,
+  onEditItem,
 }: Props) {
   const headingId = useId();
   const [preview, setPreview] = useState<MilestoneDatingPreviewResponse | null>(
@@ -104,10 +110,7 @@ export default function DateMilestonesPanel({
       <h2 id={headingId} className="text-lg font-semibold text-slate-900">
         Date milestones
       </h2>
-      <p>
-        Moving a meeting later does not change a dated milestone. Edit its date
-        by hand.
-      </p>
+      <p>Moving a meeting later leaves dated milestones at their recorded times.</p>
       <div aria-live="polite">
         {busy
           ? "Working…"
@@ -143,16 +146,7 @@ export default function DateMilestonesPanel({
                   className="py-2"
                 >
                   {m.adoptedLabel} · {m.label} ·{" "}
-                  {new Intl.DateTimeFormat("en-GB", {
-                    timeZone: zone,
-                    year: "numeric",
-                    month: "2-digit",
-                    day: "2-digit",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    hourCycle: "h23",
-                  }).format(new Date(m.occursAt))}{" "}
-                  ({zone}) · follows {m.linkedMeetingLabel}
+                  {formatCalendarDateTime(m.occursAt, zone)} · follows {m.linkedMeetingLabel}
                 </li>
               );
             })}
@@ -177,7 +171,9 @@ export default function DateMilestonesPanel({
                   <li
                     key={`${m.termActivityId}:${m.milestoneId ?? m.sourceTemplateId}`}
                   >
-                    {m.label}: {reasons[m.reason]}
+                    <ActionNotice title={`${m.label}: ${reasons[m.reason]}`}
+                      {...(onEditItem ? { action: { label: "Set date manually", onClick: () => onEditItem(m.termActivityId, m.milestoneId ?? undefined) } }
+                        : { reason: "A valid template and a dated linked meeting are required for automatic dating." })} />
                   </li>
                 ))}
               </ul>

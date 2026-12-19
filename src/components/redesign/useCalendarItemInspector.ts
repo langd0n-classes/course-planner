@@ -21,10 +21,11 @@ export function useCalendarItemInspector() {
     setOpenActivityId(activityId);
   };
 
-  function close() {
+  function close(restoreFocus = true) {
     const source = opener.current;
     opener.current = null;
     setOpenActivityId(null);
+    if (!restoreFocus) return;
     // Delivery or a layout change can replace the original control.
     window.setTimeout(() => {
       if (opener.current) return;
