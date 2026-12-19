@@ -28,7 +28,7 @@
     "test:swap-exception-db": "SWAP_EXCEPTION_DB_TEST=1 vitest run scripts/swap-exception-placement-db.test.ts"
   },
   "dependencies": {
-    "@prisma/client": "^6.19.2",
+    "@prisma/client": "^6.19.3",
     "next": "16.5.3",
     "next-auth": "^5.0.0-beta.32",
     "react": "19.2.3",
