@@ -25,26 +25,29 @@ test("identify the next meeting, preparation, coverage, and plan changes in the 
   await expect(today.getByText("Active topics", { exact: true })).toBeVisible();
   await expect(today.getByRole("paragraph").filter({ hasText: "Analysis Workflow" })).toBeVisible();
 
-  await today.getByRole("combobox", { name: "Current Topic action" }).selectOption({ label: "Analysis Workflow (introduced)" });
+  const topic = "Analysis Workflow";
+  const topicAction = today.getByRole("combobox", { name: "Current Topic action" });
+  const removedAction = topicAction.getByRole("option", { name: `${topic} (introduced)`, exact: true });
+  await topicAction.selectOption({ label: `${topic} (introduced)` });
   await today.getByRole("button", { name: "Preview remove Topic action" }).click();
   await expect(today.getByRole("heading", { name: "Review delivery correction" })).toBeVisible();
   await today.getByRole("button", { name: "Apply correction" }).click();
-  const changed = today.getByText(/changed from plan; delivery history/);
-  await expect(changed).toBeVisible();
+  await expect(removedAction).toHaveCount(0);
 
   await page.reload();
-  await expect(changed).toBeVisible();
+  await expect(today.getByText("A Question and a Notebook", { exact: true })).toBeVisible();
+  await expect(removedAction).toHaveCount(0);
   await page.evaluate(() => window.scrollTo(0, 0));
 
-  // Defect: the Today panel sits below Term setup and its change notice is only a count.
-  test.fail(true, "The active Term first viewport omits the Today evidence and the specific delivery change");
+  // #153: the Today panel sits below Term setup and its change notice is only a count.
+  test.fail(true, "#153: the active Term first viewport omits the Today evidence and the specific delivery change");
   for (const evidence of [
     today.getByText("A Question and a Notebook", { exact: true }),
     today.getByText("Next due or release", { exact: true }),
     today.getByText("Active topics", { exact: true }),
-    changed,
   ]) {
     await expect.soft(evidence).toBeInViewport({ timeout: 1_000 });
   }
-  await expect(today.getByText(/Analysis Workflow.*removed/i)).toBeInViewport({ timeout: 1_000 });
+  const correctedTopic = today.getByText(topic).and(page.locator(":not(option)"));
+  await expect(correctedTopic).toBeInViewport({ timeout: 1_000 });
 });

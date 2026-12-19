@@ -45,16 +45,30 @@ test("create from Institution dates and preview a Term-only exception", async ({
   await expect(savedSource).toContainText(`Finals: ${year}-06-22 to ${year}-06-27`);
   const disclosure = page.locator("summary").filter({ hasText: /^Calendar exceptions$/ });
   const exceptions = page.locator("details").filter({ has: disclosure });
+  const date = `${year}-06-15`;
+  const meeting = "Field debrief";
+  const savedException = exceptions.getByText(new RegExp(`Add.*${meeting}.*${date}`, "i"));
   await disclosure.click();
-  await page.getByLabel("Exception action").selectOption("add");
-  await page.getByLabel("Exception target date").fill(`${year}-06-15`);
-  await page.getByLabel("Exception label").fill("Field debrief");
-  await page.getByLabel("Exception activity type").selectOption({ label: "Lecture" });
-  await page.getByLabel("Exception starts at").fill(`${year}-06-15T14:00`);
-  await page.getByLabel("Exception ends at").fill(`${year}-06-15T15:00`);
-  await expect(exceptions.getByRole("button", { name: "Create exception" })).toBeEnabled();
+  await expect(savedException).toHaveCount(0);
 
-  // Defect: the Term exception form only offers a direct create, without preview/apply.
-  test.fail(true, "Term-only calendar exceptions save directly without preview and apply");
-  await expect(exceptions.getByRole("button", { name: /preview/i })).toBeVisible({ timeout: 2_000 });
+  // #152: Term exceptions currently save directly without an impact preview.
+  test.fail(true, "#152: preview affected meetings, apply the exception, and read it back");
+  await exceptions.getByLabel("Exception action").selectOption("add");
+  await exceptions.getByLabel("Exception target date").fill(date);
+  await exceptions.getByLabel("Exception label").fill(meeting);
+  await exceptions.getByLabel("Exception activity type").selectOption({ label: "Lecture" });
+  await exceptions.getByLabel("Exception starts at").fill(`${date}T14:00`);
+  await exceptions.getByLabel("Exception ends at").fill(`${date}T15:00`);
+  await exceptions.getByRole("button", { name: /preview/i }).click({ timeout: 2_000 });
+  const apply = exceptions.getByRole("button", { name: /apply/i });
+  await expect(exceptions.getByText(meeting, { exact: false })).toBeVisible();
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  await expect(savedException).toBeVisible();
+
+  await page.reload();
+  await disclosure.click();
+  await expect(savedException).toBeVisible();
+  await expect(savedSource).toContainText("Field recess");
+  await expect(savedSource).toContainText(`Finals: ${year}-06-22 to ${year}-06-27`);
 });

@@ -56,18 +56,36 @@ npx vitest run src/domain/coverage-rules.test.ts
 
 ## B.4 browser acceptance
 
-Use a disposable PostgreSQL database in a container, reachable on port 55432
-through the host network. These commands assume an existing `agent-postgres`
-container and a disposable `cp83` database. Run from the repository root.
+From the repository root, start a disposable PostgreSQL container. Set
+`POSTGRES_DB` to create the acceptance database at startup.
 
 ```bash
-podman run --rm --security-opt label=disable --network host -v "$PWD":/app -w /app \
-  -e DATABASE_URL=postgresql://agent:agent@127.0.0.1:55432/cp83 \
-  -e DATABASE_URL_UNPOOLED=postgresql://agent:agent@127.0.0.1:55432/cp83 \
+podman run --rm -d --name cp-acceptance-postgres \
+  -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres \
+  -e POSTGRES_DB=cp_acceptance docker.io/library/postgres:16
+
+until podman exec cp-acceptance-postgres pg_isready -h 127.0.0.1 -U postgres -d cp_acceptance; do
+  sleep 1
+done
+```
+
+The Playwright container installs dependencies in an anonymous volume and
+writes build and test results as your user.
+
+```bash
+podman run --rm --security-opt label=disable --network host \
+  --userns=keep-id --user "$(id -u):$(id -g)" \
+  -v "$PWD":/app -v /app/node_modules -w /app \
+  -e HOME=/tmp \
+  -e DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/cp_acceptance \
+  -e DATABASE_URL_UNPOOLED=postgresql://postgres:postgres@127.0.0.1:55432/cp_acceptance \
   -e AUTH_SECRET=local-acceptance -e AUTH_TRUST_HOST=true \
   -e VERCEL_ENV=preview -e COURSE_PLANNER_PREVIEW_AUTH=true \
   mcr.microsoft.com/playwright:v1.58.2-noble \
   bash -c 'npm ci && npx prisma migrate deploy && npm run e2e:acceptance'
+
+podman stop cp-acceptance-postgres
 ```
 
 The suite builds once and uses ports 3083–3090 on loopback. Each task signs in

@@ -50,7 +50,7 @@ test("create and revise Topics in the demo catalog using Tab to accept codes", a
   await expect(code).toHaveValue("topic-sampling-frame-review");
   await expect(page.getByLabel("Topic description")).toHaveValue("Compare the sampling frame with the target population.");
 
-  // Defect: Create topic commits the Topic, then returns 500. Reloading exposes
+  // #150: Create topic commits the Topic, then returns 500. Reloading exposes
   // the saved Topic and lets the instructor edit it.
   test.fail(true, "New Topic creation shows Internal server error before the saved Topic appears on reload");
   expect(createStatuses).toEqual([201, 201, 201]);
