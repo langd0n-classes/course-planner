@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Fragment, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useImperativeHandle, useMemo, useState, type ReactNode, type Ref } from "react";
 import type {
   CalendarSlotDto,
   CalendarSlotTeachingDaySwapDto,
@@ -52,7 +52,14 @@ import {
   MeetingStateBadge,
 } from "./TermCalendarParts";
 
+export type ModuleCalendarControls = {
+  openItem: OpenCalendarItem;
+  showModule: (id: Id, firstDate: string) => void;
+};
+
 type Props = {
+  moduleControlsRef?: Ref<ModuleCalendarControls>;
+  onReturnToModule?: (id: Id) => void;
   term: TermDto;
   course: CourseDto;
   siblingTerms: TermDto[];
@@ -242,6 +249,7 @@ function WorkWindows({ windows, dates, itemControl }: {
 
 export default function TermCalendar(props: Props) {
   const { term, today, timeZone } = props;
+  const [highlightedModule, setHighlightedModule] = useState<Id>();
   const [view, setView] = useState<CalendarView>(() => defaultCalendarView(term.status));
   const [anchor, setAnchor] = useState(() => clamp(today, term.startDate, term.endDate));
   const [rollingDays, setRollingDays] = useState<number>(DEFAULT_ROLLING_DAYS);
@@ -303,6 +311,11 @@ export default function TermCalendar(props: Props) {
     return effectiveRevision(props.revisionsByTermActivityId[activity.id])?.title || activity.adoptedLabel;
   }
 
+  const highlightedActivityIds = useMemo(() => new Set(
+    props.termActivities.filter((activity) => highlightedModule && activity.termLearningModuleId === highlightedModule)
+      .map(({ id }) => id),
+  ), [highlightedModule, props.termActivities]);
+
   const itemControl: ItemControl = (activityId, key, visibleLabel) => {
     const revision = effectiveRevision(props.revisionsByTermActivityId[activityId]);
     const workDates = revision && workWindowDates(revision, timeZone);
@@ -318,10 +331,12 @@ export default function TermCalendar(props: Props) {
         .map(({ label, prefix }) => prefix + label)
         .join(", ")
       : "no dates";
+    const highlighted = highlightedActivityIds.has(activityId);
     return {
       type: "button",
-      "aria-label": `${visibleLabel}${dateContext ? `, ${dateContext}` : ""}. Open details.`,
+      "aria-label": `${visibleLabel}${dateContext ? `, ${dateContext}` : ""}. ${highlighted ? "In highlighted module. " : ""}Open details.`,
       "data-event-key": `${key}:${activityId}`,
+      "data-module-highlighted": highlighted ? "true" : undefined,
       "data-event-activity-id": activityId,
       onClick: (event) => openItem(activityId, event.currentTarget),
     };
@@ -345,6 +360,18 @@ export default function TermCalendar(props: Props) {
     setAnnouncement(`Showing the week of ${formatLongDate(date)}.`);
   }
 
+  useImperativeHandle(props.moduleControlsRef, () => ({
+    openItem,
+    showModule(id, firstDate) {
+      setHighlightedModule(id);
+      selectDate(firstDate);
+      requestAnimationFrame(() => {
+        headingRef.current?.focus({ preventScroll: true });
+        headingRef.current?.scrollIntoView?.({ block: "start" });
+      });
+    },
+  }));
+
   function page(direction: -1 | 1) {
     setExplicitDate(false);
     // A widened weekend week pages from the Monday it shows, not from the coming week.
@@ -359,7 +386,7 @@ export default function TermCalendar(props: Props) {
     return map;
   }, [props.calendarSlots, props.teachingDaySwaps]);
   const entryProps = {
-    timeZone, learningModuleLabels: props.learningModuleLabels, openItem,
+    timeZone, learningModuleLabels: props.learningModuleLabels, openItem, highlightedActivityIds,
     gapResolution: (gap: CalendarGap) => {
       const place = props.onPlaceMeetings;
       const compatible = model.undatedMeetings.some(({ activity }) => !gap.typeVersionId
@@ -375,7 +402,7 @@ export default function TermCalendar(props: Props) {
   const pastGaps = model.gaps.filter((gap) => gap.date < today);
 
   return (
-    <section ref={calendarRef} aria-labelledby="term-calendar-heading" className="space-y-4 rounded-2xl border border-[#c0c8c4] bg-[#f9faf7] p-4 sm:p-6">
+    <section ref={calendarRef} aria-labelledby="term-calendar-heading" className="space-y-4 rounded-2xl border border-[#c0c8c4] bg-[#f9faf7] p-4 sm:p-6 [&_[data-module-highlighted=true]]:ring-2 [&_[data-module-highlighted=true]]:ring-[#1e4d40]">
       <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
 
       <header className="space-y-3">
@@ -459,6 +486,11 @@ export default function TermCalendar(props: Props) {
         <p className="text-sm font-semibold tabular-nums text-[#1a1c1b]" aria-live="polite">{rangeLabel}</p>
       </div>
 
+      {highlightedModule ? <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
+        <p className="min-w-0 break-words font-medium text-[#1e4d40]">Highlighted module: {props.learningModuleLabels.get(highlightedModule)}</p>
+        <button type="button" className="min-h-6 text-[#1e4d40] underline" onClick={() => props.onReturnToModule?.(highlightedModule)}>Return to module</button>
+        <button type="button" className="min-h-6 text-[#1e4d40] underline" onClick={() => setHighlightedModule(undefined)}>Clear highlight</button>
+      </div> : null}
       {showCoverage ? <TermCoveragePanel coverage={showCoverage} topicId={topicId} onTopic={setTopicId} itemControl={itemControl} /> : null}
       {view === "whole_term" ? (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-label="Whole term calendar">
@@ -484,7 +516,12 @@ export default function TermCalendar(props: Props) {
                         const holiday = entries.find((entry) => entry.kind === "holiday");
                         const milestones = entries.filter((entry) => entry.kind === "milestone");
                         const signals = coverageSignals(coverageByDate.get(date) ?? []);
+                        const highlighted = [...meetings, ...milestones].some(
+                          ({ activity }) => highlightedActivityIds.has(activity.id),
+                        );
                         const flags = [
+                          explicitDate && date === anchor ? "Selected" : null,
+                          highlighted ? "highlighted module activities" : null,
                           ...signals.map(({ label }) => label),
                           meetings.length ? `${meetings.length} meeting${meetings.length === 1 ? "" : "s"}` : null,
                           gaps.length ? `${gaps.length} gap${gaps.length === 1 ? "" : "s"}` : null,
@@ -502,6 +539,8 @@ export default function TermCalendar(props: Props) {
                             type="button"
                             disabled={!inTerm}
                             onClick={() => selectDate(date)}
+                            aria-current={isToday ? "date" : undefined}
+                            data-module-highlighted={highlighted ? "true" : undefined}
                             aria-label={`${formatLongDate(date)}${isBoundary ? (date === term.startDate ? ", first day of term" : ", last day of term") : ""}${flags.length ? `: ${flags.join(", ")}` : ""}`}
                             className={`flex min-h-12 flex-col items-center justify-start rounded border px-0.5 py-1 text-xs tabular-nums focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00362a] ${
                               !inTerm ? "border-transparent text-[#c0c8c4]" : isToday ? "border-[#00362a] bg-[#d3e7de] font-bold" : holiday ? "border-[#683a32]/30 bg-[#ffedea]" : "border-[#e2e3e0] hover:border-[#00362a]"
@@ -548,10 +587,11 @@ export default function TermCalendar(props: Props) {
                 <section
                   key={date}
                   aria-label={formatLongDate(date)}
+                  aria-current={isToday ? "date" : undefined}
                   className={`rounded-xl border bg-white p-2.5 ${isToday ? "border-[#00362a] shadow-md" : "border-[#c0c8c4]"} ${outside ? "opacity-60" : ""}`}
                 >
                   <h2 className={`text-sm font-semibold tabular-nums ${isToday ? "text-[#00362a]" : "text-[#1a1c1b]"}`}>
-                    {formatLongDate(date)}{isToday ? <span className="ml-1 rounded-full bg-[#00362a] px-1.5 py-0.5 text-[10px] font-semibold text-white">Today</span> : null}
+                    {formatLongDate(date)}{explicitDate && date === anchor ? <span className="ml-1 text-[10px] text-[#1e4d40]">Selected</span> : null}{isToday ? <span className="ml-1 rounded-full bg-[#00362a] px-1.5 py-0.5 text-[10px] font-semibold text-white">Today</span> : null}
                   </h2>
                   {swapByDate.has(date) ? (
                     <p className="mt-1 text-xs font-medium text-[#1e4d40]" data-entry="teaching-day-swap">

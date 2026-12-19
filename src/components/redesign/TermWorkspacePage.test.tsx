@@ -744,3 +744,86 @@ it("saves a named exception Activity Type and converts Term-local dates to insta
     activityTypeVersionId: version.id, startsAt: "2026-02-10T15:00:00.000Z", endsAt: "2026-02-10T16:00:00.000Z",
   })));
 });
+
+it("browses effective module dates, opens the inspector and dating controls, and returns from a highlighted calendar", async () => {
+  const { backend, adoptTermLearningModule } = buildTermWorkspaceBackend();
+  const adopted = await adoptTermLearningModule("term-1", { learningModuleId: "learning-module-1", learningModuleVersionId: "learning-module-version-1", sequence: 1 });
+  const diff = await backend.getPlannedDeliveredDiff(adopted.id);
+  const getPlannedDeliveredDiff = async () => ({
+    ...diff,
+    topicChanges: [{
+      kind: "added" as const, topicId: "topic", plannedTopicVersionId: null,
+      deliveredTopicVersionId: "old-topic", plannedSequence: null, deliveredSequence: 1,
+    }],
+  });
+  const meeting = { ...undatedMeeting, termLearningModuleId: adopted.id };
+  const unplaced = { ...meeting, id: "unplaced", ordinal: 2 };
+  const work = { ...meeting, id: "work", ordinal: 3 };
+  const milestone = (id: string, role: "release" | "due", occursAt: string) => ({
+    id, termActivityRevisionId: "work-revision", sourceTemplateId: null, role, label: id,
+    linkedTermActivityId: null, occursAt, timeZone: "UTC", anchorPolicy: "fixed_instant" as const, notes: null, provenance: null,
+  });
+  const delivered: TermActivityRevisionDto = {
+    ...datedRevision, title: "Delivered lecture",
+    detail: { ...undatedRevision.detail, behaviorFamily: "meeting", startsAt: "2026-02-12T14:00:00Z" } as TermActivityRevisionDto["detail"],
+    topicActions: [{ id: "missing-action", termActivityRevisionId: "revision", topicVersionId: "missing-topic", action: "assessed", notes: null, provenance: null }, { id: "action", termActivityRevisionId: "revision", topicVersionId: "old-topic", action: "introduced", notes: null, provenance: null }],
+  };
+  const topic = { id: "topic", courseId: "course-1", currentVersionId: "current-topic", stableCode: "P", archivedAt: null };
+  const currentVersion = { id: "current-topic", topicId: topic.id, revision: 2, title: "Distributions", description: null, category: null, changeSummary: null, publishedAt: null, createdAt: "2026-01-01T00:00:00Z", createdByInstructorId: null, changeReason: null };
+  backend.listTermActivitiesWithRevisions.mockResolvedValue({
+    termActivities: [meeting, work, unplaced],
+    revisionsByTermActivityId: {
+      meeting: { planned: datedRevision, delivered },
+      unplaced: { planned: { ...undatedRevision, title: "Unplaced lecture" }, delivered: null },
+      work: { planned: { ...undatedRevision, title: "Worksheet", detail: { behaviorFamily: "coursework" } as TermActivityRevisionDto["detail"], milestones: [
+        milestone("Release", "release", "2026-02-02T14:00:00Z"),
+        milestone("Later due", "due", "2026-02-15T14:00:00Z"),
+        milestone("Earlier due", "due", "2026-02-11T14:00:00Z"),
+      ] }, delivered: null },
+    },
+  });
+  setMockBackend({ ...backend, getPlannedDeliveredDiff, listTopics: async () => [topic], getTopic: async () => ({ topic, currentVersion }), getTopicVersion: async (id) => {
+    if (id === "missing-topic") throw new Error("Topic version unavailable");
+    return { ...currentVersion, id, title: "Older title" };
+  } });
+
+  render(<TermWorkspacePage termId="term-1" />);
+  const summary = await screen.findByText("Probability Foundations", { selector: "summary span" });
+  expect(within(summary.closest("summary")!).getByText("Changed from plan")).toBeVisible();
+  fireEvent.click(summary.closest("summary")!);
+  const moduleView = within(summary.closest("article")!);
+  expect(moduleView.getByRole("list", { name: "Dated activities" }).textContent).toMatch(/Feb 11.*Worksheet.*Feb 12.*Delivered lecture/);
+  fireEvent.click(moduleView.getByText("Topics covered", { selector: "summary" }));
+  expect(moduleView.getByText("Distributions")).toBeInTheDocument();
+  expect(moduleView.getByText("Introduce")).toBeInTheDocument();
+  expect(moduleView.getByText("Topic unavailable")).toBeVisible();
+  fireEvent.click(moduleView.getByRole("button", { name: "Delivered lecture" }));
+  const drawer = await screen.findByRole("dialog");
+  expect(within(drawer).getByText("Delivered lecture")).toBeInTheDocument();
+  fireEvent.keyDown(drawer, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(moduleView.getByRole("button", { name: "Delivered lecture" })).toHaveFocus());
+
+  fireEvent.click(moduleView.getByRole("button", { name: "Place meeting" }));
+  expect(await screen.findByRole("region", { name: "Meeting placement" })).toHaveFocus();
+  fireEvent.click(moduleView.getByRole("button", { name: "Show on calendar" }));
+  const calendar = within(screen.getByLabelText("Work week calendar"));
+  expect(calendar.getByRole("heading", { name: /Feb 11.*Selected/ }).closest("section")).not.toHaveAttribute("aria-current", "date");
+  expect(calendar.getByRole("button", { name: /Earlier due.*In highlighted module/ })).toHaveAttribute("data-module-highlighted", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+  const moduleDisclosure = summary.closest("details")!;
+  moduleDisclosure.open = false;
+  fireEvent.click(screen.getByRole("button", { name: "Return to module" }));
+  expect(moduleDisclosure.open).toBe(true);
+  await waitFor(() => expect(summary.closest("summary")).toHaveFocus());
+  expect(screen.getByRole("button", { name: "Rolling days" })).toHaveAttribute("aria-pressed", "true");
+  const rolling = within(screen.getByLabelText("Rolling days calendar"));
+  expect(rolling.getByRole("heading", { name: /Feb 11.*Selected/ })).toBeVisible();
+  expect(rolling.getByRole("button", { name: /Earlier due.*In highlighted module/ })).toHaveAttribute("data-module-highlighted", "true");
+  fireEvent.click(screen.getByRole("button", { name: "Clear highlight" }));
+  expect(screen.queryByRole("button", { name: "Clear highlight" })).not.toBeInTheDocument();
+  expect(rolling.getByRole("button", { name: /Earlier due/ })).not.toHaveAttribute("data-module-highlighted");
+  expect(rolling.queryByRole("button", { name: /In highlighted module/ })).not.toBeInTheDocument();
+  fireEvent.click(moduleView.getByText("Planned vs. delivered", { selector: "summary" }));
+  expect(moduleView.getByText("Planned snapshot")).toBeVisible();
+});
