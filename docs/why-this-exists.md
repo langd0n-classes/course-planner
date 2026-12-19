@@ -243,8 +243,9 @@ The operational layer between designing a course and delivering it in an LMS.
   from plan.
 - Content stays where content belongs — GitHub, Drive, the LMS.
 - It never stores a row that identifies a student. See ADR-0004.
-- Handoff to the LMS is by instructor-performed export (Common Cartridge, copy/paste), never by
-  LTI or OneRoster integration, which requires institutional procurement an instructor cannot do.
+- Handoff to the LMS is by instructor-performed export and upload (Common Cartridge, copy/paste) for
+  now. LTI or OneRoster integration is planned for later: it requires institutional procurement and
+  vendor approval, which an instructor cannot do alone.
 
 ## References
 
