@@ -128,8 +128,9 @@ async function main() {
       return details;
     }
 
+    // The upcoming-date edit needs a meeting whose planned revision is effective.
     const source = await db.termActivity.findFirstOrThrow({
-      where: { termId: first.id, archivedAt: null, plannedRevision: { meetingDetail: { isNot: null } } },
+      where: { termId: first.id, archivedAt: null, deliveredRevisionId: null, plannedRevision: { meetingDetail: { isNot: null } } },
       orderBy: { id: "asc" },
     });
     assert.ok(source.plannedRevisionId);

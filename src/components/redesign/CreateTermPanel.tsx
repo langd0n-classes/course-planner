@@ -14,6 +14,7 @@ import type {
   MeetingPatternDto,
 } from "@/lib/redesign-contract";
 import { redesignApi, type TermCreationInput } from "@/lib/redesign-api-client";
+import { displayInstitutionName } from "@/lib/display-institution-name";
 import { isValidTimeZone } from "@/lib/time-zone";
 import ActionNotice from "./ActionNotice";
 import InstitutionTermPicker, { InstitutionTermSource, type InstitutionTermPickerHandle } from "./InstitutionTermPicker";
@@ -552,7 +553,7 @@ export default function CreateTermPanel({
           >
             {institutions.map((institution) => (
               <option key={institution.id} value={institution.id}>
-                {institution.name}
+                {displayInstitutionName(institution.name)}
               </option>
             ))}
           </select>

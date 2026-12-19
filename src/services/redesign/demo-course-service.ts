@@ -1,3 +1,5 @@
+import { Prisma } from "@prisma/client";
+import { localDate } from "@/lib/term-revision-rules";
 import { seedDemoEffort } from "./demo-effort";
 import { ExemplarImportService } from "./exemplar-import-service";
 import { demoMeetingPatterns, demoTimeZone, genericDemoExemplarSnapshot } from "./demo-exemplar-content";
@@ -5,9 +7,14 @@ import { applyMeetingPlacement, previewMeetingPlacement } from "./meeting-placem
 import { applyMilestoneDating, previewMilestoneDating } from "./milestone-dating-service";
 import { createAcademicCalendarVersion, previewTermCalendar, applyTermCalendar } from "./academic-calendar-service";
 import { createAcademicCalendar, createInstitution } from "./course-service";
-import { DomainInvariantError } from "./errors";
+import { batches } from "./db-batches";
+import { ConcurrencyConflictError, DomainInvariantError, NotFoundError } from "./errors";
+import { assertSameCourse } from "./invariants";
 import { adoptLearningModulesForTerm } from "./offering-service";
-import { applyTermActivityAdoption, previewTermActivityAdoption } from "./term-activity-service";
+import { getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
+import {
+  applyTermActivityAdoption, createRevisionSnapshots, previewTermActivityAdoption, revisionInclude,
+} from "./term-activity-service";
 import type { RedesignDb, RedesignTx } from "./types";
 
 const DEMO_KEY = "generic-demo-v2";
@@ -247,6 +254,119 @@ async function scheduleDemoActivities(context: DemoTermContext, semester: DemoSe
   }
 }
 
+/** Records example history in a newly populated demo Term, inside the load transaction. */
+export async function recordDemoMeetingDelivery(
+  tx: RedesignTx,
+  { instructorId, termId, today }: { instructorId: string; termId: string; today: Date },
+) {
+  const pattern = await tx.termMeetingPattern.findFirst({
+    where: { termId },
+    orderBy: [{ startsOn: "asc" }, { id: "asc" }],
+    select: { timeZone: true },
+  });
+  const timeZone = pattern?.timeZone;
+  const loadDay = localDate(today, timeZone)!;
+  const include = {
+    activity: { select: { stableCode: true } },
+    activityTypeVersion: { select: { activityType: { select: { behaviorFamily: true } } } },
+    revisions: { orderBy: { revision: "desc" }, take: 1, select: { revision: true } },
+    plannedRevision: { include: {
+      meetingDetail: { select: {
+        calendarSlotId: true, startsAt: true, endsAt: true, status: true,
+        modality: true, overrideReason: true, overrideEvidence: true,
+        calendarSlot: { select: { termId: true } },
+      } },
+      topicActions: {
+        orderBy: revisionInclude.topicActions.orderBy,
+        include: { topicVersion: { select: { topic: { select: {
+          stableCode: true, courseId: true, course: { select: { instructorId: true } },
+        } } } } },
+      },
+      milestones: revisionInclude.milestones,
+    } },
+  } satisfies Prisma.TermActivityInclude;
+  const activities: Prisma.TermActivityGetPayload<{ include: typeof include }>[] = await tx.termActivity.findMany({
+    where: {
+      termId, archivedAt: null, deliveredRevisionId: null,
+      plannedRevision: { meetingDetail: { calendarSlotId: { not: null }, startsAt: { not: null } } },
+    },
+    include,
+  });
+
+  const eligible = activities.filter(activity => {
+    const meeting = activity.plannedRevision!.meetingDetail!;
+    return meeting.status !== "canceled" && localDate(meeting.startsAt, timeZone)! < loadDay;
+  });
+  if (!eligible.length) return;
+
+  await lockTermRow(tx, termId);
+  const term = await getOwnedTermForInstructor(tx, instructorId, termId);
+  if (term.status !== "active") {
+    throw new DomainInvariantError("Delivered revisions may only be created for active Terms");
+  }
+
+  const snapshots = eligible.map(activity => {
+    const planned = activity.plannedRevision!;
+    const { calendarSlot, ...meeting } = planned.meetingDetail!;
+    if (activity.activityTypeVersion.activityType.behaviorFamily !== "meeting") {
+      throw new DomainInvariantError("Revision detail family must match the Activity family");
+    }
+    if (calendarSlot?.termId !== term.id) throw new NotFoundError("Calendar slot not found");
+
+    // The module's synthesis still practices Execution State before its check.
+    const skippedPractice = activity.activity.stableCode === "ACT-LAB-01"
+      ? planned.topicActions.find(action => action.action === "practiced" && action.topicVersion.topic.stableCode === "TOPIC-01-03")
+      : undefined;
+    const topicActions = planned.topicActions.filter(action => action.id !== skippedPractice?.id);
+    for (const { topicVersion: { topic } } of topicActions) {
+      if (topic.course?.instructorId !== instructorId) throw new NotFoundError("Topic version not found");
+      assertSameCourse(term.courseId, topic.courseId, "Term Activity topic action");
+    }
+    return {
+      termActivityId: activity.id,
+      baseActivityVersionId: activity.plannedActivityVersionId,
+      revision: (activity.revisions[0]?.revision ?? 0) + 1,
+      title: planned.title,
+      summary: planned.summary,
+      createdByInstructorId: instructorId,
+      detail: { behaviorFamily: "meeting" as const, ...meeting },
+      changeReason: skippedPractice
+        ? "Notebook setup took longer than expected, so the Execution State practice did not fit."
+        : null,
+      topicActions,
+      milestones: planned.milestones,
+      inheritedMilestones: planned.milestones,
+    };
+  });
+
+  const conflictMessage = "The Term Activity changed while this edit was in progress";
+  try {
+    const revisions = await createRevisionSnapshots(tx, snapshots);
+    const updates = revisions.map((revision, index) => Prisma.sql`(
+      ${revision.termActivityId}::uuid, ${eligible[index].plannedRevisionId}::uuid,
+      ${revision.baseActivityVersionId}::uuid, ${revision.id}::uuid, ${snapshots[index].detail.status}::text
+    )`);
+    for (const batch of batches(updates)) {
+      const count = await tx.$executeRaw(Prisma.sql`
+        UPDATE term_activities AS target
+        SET delivered_revision_id = source.revision_id, lifecycle_state = source.lifecycle_state,
+            updated_at = ${new Date().toISOString()}::timestamptz AT TIME ZONE 'UTC'
+        FROM (VALUES ${Prisma.join(batch)}) AS source(id, expected_plan, base_version_id, revision_id, lifecycle_state)
+        WHERE target.id = source.id AND target.term_id = ${term.id}::uuid
+          AND target.planned_revision_id = source.expected_plan
+          AND target.planned_activity_version_id = source.base_version_id
+          AND target.delivered_revision_id IS NULL AND target.archived_at IS NULL
+      `);
+      if (count !== batch.length) throw new ConcurrencyConflictError(conflictMessage);
+    }
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
+      throw new ConcurrencyConflictError(conflictMessage);
+    }
+    throw error;
+  }
+}
+
 /**
  * Gives a demo Course the Terms that are current and next on `today`. A Term
  * that the Course already has, matched by code, is left as it is. Runs inside
@@ -254,7 +374,10 @@ async function scheduleDemoActivities(context: DemoTermContext, semester: DemoSe
  */
 export async function ensureDemoTerms(
   tx: RedesignTx,
-  input: { instructorId: string; courseId: string; institutionId: string; today: Date; requireEveryModule: boolean },
+  input: {
+    instructorId: string; courseId: string; institutionId: string; today: Date;
+    requireEveryModule: boolean; recordMeetingDelivery?: boolean;
+  },
 ): Promise<void> {
   const nestedDb: RedesignDb = { $transaction: async (fn) => fn(tx) };
   const context: DemoTermContext = {
@@ -268,7 +391,12 @@ export async function ensureDemoTerms(
   const currentTermId = await ensureDemoTerm(context, current, getSchedule);
   if (currentTermId) {
     await adoptDemoCourseContent(context, currentTermId, input.requireEveryModule);
-    if ((await getSchedule()).full) await scheduleDemoActivities(context, current, currentTermId, input.requireEveryModule);
+    if ((await getSchedule()).full) {
+      await scheduleDemoActivities(context, current, currentTermId, input.requireEveryModule);
+      if (input.recordMeetingDelivery) {
+        await recordDemoMeetingDelivery(tx, { instructorId: input.instructorId, termId: currentTermId, today: input.today });
+      }
+    }
   }
   await ensureDemoTerm(context, next, getSchedule);
 }
@@ -340,7 +468,9 @@ export async function loadDemoCourse(
       institutionId = institution.id;
     }
 
-    await ensureDemoTerms(tx, { instructorId, courseId, institutionId, today, requireEveryModule: !existing });
+    await ensureDemoTerms(tx, {
+      instructorId, courseId, institutionId, today, requireEveryModule: !existing, recordMeetingDelivery: true,
+    });
     return { courseId, created: !existing };
   }, { timeout: 300_000, maxWait: 30_000 });
 }

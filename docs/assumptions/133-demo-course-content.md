@@ -8,7 +8,14 @@
 - Checks typically open and close after a module's synthesis lecture. Each lab has a preparation exercise that opens three days before the meeting and is due Friday morning. Lab write-ups open the day before their Friday anchor and are due Friday. Project phases follow different lectures so their windows expand naturally around recess.
 - Effort ranges reflect the activity. Checks take 15–32 minutes, prep exercises 20–71, and write-ups or problem sets 50–130. The team brief takes 180–300 minutes, with separate reading and practice estimates. The final report takes 300–480 minutes.
 - The calendar includes the first Monday in September, November 11, the fourth Thursday in November, the third Monday in January, and the third Monday in February. Fall recess continues on the Friday and Saturday after the November holiday. Spring recess runs seven days from the second Monday in March. These rules supply recognizable interruptions across both terms. September and January holidays can precede the first class date.
-- The v2 Course uses a distinct Institution named `Demo Institution v2 (<instructor ID>)`. A fresh default seed uses the same content at its existing deterministic seed identity. An earlier default-seeded Course can still add Terms using its original meeting type and pattern.
+- Each instructor's in-app demo uses the Institution named `Demo Institution v2 (<instructorId>)`. Calendar writes depend on Institution membership, so the dedicated Institution keeps each instructor's demo calendars separate. Repeat loads match that stored name among the Course's Institution links. A repeat load adds no Terms if that link is absent. The default seed keeps its deterministic demo identity. An earlier default-seeded Course can still add Terms using its existing meeting type and pattern.
+- Institution labels call `displayInstitutionName` to show `Demo Institution` for the exact UUID-bearing demo pattern. The formatter preserves other names and applies at render time, so saved Institution names remain available for lookup.
+
+## Delivery history
+
+- The in-app loader records example delivery only while populating a newly created current Term. Design principle 9 protects an instructor's existing data. The synthetic delivery here is part of creating new demo data. Existing Terms and the default seed keep their existing delivery behavior.
+- The cutoff uses the zone of the first ordered Term meeting pattern, matching the Term workspace. A meeting on the load day remains planned even if its start time has passed. The rolling selection from [assumption 70](070-demo-data-carries-the-current-and-next-term.md) still advances to the upcoming Term between semesters. For a fixed Term, the same date cutoff includes every placed meeting once the Term has ended.
+- Delivery runs after placement and milestone dating so the delivered snapshot starts from the complete plan and the existing dating workflow sees the same anchors. The first lab, Notebook Setup Clinic, omits Execution State practice because setup ran long. The module's synthesis still practices that Topic before the check, preserving Topic order.
 
 ## Deliberate gaps
 
@@ -26,7 +33,16 @@
 
 The demo transaction creates its Term against an owned Course and published Academic Calendar version, then calls calendar preview and apply to build its slots. Holidays and recess produce expected blocked meeting dates. The current Term then goes through module and Activity adoption, meeting placement from the first class day, and milestone dating. Starting placement at the Term boundary makes the entire plan visible when loading mid-Term. New in-app imports fail if the generated calendar cannot fit their meetings. Existing Terms keep their prior plans and calendar versions.
 
-The database script measures the wall time of the first load, which populates a Spring Term. It counts Prisma query events during that transaction, including transaction statements.
+Demo delivery reads the plans and their highest revision numbers together. It locks the Term and checks ownership and active status once for the batch. Meeting family, calendar slot, and Topic action checks use the loaded relations. The batch uses the regular snapshot writer, including its milestone validation. Each Activity gets its own delivered revision with the original meeting time and slot.
+
+The pointer update checks that each Activity still has the planned revision and base Activity version used to build its snapshot, still belongs to the Term, and remains unarchived and undelivered. The update sets the delivered pointer and lifecycle state together. A changed row count or duplicate revision number raises a concurrency conflict and rolls back the load transaction.
+
+The database script measures wall time and Prisma query events, including transaction boundaries, for two fresh loads against local PostgreSQL. The January 15 fixture loads Spring 2027 before class begins. The December 1 fixture loads Fall 2026 late enough to record delivery for most meetings.
+
+| Load | With batching | Query budget |
+| --- | ---: | ---: |
+| Before classes | 1,789.2 ms, 346 queries | Fewer than 400 |
+| Late Term | 1,408.2 ms, 360 queries | Fewer than 600 |
 
 ### Database statement budget
 
@@ -64,9 +80,8 @@ each stage at its service boundary during both measurements.
 - Attach and number meetings in batches within each series. Series creation
   and counter locks still operate per distinct series. Demo effort estimates
   use a parameterized update per batch and detail table.
-- The database demo test enforces a budget of fewer than 400 statements. It
-  also checks that a partial pointer update rolls back both snapshots when two
-  Activities are being changed.
+- The database demo test checks that partial pointer updates roll back their
+  snapshots and pointer changes in milestone dating and demo delivery.
 
 The demo creates the Term row inside the load transaction with the published
 Academic Calendar version and the desired status. Standalone `createTerm`

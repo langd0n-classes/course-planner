@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useEffectEvent, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
+import { displayInstitutionName } from "@/lib/display-institution-name";
 import type {
   AcademicCalendarDto,
   ActivityTypeDto,
@@ -572,7 +573,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
           <div className="min-w-0">
             <h1 className="break-words text-3xl font-semibold tracking-tight text-slate-950">{course.number} · {course.title}</h1>
             {institutions.length > 0 ? <p className="mt-1 text-sm text-slate-600">
-              {institutions.map((institution) => institution.name).join(", ")}
+              {institutions.map((institution) => displayInstitutionName(institution.name)).join(", ")}
             </p> : null}
           </div>
           <div className="flex flex-wrap gap-2">
@@ -649,7 +650,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
                     >
                       {unlinkedInstitutions.map((institution) => (
                         <option key={institution.id} value={institution.id}>
-                          {institution.name}
+                          {displayInstitutionName(institution.name)}
                         </option>
                       ))}
                     </select>
@@ -767,7 +768,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
                   >
                     {institutions.map((institution) => (
                       <option key={institution.id} value={institution.id}>
-                        {institution.name}
+                        {displayInstitutionName(institution.name)}
                       </option>
                     ))}
                   </select>
