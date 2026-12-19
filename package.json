@@ -24,6 +24,7 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "e2e": "playwright test",
+    "e2e:acceptance": "npm run build && playwright test --config playwright.acceptance.config.ts",
     "test:seed": "tsx scripts/seed-integration.ts",
     "test:swap-exception-db": "SWAP_EXCEPTION_DB_TEST=1 vitest run scripts/swap-exception-placement-db.test.ts"
   },

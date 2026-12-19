@@ -54,6 +54,28 @@ npx vitest run src/domain/coverage-rules.test.ts
 - **API routes tested via integration** with the dev server and seed data
 - **TDD cadence**: Tests written first (or alongside) for domain logic
 
+## B.4 browser acceptance
+
+Use a disposable PostgreSQL database in a container, reachable on port 55432
+through the host network. These commands assume an existing `agent-postgres`
+container and a disposable `cp83` database. Run from the repository root.
+
+```bash
+podman run --rm --security-opt label=disable --network host -v "$PWD":/app -w /app \
+  -e DATABASE_URL=postgresql://agent:agent@127.0.0.1:55432/cp83 \
+  -e DATABASE_URL_UNPOOLED=postgresql://agent:agent@127.0.0.1:55432/cp83 \
+  -e AUTH_SECRET=local-acceptance -e AUTH_TRUST_HOST=true \
+  -e VERCEL_ENV=preview -e COURSE_PLANNER_PREVIEW_AUTH=true \
+  mcr.microsoft.com/playwright:v1.58.2-noble \
+  bash -c 'npm ci && npx prisma migrate deploy && npm run e2e:acceptance'
+```
+
+The suite builds once and uses ports 3083–3090 on loopback. Each task signs in
+with its own preview instructor and creates its fixtures in the browser.
+Reruns use fresh instructors and add data to the disposable database.
+Playwright reports the known defects as expected failures. An unexpected pass
+fails the run. Find Playwright results under `.debris/acceptance-results`.
+
 ## Future Testing
 
 - **E2E (Playwright)**: Smoke test for create term → add module → add session → add coverage → verify matrix
