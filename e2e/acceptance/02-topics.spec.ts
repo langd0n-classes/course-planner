@@ -23,14 +23,8 @@ test("create and revise Topics in the demo catalog using Tab to accept codes", a
     const created = page.waitForResponse((response) =>
       response.request().method() === "POST" && /\/api\/courses\/[^/]+\/topics$/.test(response.url()));
     await page.getByRole("button", { name: "Create topic", exact: true }).click();
-    const status = (await created).status();
-    expect([201, 500]).toContain(status);
-    createStatuses.push(status);
-    if (status === 500) {
-      await expect(page.getByText("Internal server error", { exact: true })).toBeVisible();
-      await page.reload();
-      await page.getByText("Browse topics", { exact: true }).click();
-    }
+    createStatuses.push((await created).status());
+    await expect(page.getByText("Internal server error", { exact: true })).toHaveCount(0);
     await expect(catalog.getByRole("link", { name: new RegExp(title) })).toBeVisible();
   }
   await expect(catalog.getByRole("link")).toHaveCount(67);
@@ -50,8 +44,5 @@ test("create and revise Topics in the demo catalog using Tab to accept codes", a
   await expect(code).toHaveValue("topic-sampling-frame-review");
   await expect(page.getByLabel("Topic description")).toHaveValue("Compare the sampling frame with the target population.");
 
-  // #150: Create topic commits the Topic, then returns 500. Reloading exposes
-  // the saved Topic and lets the instructor edit it.
-  test.fail(true, "New Topic creation shows Internal server error before the saved Topic appears on reload");
   expect(createStatuses).toEqual([201, 201, 201]);
 });
