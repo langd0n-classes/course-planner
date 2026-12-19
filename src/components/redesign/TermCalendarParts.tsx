@@ -50,6 +50,7 @@ type EntryProps = {
   entry: CalendarEntry;
   timeZone: string;
   compact?: boolean;
+  highlightedActivityIds: ReadonlySet<string>;
   learningModuleLabels: Map<string, string>;
   openItem: OpenCalendarItem;
   gapResolution?: (gap: CalendarGap) => { action: NoticeAction } | { reason: string };
@@ -57,7 +58,7 @@ type EntryProps = {
 };
 
 /** One calendar entry: a meeting button, a gap, a holiday, a cancellation, or a milestone marker. */
-export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabels, openItem, milestoneTitle, gapResolution }: EntryProps) {
+export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabels, openItem, milestoneTitle, gapResolution, highlightedActivityIds }: EntryProps) {
   if (entry.kind === "holiday") {
     return (
       <div className="rounded-lg border border-[#683a32]/30 bg-[#ffedea] px-2 py-1 text-xs text-[#4d251e]">
@@ -81,6 +82,8 @@ export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabe
       </div>
     );
   }
+  const highlighted = highlightedActivityIds.has(entry.activity.id);
+  const highlightLabel = highlighted ? "In highlighted module. " : "";
   if (entry.kind === "milestone") {
     const role = entry.role.replace("_", " ");
     const title = milestoneTitle(entry);
@@ -89,7 +92,8 @@ export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabe
     const context = [!label.includes(title) && title, !label.includes(date) && date].filter(Boolean);
     return (
       <button type="button" data-event-key={entry.key} data-event-activity-id={entry.activity.id}
-        aria-label={`${[label, ...context].join(", ")}. Open details.`} onClick={(event) => openItem(entry.activity.id, event.currentTarget)}
+        data-module-highlighted={highlighted ? "true" : undefined}
+        aria-label={`${[label, ...context].join(", ")}. ${highlightLabel}Open details.`} onClick={(event) => openItem(entry.activity.id, event.currentTarget)}
         className="flex w-full items-center gap-1 rounded px-1 text-left text-xs text-[#4d251e] hover:bg-[#ffedea]">
         <span aria-hidden="true" className="text-[#683a32]">◆</span>
         <span className="font-semibold capitalize">{role}</span>
@@ -104,8 +108,9 @@ export function CalendarEntryView({ entry, timeZone, compact, learningModuleLabe
       type="button"
       data-event-key={entry.key}
       data-event-activity-id={entry.activity.id}
+      data-module-highlighted={highlighted ? "true" : undefined}
       onClick={(event) => openItem(entry.activity.id, event.currentTarget)}
-      aria-label={`${meetingSeriesLabel(entry)}${entry.numberTentative ? " (tentative number)" : ""}, ${entry.title}, ${formatLongDate(entry.date)}, ${MEETING_STATE_LABEL[entry.state]}. Open details.`}
+      aria-label={`${meetingSeriesLabel(entry)}${entry.numberTentative ? " (tentative number)" : ""}, ${entry.title}, ${formatLongDate(entry.date)}, ${MEETING_STATE_LABEL[entry.state]}. ${highlightLabel}Open details.`}
       className={`block w-full rounded-lg border px-2 py-1.5 text-left text-xs transition-colors hover:border-[#00362a] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#00362a] ${style.box}`}
     >
       <span className="flex items-center justify-between gap-2">

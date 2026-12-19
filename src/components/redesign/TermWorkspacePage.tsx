@@ -39,7 +39,9 @@ import DeliveredRevisionEditor from "./DeliveredRevisionEditor";
 import ActionNotice from "./ActionNotice";
 import TermActivityEffortList from "./TermActivityEffortList";
 import ActiveTermDailyDriver from "./ActiveTermDailyDriver";
-import TermCalendar from "./TermCalendar";
+import TermCalendar, { type ModuleCalendarControls } from "./TermCalendar";
+import TermModuleSchedule from "./TermModuleSchedule";
+import { buildTermModuleDates } from "@/lib/term-module-dates";
 import { InstitutionTermSource } from "./InstitutionTermPicker";
 import { activityTypeKey, buildTermWorkspaceModel, meetingZoneResolver, summarizeTermPlanning, type CalendarGap } from "@/lib/term-calendar";
 import LifecycleConfirmPanel from "./LifecycleConfirmPanel";
@@ -108,6 +110,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const [versionsByLearningModuleId, setVersionsByLearningModuleId] = useState(
     new Map<Id, LearningModuleVersionDto[]>(),
   );
+  const moduleCalendarRef = useRef<ModuleCalendarControls>(null);
   const [moduleWorkspaces, setModuleWorkspaces] = useState<ModuleWorkspace[]>([]);
   const [calendarSlots, setCalendarSlots] = useState<Awaited<ReturnType<typeof redesignApi.listCalendarSlots>>>([]);
   const [teachingDaySwaps, setTeachingDaySwaps] = useState<CalendarSlotTeachingDaySwapDto[]>([]);
@@ -389,6 +392,9 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     calendarModel, termActivities, activityRevisions, availableTopicVersions,
     new Map([...topicVersionsById].map(([id, topic]) => [id, topic.topicId])),
   ), [calendarModel, termActivities, activityRevisions, availableTopicVersions, topicVersionsById]);
+  const moduleDates = useMemo(() => buildTermModuleDates(
+    calendarModel, termActivities, activityRevisions, availableTopicVersions, topicVersionsById,
+  ), [calendarModel, termActivities, activityRevisions, availableTopicVersions, topicVersionsById]);
   const undatedMeetings = calendarModel.undatedMeetings;
   const datingActivity = termActivities.find(({ id }) => id === datingActivityId);
   const datingRevision = datingActivity && effectiveRevision(activityRevisions[datingActivity.id]);
@@ -585,6 +591,13 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     <div className="space-y-8">
       <p role="status" aria-label="Milestone dating result" aria-live="polite" tabIndex={-1} ref={datingStatusRef}>{datingAnnouncement}</p>
       <TermCalendar
+        moduleControlsRef={moduleCalendarRef}
+        onReturnToModule={(id) => {
+          const summaryId = `term-module-${id}`;
+          const disclosure = document.getElementById(summaryId)?.closest("details");
+          if (disclosure) disclosure.open = true;
+          focusPanel(summaryId);
+        }}
         term={term}
         course={course}
         siblingTerms={siblingTerms}
@@ -847,6 +860,10 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         {moduleWorkspaces.length > 0 ? (
           <div className="divide-y divide-slate-200">
             {moduleWorkspaces.map((workspace) => {
+              const moduleId = workspace.termLearningModule.id;
+              const schedule = moduleDates.get(moduleId);
+              const firstDate = schedule?.dated[0]?.date;
+              const lastDate = schedule?.dated.at(-1)?.date;
               const isEditing = editingTermLearningModuleId === workspace.termLearningModule.id;
               const effectiveDeliveredVersion = workspace.deliveredVersion ?? workspace.plannedVersion;
               const moduleCurrentVersion =
@@ -855,46 +872,88 @@ export default function TermWorkspacePage({ termId, step }: Props) {
               return (
                 <article key={workspace.termLearningModule.id} className="py-2">
                   <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-                    <details className="min-w-0 flex-1 text-sm">
-                      <summary className="cursor-pointer">
+                    <details className="min-w-0 flex-1 break-words text-sm">
+                      <summary id={`term-module-${moduleId}`} className="cursor-pointer scroll-mt-4">
                         <span className="font-semibold text-slate-900">{workspace.plannedVersion.title}</span>
-                        <span className="ml-2 text-xs text-slate-600">
+                        <span data-module-dates className="ml-2 text-xs text-slate-600">
+                          {firstDate ? formatShortDate(firstDate) : "No dates"}
+                          {lastDate && lastDate !== firstDate ? ` – ${formatShortDate(lastDate)}` : ""}
+                        </span>
+                        {workspace.diff.topicChanges.length > 0 ? (
+                          <span className="ml-2 text-xs font-medium text-[#1e4d40]">Changed from plan</span>
+                        ) : null}
+                      </summary>
+                      {schedule ? <TermModuleSchedule schedule={schedule} closed={term.status === "closed"}
+                        onOpen={(id, trigger) => moduleCalendarRef.current?.openItem(id, trigger)}
+                        onDate={(id, meeting) => meeting ? openPlacement(undefined, id) : openDating(id)}
+                        onShowCalendar={(date) => moduleCalendarRef.current?.showModule(moduleId, date)} />
+                        : <p className="mt-2 text-slate-600">No activities adopted.</p>}
+                      <details className="mt-3">
+                        <summary className="cursor-pointer font-medium">Planned vs. delivered</summary>
+                        <p className="mt-2 text-xs text-slate-600">
                           Sequence {workspace.termLearningModule.sequence} · planned rev. {workspace.plannedVersion.revision}
                           {workspace.deliveredVersion ? ` · delivered rev. ${workspace.deliveredVersion.revision}` : ""}
                           {moduleCurrentVersion && moduleCurrentVersion.id !== workspace.plannedVersion.id
                             ? ` · course rev. ${moduleCurrentVersion.revision}` : ""}
-                        </span>
-                      </summary>
-                      {workspace.termLearningModule.notes ? <p className="mt-2 text-slate-600">{workspace.termLearningModule.notes}</p> : null}
-                      <div className="mt-2 grid gap-3 xl:grid-cols-2">
-                    <div className="rounded-xl bg-slate-50 p-4">
-                      <p className="mb-2 text-sm font-medium text-slate-700">Planned snapshot</p>
-                      {workspace.plannedVersion.learningObjectives.length > 0 ? (
-                        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
-                          {workspace.plannedVersion.learningObjectives.map((objective) => (
-                            <li key={objective}>{objective}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
-                      )}
-                    </div>
+                        </p>
+                        {workspace.termLearningModule.notes ? <p className="mt-2 text-slate-600">{workspace.termLearningModule.notes}</p> : null}
+                        <div className="mt-2 grid gap-3 xl:grid-cols-2">
+                          <div className="rounded-xl bg-slate-50 p-4">
+                            <p className="mb-2 text-sm font-medium text-slate-700">Planned snapshot</p>
+                            {workspace.plannedVersion.learningObjectives.length > 0 ? (
+                              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                                {workspace.plannedVersion.learningObjectives.map((objective) => (
+                                  <li key={objective}>{objective}</li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
+                            )}
+                          </div>
 
-                    {workspace.deliveredVersion ? <div className="rounded-xl bg-slate-50 p-4">
-                      <p className="mb-2 text-sm font-medium text-slate-700">
-                        {term.status === "closed" ? "Delivered snapshot" : "Current delivery snapshot"}
-                      </p>
-                      {effectiveDeliveredVersion.learningObjectives.length > 0 ? (
-                        <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
-                          {effectiveDeliveredVersion.learningObjectives.map((objective) => (
-                            <li key={objective}>{objective}</li>
-                          ))}
-                        </ul>
-                      ) : (
-                        <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
-                      )}
-                    </div> : null}
-                      </div>
+                          {workspace.deliveredVersion ? <div className="rounded-xl bg-slate-50 p-4">
+                            <p className="mb-2 text-sm font-medium text-slate-700">
+                              {term.status === "closed" ? "Delivered snapshot" : "Current delivery snapshot"}
+                            </p>
+                            {effectiveDeliveredVersion.learningObjectives.length > 0 ? (
+                              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-700">
+                                {effectiveDeliveredVersion.learningObjectives.map((objective) => (
+                                  <li key={objective}>{objective}</li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="text-sm text-slate-400 italic">No learning objectives recorded.</p>
+                            )}
+                          </div> : null}
+                        </div>
+                        {workspace.diff.topicChanges.length > 0 ? (
+                          <div className="mt-4 rounded-xl border border-slate-200 p-4">
+                            <p className="text-sm font-medium text-slate-900">Planned vs. delivered diff</p>
+                            <div className="mt-2 space-y-1.5">
+                              {workspace.diff.topicChanges.map((change) => (
+                                <div key={`${change.kind}-${change.topicId}`} className="rounded-lg bg-slate-50 px-3 py-2 text-sm">
+                                  {change.topicId === "__module_objectives__" ? (
+                                    <p className="text-slate-700">Learning objectives changed during delivery.</p>
+                                  ) : (
+                                    <p className="text-slate-700">
+                                      <span className="font-medium text-slate-900">
+                                        {topicVersionsById.get(change.deliveredTopicVersionId ?? change.plannedTopicVersionId ?? "")?.title ?? "Topic"}
+                                      </span>{" "}
+                                      {change.kind === "added"
+                                        ? `added at delivered position ${change.deliveredSequence}.`
+                                        : change.kind === "removed"
+                                          ? `removed from planned position ${change.plannedSequence}.`
+                                          : change.kind === "reordered"
+                                            ? `moved from position ${change.plannedSequence} to ${change.deliveredSequence}.`
+                                            : "changed."}
+                                    </p>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                      </details>
                     </details>
                     {term.status === "active" ? (
                       <button
@@ -914,34 +973,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
                       </span>
                     ) : null}
                   </div>
-
-                  {workspace.diff.topicChanges.length > 0 ? (
-                    <div className="mt-4 rounded-xl border border-slate-200 p-4">
-                      <p className="text-sm font-medium text-slate-900">Planned vs. delivered diff</p>
-                      <div className="mt-2 space-y-1.5">
-                        {workspace.diff.topicChanges.map((change) => (
-                          <div key={`${change.kind}-${change.topicId}`} className="rounded-lg bg-slate-50 px-3 py-2 text-sm">
-                            {change.topicId === "__module_objectives__" ? (
-                              <p className="text-slate-700">Learning objectives changed during delivery.</p>
-                            ) : (
-                              <p className="text-slate-700">
-                                <span className="font-medium text-slate-900">
-                                  {topicVersionsById.get(change.deliveredTopicVersionId ?? change.plannedTopicVersionId ?? "")?.title ?? "Topic"}
-                                </span>{" "}
-                                {change.kind === "added"
-                                  ? `added at delivered position ${change.deliveredSequence}.`
-                                  : change.kind === "removed"
-                                    ? `removed from planned position ${change.plannedSequence}.`
-                                    : change.kind === "reordered"
-                                      ? `moved from position ${change.plannedSequence} to ${change.deliveredSequence}.`
-                                      : "changed."}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  ) : null}
 
                   {term.status === "active" && isEditing ? (
                     <div className="mt-5">
