@@ -1,6 +1,6 @@
 # Course Planner
 
-An open-source web application for course planning, skill coverage tracking, and assessment management. Built for higher education instructors teaching technical courses.
+An open-source web application for creating and running courses: course planning, topic coverage tracking, and assessment management. Built for higher education instructors. It integrates with the LMS tools where grading happens, such as Blackboard and Canvas.
 
 ## Quick Start
 
