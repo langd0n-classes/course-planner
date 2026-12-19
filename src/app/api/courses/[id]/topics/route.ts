@@ -64,7 +64,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       },
     });
     return created({
-      topic: toTopicDto(createdTopic.topic),
+      topic: toTopicDto(createdTopic),
       currentVersion: toTopicVersionDto(createdTopic.currentVersion),
     } satisfies CreateTopicResponse);
   } catch (error) {
