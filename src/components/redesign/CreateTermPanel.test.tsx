@@ -357,7 +357,7 @@ describe("CreateTermPanel", () => {
     render(<CreateTermPanel courseId="course-1" institutions={[]} calendars={[]} onTermCreated={onTermCreated} onResolveMissingInstitution={resolveInstitution} />);
     expect(screen.getByRole("status")).toHaveTextContent(/link an institution/i);
     expect(screen.getByRole("button", { name: "Preview term" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Link institution to create a term" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link an institution to create a term" }));
     expect(resolveInstitution).toHaveBeenCalledOnce();
   });
 

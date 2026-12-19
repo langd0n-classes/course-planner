@@ -311,6 +311,7 @@ export type UpsertActivityTypeVersionRequest = {
   publish?: boolean;
 };
 export type CreateActivityTypeRequest = {
+  courseId?: Id;
   behaviorFamily: ActivityBehaviorFamily;
   createdByInstructorId: Id;
   version: UpsertActivityTypeVersionRequest;
@@ -554,6 +555,15 @@ export type CreateActivityRequest = {
 };
 export type ListActivitiesResponse = { activities: ActivityDto[] };
 export type CreateActivityResponse = { activity: ActivityDto; currentVersion: ActivityVersionDto };
+export type CourseActivityBoardResponse = {
+  activities: Array<GetActivityResponse & {
+    topicActions: ActivityVersionTopicActionWithSiblingsDto[];
+    learningModuleScopes: ActivityVersionLearningModuleScopeDto[];
+  }>;
+  effortSizes: CourseEffortSizeDto[];
+  topicIdsByVersionId: Record<Id, Id>;
+};
+
 export type GetActivityResponse = { activity: ActivityDto; currentVersion: ActivityVersionDto | null };
 export type UpdateActivityRequest = { stableCode?: string; archivedAt?: IsoDateTime | null };
 export type UpdateActivityResponse = { activity: ActivityDto; currentVersion: ActivityVersionDto | null };

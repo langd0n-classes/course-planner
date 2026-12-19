@@ -55,6 +55,13 @@ beforeEach(() => vi.clearAllMocks());
 afterEach(() => setMockBackend(null));
 
 describe("EditCalendarPanel", () => {
+  it("links to meeting Activity Type creation when the Course has no meeting types", async () => {
+    backend({ listActivityTypes: async () => [] });
+    render(<EditCalendarPanel term={{ ...term, meetingPatterns: [] }} onApplied={vi.fn()} />);
+    const link = await screen.findByRole("link", { name: "Add a meeting Activity Type" });
+    expect(link).toHaveAttribute("href", "/courses/course-1#new-activity-type");
+  });
+
   it("opens with the stored patterns and offers a type without a pattern", async () => {
     backend();
     await open();

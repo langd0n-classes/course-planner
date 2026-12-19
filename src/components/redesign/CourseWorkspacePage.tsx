@@ -17,7 +17,7 @@ import type {
 } from "@/lib/redesign-contract";
 import { planActivityMove, suggestTopicStableCode } from "@/lib/redesign-workspace";
 import CreateTermPanel from "./CreateTermPanel";
-import GapNotice from "./GapNotice";
+import ActionNotice from "./ActionNotice";
 import LifecycleBadge from "./LifecycleBadge";
 import RevisionHistoryPanel from "./RevisionHistoryPanel";
 import TopicBrowser from "./TopicBrowser";
@@ -110,6 +110,9 @@ export function meetingTypeOptions(
 }
 
 export default function CourseWorkspacePage({ courseId }: Props) {
+  const [showEffortSettings, setShowEffortSettings] = useState(false);
+  const [showCreateTerm, setShowCreateTerm] = useState(false);
+  const [courseEdit, setCourseEdit] = useState<{ title: string; number: string; description: string; saving: boolean; error?: string } | null>(null);
   const [effortSettingsRevision, setEffortSettingsRevision] = useState(0);
   const [showTopicBrowser, setShowTopicBrowser] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -195,14 +198,15 @@ export default function CourseWorkspacePage({ courseId }: Props) {
 
       const nextCurrentTopicVersions = new Map<Id, TopicVersionDto | null>();
       const neededTopicVersionIds = new Set<Id>();
+      const nextTopicVersionsById = new Map<Id, TopicVersionDto>();
       for (const detail of topicDetails) {
         nextCurrentTopicVersions.set(detail.topic.id, detail.currentVersion);
-        if (detail.currentVersion) neededTopicVersionIds.add(detail.currentVersion.id);
+        if (detail.currentVersion) nextTopicVersionsById.set(detail.currentVersion.id, detail.currentVersion);
       }
       for (const versions of nextVersionsByLmId.values()) {
         for (const version of versions) {
           for (const topic of version.topics) {
-            neededTopicVersionIds.add(topic.topicVersionId);
+            if (!nextTopicVersionsById.has(topic.topicVersionId)) neededTopicVersionIds.add(topic.topicVersionId);
           }
         }
       }
@@ -210,7 +214,6 @@ export default function CourseWorkspacePage({ courseId }: Props) {
       const loadedTopicVersions = await Promise.all(
         [...neededTopicVersionIds].map((id) => redesignApi.getTopicVersion(id)),
       );
-      const nextTopicVersionsById = new Map<Id, TopicVersionDto>();
       for (const topicVersion of loadedTopicVersions) {
         nextTopicVersionsById.set(topicVersion.id, topicVersion);
       }
@@ -244,11 +247,14 @@ export default function CourseWorkspacePage({ courseId }: Props) {
     }
   }
 
-  const loadFromEffect = useEffectEvent(loadWorkspace);
+  const loadFromEffect = useEffectEvent(() => {
+    if (window.location.hash === "#topics") setShowTopicBrowser(true);
+    if (window.location.hash === "#new-activity-type") openActivityTypeForm();
+    void loadWorkspace();
+  });
 
   useEffect(() => {
-    if (window.location.hash === "#topics") setShowTopicBrowser(true);
-    void loadFromEffect();
+    loadFromEffect();
   }, [courseId]);
 
   async function handleSaveLearningModule(input: UpsertLearningModuleVersionRequest) {
@@ -426,6 +432,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
     setCreateActivityTypeState({ ...createActivityTypeState, submitting: true, error: null });
     try {
       await redesignApi.createActivityType({
+        courseId,
         behaviorFamily: createActivityTypeState.behaviorFamily,
         version: {
           label: createActivityTypeState.label,
@@ -434,7 +441,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
         },
       });
       setCreateActivityTypeState({ open: false });
-      await loadWorkspace();
+      await loadWorkspace(false);
     } catch (err) {
       setCreateActivityTypeState({
         ...createActivityTypeState,
@@ -454,6 +461,10 @@ export default function CourseWorkspacePage({ courseId }: Props) {
   const needsCalendar = institutions.length > 0 && calendars.length === 0;
 
   function openInstitutionSetup() {
+    if (linkInstForm.open || institutionForm.open) {
+      document.getElementById(linkInstForm.open ? "link-institution-picker" : "new-institution-name")?.focus();
+      return;
+    }
     if (unlinkedInstitutions.length > 0) {
       setLinkInstForm({
         open: true,
@@ -467,17 +478,65 @@ export default function CourseWorkspacePage({ courseId }: Props) {
     setInstitutionForm({ open: true, name: "", shortName: "", submitting: false, error: null });
   }
 
-  function openCalendarSetup() {
-    if (institutions.length === 0) return;
+  function openCalendarSetup(institutionId = institutions[0]?.id) {
+    if (!institutionId) return;
+    if (calendarForm.open) {
+      document.getElementById("new-calendar-name")?.focus();
+      return;
+    }
     setCalendarForm({
       open: true,
-      institutionId: institutions[0]!.id,
+      institutionId,
       name: "",
       academicYear: "",
       sourceUri: "",
       submitting: false,
       error: null,
     });
+  }
+
+  function openCourseEdit() {
+    if (!course) return;
+    if (courseEdit) {
+      document.getElementById("course-title-input")?.focus();
+      return;
+    }
+    setCourseEdit({ title: course.title, number: course.number, description: course.description ?? "", saving: false });
+  }
+
+  async function saveCourseEdit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!course || !courseEdit || courseEdit.saving) return;
+    const title = courseEdit.title.trim();
+    const number = courseEdit.number.trim();
+    if (!title || !number) return;
+    setCourseEdit({ ...courseEdit, saving: true, error: undefined });
+    try {
+      setCourse(await redesignApi.updateCourse(courseId, {
+        title, number, description: courseEdit.description.trim() || null,
+        numberIsPlaceholder: course.numberIsPlaceholder && number === course.number,
+        titleIsPlaceholder: course.titleIsPlaceholder && title === course.title,
+      }));
+      setCourseEdit(null);
+    } catch (error) {
+      setCourseEdit({ ...courseEdit, saving: false, error: error instanceof Error ? error.message : "Unable to save Course details." });
+    }
+  }
+
+  function openModuleForm() {
+    if (createLmState.open) document.getElementById("new-module-code")?.focus();
+    else setCreateLmState({ open: true, stableCode: "", title: "", description: "", objectives: "", submitting: false, error: null });
+  }
+
+  function openTopicForm() {
+    setShowTopicBrowser(true);
+    if (createTopicState.open) document.getElementById("new-topic-title")?.focus();
+    else setCreateTopicState({ open: true, stableCode: "", title: "", category: "", codeOverridden: false, submitting: false, error: null });
+  }
+
+  function openActivityTypeForm() {
+    if (createActivityTypeState.open) document.getElementById("new-activity-type-label")?.focus();
+    else setCreateActivityTypeState({ open: true, label: "", behaviorFamily: "meeting", description: "", submitting: false, error: null });
   }
 
   if (loading) {
@@ -506,76 +565,55 @@ export default function CourseWorkspacePage({ courseId }: Props) {
   }
 
   return (
-    <div className="space-y-8">
-      <section className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm">
-        <Link href="/" className="text-sm font-medium text-sky-700 hover:text-sky-800">
-          ← Courses
-        </Link>
-        <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <p className="text-sm font-medium uppercase tracking-wide text-slate-500">{course.shortId}</p>
-            <h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">
-              {course.number} · {course.title}
-            </h1>
-            {course.description ? (
-              <p className="mt-2 max-w-3xl text-base text-slate-600">{course.description}</p>
-            ) : (
-              <p className="mt-2 text-base text-slate-400 italic">No course description.</p>
-            )}
+    <div className="space-y-5">
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <Link href="/" className="text-sm font-medium text-sky-700 hover:text-sky-800">← Courses</Link>
+        <div className="mt-2 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h1 className="break-words text-3xl font-semibold tracking-tight text-slate-950">{course.number} · {course.title}</h1>
+            {institutions.length > 0 ? <p className="mt-1 text-sm text-slate-600">
+              {institutions.map((institution) => institution.name).join(", ")}
+            </p> : null}
           </div>
-          {course.numberIsPlaceholder ? (
-            <span className="rounded-full bg-amber-100 px-2 py-1 text-xs font-medium text-amber-800">
-              Placeholder number
-            </span>
-          ) : null}
-        </div>
-        <div className="mt-4 flex flex-wrap gap-2">
-          {institutions.map((institution) => (
-            <span
-              key={institution.id}
-              className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700"
-            >
-              {institution.shortName ?? institution.name}
-            </span>
-          ))}
-          {institutions.length === 0 ? (
-            <span className="text-xs text-slate-400">No institution linked yet</span>
-          ) : null}
-        </div>
-
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <div className="rounded-2xl bg-slate-50 px-4 py-3">
-            <p className="text-xs uppercase tracking-wide text-slate-500">Learning modules</p>
-            <p className="mt-1 text-xl font-semibold text-slate-900">{learningModules.length}</p>
-          </div>
-          <div className="rounded-2xl bg-slate-50 px-4 py-3">
-            <p className="text-xs uppercase tracking-wide text-slate-500">Total topics</p>
-            <p className="mt-1 text-xl font-semibold text-slate-900">{topics.length}</p>
-          </div>
-          <div className="rounded-2xl bg-slate-50 px-4 py-3">
-            <p className="text-xs uppercase tracking-wide text-slate-500">Terms</p>
-            <p className="mt-1 text-xl font-semibold text-slate-900">{terms.length}</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" onClick={openCourseEdit} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">Edit course details</button>
+            <button type="button" aria-expanded={showEffortSettings} aria-controls="course-effort-settings" onClick={() => setShowEffortSettings((current) => !current)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">Student effort settings</button>
           </div>
         </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {course.numberIsPlaceholder ? <ActionNotice action={{ label: "Placeholder number", onClick: openCourseEdit }} /> : null}
+          {course.description ? <p className="max-w-prose text-sm text-slate-600">{course.description}</p>
+            : <ActionNotice action={{ label: "No course description.", onClick: openCourseEdit }} />}
+        </div>
+        {courseEdit ? <form onSubmit={saveCourseEdit} className="mt-4 grid max-w-2xl gap-3 sm:grid-cols-2">
+          <label className="text-sm">Course title
+            <input id="course-title-input" ref={focusOnMount} required value={courseEdit.title} onChange={(event) => setCourseEdit({ ...courseEdit, title: event.target.value })} disabled={courseEdit.saving} className="mt-1 block w-full rounded-lg border border-slate-300 p-2" />
+          </label>
+          <label className="text-sm">Course number
+            <input required value={courseEdit.number} onChange={(event) => setCourseEdit({ ...courseEdit, number: event.target.value })} disabled={courseEdit.saving} className="mt-1 block w-full rounded-lg border border-slate-300 p-2" />
+          </label>
+          <label className="text-sm sm:col-span-2">Course description
+            <textarea rows={3} value={courseEdit.description} onChange={(event) => setCourseEdit({ ...courseEdit, description: event.target.value })} disabled={courseEdit.saving} className="mt-1 block w-full rounded-lg border border-slate-300 p-2" />
+          </label>
+          {courseEdit.error ? <p role="alert" className="text-sm text-rose-700 sm:col-span-2">{courseEdit.error}</p> : null}
+          <div className="flex flex-wrap gap-2 sm:col-span-2">
+            <button type="submit" disabled={courseEdit.saving || !courseEdit.title.trim() || !courseEdit.number.trim()} className="rounded-lg bg-slate-900 px-3 py-2 text-sm text-white disabled:bg-slate-400">
+              {courseEdit.saving ? "Saving…" : "Save course details"}
+            </button>
+            <button type="button" disabled={courseEdit.saving} onClick={() => setCourseEdit(null)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm">Cancel</button>
+          </div>
+        </form> : null}
       </section>
-
-      <CourseEffortSettings courseId={course.id} onChanged={() => setEffortSettingsRevision((value) => value + 1)} />
-
-      <ActivityBoard
-        effortSettingsRevision={effortSettingsRevision}
-        courseId={courseId}
-        learningModules={learningModules}
-        currentVersionsByLearningModuleId={currentVersionsByLearningModuleId}
-        topics={topics}
-        currentVersionsByTopicId={currentVersionsByTopicId}
-        onMove={handleMoveActivity}
-      />
+      {showEffortSettings ? <div id="course-effort-settings">
+        <CourseEffortSettings courseId={course.id} onChanged={() => setEffortSettingsRevision((value) => value + 1)} />
+      </div> : null}
 
       {needsInstitution ? (
         <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6">
+          <p className="text-sm font-medium text-amber-800">Next step</p>
           <h2 className="text-lg font-semibold text-slate-900">Link an institution</h2>
           <p className="mt-1 text-sm text-slate-600">
-            A term requires an institution and an academic calendar. Link one to this course to unlock term creation.
+            Terms use dates from the institution’s academic calendar.
           </p>
 
           {unlinkedInstitutions.length > 0 ? (
@@ -600,6 +638,8 @@ export default function CourseWorkspacePage({ courseId }: Props) {
                   <label className="text-sm text-slate-700">
                     <span className="mb-1 block font-medium">Institution</span>
                     <select
+                      id="link-institution-picker"
+                      ref={focusOnMount}
                       value={linkInstForm.selectedId}
                       onChange={(event) =>
                         setLinkInstForm({ ...linkInstForm, selectedId: event.target.value })
@@ -609,7 +649,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
                     >
                       {unlinkedInstitutions.map((institution) => (
                         <option key={institution.id} value={institution.id}>
-                          {institution.shortName ?? institution.name}
+                          {institution.name}
                         </option>
                       ))}
                     </select>
@@ -650,6 +690,8 @@ export default function CourseWorkspacePage({ courseId }: Props) {
               <label className="text-sm text-slate-700">
                 <span className="mb-1 block font-medium">Institution name</span>
                 <input
+                  id="new-institution-name"
+                  ref={focusOnMount}
                   value={institutionForm.name}
                   onChange={(event) =>
                     setInstitutionForm({ ...institutionForm, name: event.target.value })
@@ -696,18 +738,16 @@ export default function CourseWorkspacePage({ courseId }: Props) {
         </section>
       ) : null}
 
-      {needsCalendar ? (
+      {needsCalendar || calendarForm.open ? (
         <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6">
+          <p className="text-sm font-medium text-amber-800">Next step</p>
           <h2 className="text-lg font-semibold text-slate-900">Add an academic calendar</h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Each term uses an academic calendar from its institution. Create one for{" "}
-            {institutions.map((institution) => institution.shortName ?? institution.name).join(", ")}.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">Term dates come from the institution’s academic calendar.</p>
 
           {!calendarForm.open ? (
             <button
               type="button"
-              onClick={openCalendarSetup}
+              onClick={() => openCalendarSetup()}
               className="mt-4 rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white"
             >
               Create academic calendar
@@ -727,7 +767,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
                   >
                     {institutions.map((institution) => (
                       <option key={institution.id} value={institution.id}>
-                        {institution.shortName ?? institution.name}
+                        {institution.name}
                       </option>
                     ))}
                   </select>
@@ -736,6 +776,8 @@ export default function CourseWorkspacePage({ courseId }: Props) {
               <label className="text-sm text-slate-700">
                 <span className="mb-1 block font-medium">Calendar name</span>
                 <input
+                  id="new-calendar-name"
+                  ref={focusOnMount}
                   value={calendarForm.name}
                   onChange={(event) => setCalendarForm({ ...calendarForm, name: event.target.value })}
                   placeholder="AY 2026–27"
@@ -792,66 +834,51 @@ export default function CourseWorkspacePage({ courseId }: Props) {
         </section>
       ) : null}
 
-      <section className="grid gap-6 xl:grid-cols-[minmax(0,1.05fr)_minmax(21rem,0.95fr)]">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-semibold text-slate-900">Terms</h2>
-              <p className="mt-1 text-sm text-slate-600">
-                Each term is a dated run of this course. Terms must name an institution and shared academic calendar.
-              </p>
-            </div>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-700">
-              {terms.length} term{terms.length === 1 ? "" : "s"}
-            </span>
-          </div>
-
-          <div className="mt-5 grid gap-3">
-            {[...activeTerms, ...plannedTerms, ...closedTerms].map((term) => (
-              <Link
-                key={term.id}
-                href={`/terms/${term.id}`}
-                className="block rounded-2xl border border-slate-200 px-4 py-3 hover:border-slate-300 hover:bg-slate-50"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <p className="font-medium text-slate-900">{term.name}</p>
-                    <p className="mt-0.5 text-sm text-slate-600">
-                      {term.code} · {term.startDate} – {term.endDate}
-                    </p>
-                  </div>
-                  <LifecycleBadge status={term.status} />
-                </div>
-                <p className="mt-1.5 text-xs text-slate-500">
-                  {term.status === "closed"
-                    ? "Historical term: delivered snapshot is read-only."
-                    : term.status === "active"
-                      ? "Active term: delivered edits create immutable revisions."
-                      : "Planned term: activate when delivery begins."}
-                </p>
-              </Link>
-            ))}
-            {terms.length === 0 ? (
-              <GapNotice title="No terms yet.">
-                {needsInstitution
-                  ? "Link an institution first, then create the first term."
-                  : needsCalendar
-                    ? "Create an academic calendar first, then create the first term."
-                    : "Create the first term from this workspace."}
-              </GapNotice>
-            ) : null}
-          </div>
+      <section aria-labelledby="course-terms-heading" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="course-terms-heading" className="text-lg font-semibold text-slate-900">Terms</h2>
+          {terms.length > 0 && !needsInstitution && !needsCalendar ? <button type="button"
+            aria-expanded={showCreateTerm} onClick={() => setShowCreateTerm((current) => !current)}
+            className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">
+            {showCreateTerm ? "Close term form" : "Create term"}
+          </button> : null}
         </div>
-
-        <CreateTermPanel
-          courseId={courseId}
-          institutions={institutions}
-          calendars={calendars}
-          meetingTypes={meetingTypeOptions(activityTypes, activityTypeVersionsById, enabledTypeVersionIds)}
-          onTermCreated={loadWorkspace}
-          onResolveMissingInstitution={openInstitutionSetup}
-          onResolveMissingCalendar={openCalendarSetup}
-        />
+        {terms.length > 0 ? <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {[...activeTerms, ...plannedTerms, ...closedTerms].map((term) => (
+            <article key={term.id} className="min-w-0 rounded-xl border border-slate-200 px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <Link href={`/terms/${term.id}`} className="font-medium text-sky-800 underline">{term.name}</Link>
+                <LifecycleBadge status={term.status} />
+              </div>
+              <p className="mt-1 text-sm text-slate-600">{term.code} · {term.startDate} – {term.endDate}</p>
+              {term.status === "planned" ? <div className="mt-2"><ActionNotice action={{
+                label: "Planned term: activate when delivery begins.", href: `/terms/${term.id}`,
+              }} /></div> : null}
+            </article>
+          ))}
+        </div> : <div className="mt-3">
+          {needsInstitution ? <ActionNotice title="No terms yet." action={{
+            label: "Link an institution first, then create the first term.", onClick: openInstitutionSetup,
+          }} /> : needsCalendar ? <ActionNotice title="No terms yet." action={{
+            label: "Create an academic calendar first, then create the first term.", onClick: () => openCalendarSetup(),
+          }} /> : <ActionNotice title="Next step" action={{
+            label: showCreateTerm ? "Close term form" : "Create first term",
+            onClick: () => setShowCreateTerm((current) => !current), expanded: showCreateTerm,
+          }} />}
+        </div>}
+        {showCreateTerm && !needsInstitution && !needsCalendar ? <div className="mt-3">
+          <CreateTermPanel
+            courseId={courseId}
+            institutions={institutions}
+            calendars={calendars}
+            meetingTypes={meetingTypeOptions(activityTypes, activityTypeVersionsById, enabledTypeVersionIds)}
+            focusOnOpen
+            onTermCreated={() => { setShowCreateTerm(false); void loadWorkspace(); }}
+            onResolveMissingInstitution={openInstitutionSetup}
+            onResolveMissingCalendar={openCalendarSetup}
+            onAddMeetingType={openActivityTypeForm}
+          />
+        </div> : null}
       </section>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -865,17 +892,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
           {!createLmState.open ? (
             <button
               type="button"
-              onClick={() =>
-                setCreateLmState({
-                  open: true,
-                  stableCode: "",
-                  title: "",
-                  description: "",
-                  objectives: "",
-                  submitting: false,
-                  error: null,
-                })
-              }
+              onClick={openModuleForm}
               className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700"
             >
               New module
@@ -888,6 +905,8 @@ export default function CourseWorkspacePage({ courseId }: Props) {
             <label className="text-sm text-slate-700">
               <span className="mb-1 block font-medium">Stable code</span>
               <input
+                id="new-module-code"
+                ref={focusOnMount}
                 value={createLmState.stableCode}
                 onChange={(event) =>
                   setCreateLmState({ ...createLmState, stableCode: event.target.value })
@@ -959,9 +978,9 @@ export default function CourseWorkspacePage({ courseId }: Props) {
 
         {learningModules.length === 0 && !createLmState.open ? (
           <div className="mt-4">
-            <GapNotice title="No learning modules yet.">
-              Create modules to organize learning activities before building terms.
-            </GapNotice>
+            <ActionNotice title="No learning modules yet." action={{
+              label: "Create a module to organize learning activities", onClick: openModuleForm,
+            }} />
           </div>
         ) : null}
 
@@ -1003,6 +1022,16 @@ export default function CourseWorkspacePage({ courseId }: Props) {
         />
       ) : null}
 
+      <ActivityBoard
+        effortSettingsRevision={effortSettingsRevision}
+        courseId={courseId}
+        learningModules={learningModules}
+        currentVersionsByLearningModuleId={currentVersionsByLearningModuleId}
+        topics={topics}
+        currentVersionsByTopicId={currentVersionsByTopicId}
+        onMove={handleMoveActivity}
+      />
+
       <details id="topics" open={showTopicBrowser} onToggle={(event) => setShowTopicBrowser(event.currentTarget.open)} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <summary className="cursor-pointer text-base font-semibold text-slate-900">Browse topics</summary>
         <div className="mt-4 space-y-4">
@@ -1016,17 +1045,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
             {!createTopicState.open ? (
               <button
                 type="button"
-                onClick={() =>
-                  setCreateTopicState({
-                    open: true,
-                    stableCode: "",
-                    title: "",
-                    category: "",
-                    codeOverridden: false,
-                    submitting: false,
-                    error: null,
-                  })
-                }
+                onClick={openTopicForm}
                 className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700"
               >
                 New topic
@@ -1041,6 +1060,8 @@ export default function CourseWorkspacePage({ courseId }: Props) {
                 <label className="text-sm text-slate-700">
                   <span className="mb-1 block font-medium">Topic title</span>
                   <input
+                    id="new-topic-title"
+                    ref={focusOnMount}
                     value={createTopicState.title}
                     onChange={(event) => {
                       const nextTitle = event.target.value;
@@ -1128,7 +1149,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
             </form>
           ) : null}
 
-          <TopicBrowser courseId={courseId} topics={topics} currentVersionsByTopicId={currentVersionsByTopicId} />
+          <TopicBrowser courseId={courseId} topics={topics} currentVersionsByTopicId={currentVersionsByTopicId} onCreateTopic={openTopicForm} />
         </div>
       </details>
 
@@ -1136,23 +1157,11 @@ export default function CourseWorkspacePage({ courseId }: Props) {
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Activity types</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              The instructor&apos;s label stays separate from the stable behavior family used by the product.
-            </p>
           </div>
           {!createActivityTypeState.open ? (
             <button
               type="button"
-              onClick={() =>
-                setCreateActivityTypeState({
-                  open: true,
-                  label: "",
-                  behaviorFamily: "meeting",
-                  description: "",
-                  submitting: false,
-                  error: null,
-                })
-              }
+              onClick={openActivityTypeForm}
               className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700"
             >
               New activity type
@@ -1165,6 +1174,8 @@ export default function CourseWorkspacePage({ courseId }: Props) {
             <label className="text-sm text-slate-700">
               <span className="mb-1 block font-medium">Activity type label</span>
               <input
+                id="new-activity-type-label"
+                ref={focusOnMount}
                 value={createActivityTypeState.label}
                 onChange={(event) =>
                   setCreateActivityTypeState({ ...createActivityTypeState, label: event.target.value })
@@ -1175,7 +1186,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
               />
             </label>
             <label className="text-sm text-slate-700">
-              <span className="mb-1 block font-medium">Stable behavior family</span>
+              <span className="mb-1 block font-medium">Activity category</span>
               <select
                 value={createActivityTypeState.behaviorFamily}
                 onChange={(event) =>
@@ -1230,9 +1241,9 @@ export default function CourseWorkspacePage({ courseId }: Props) {
 
         {activityTypes.length === 0 ? (
           <div className="mt-4">
-            <GapNotice title="No instructor activity types yet.">
-              Create the first custom label, then reuse its historical versions as the course design grows.
-            </GapNotice>
+            <ActionNotice title="No activity types yet." action={{
+              label: "Create an activity type", onClick: openActivityTypeForm,
+            }} />
           </div>
         ) : (
           <div className="mt-4 overflow-x-auto">
@@ -1240,7 +1251,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
               <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
                 <tr>
                   <th className="px-3 py-2 font-medium">Label</th>
-                  <th className="px-3 py-2 font-medium">Stable behavior family</th>
+                  <th className="px-3 py-2 font-medium">Activity category</th>
                   <th className="px-3 py-2 font-medium">Version</th>
                 </tr>
               </thead>
@@ -1259,7 +1270,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
                       </td>
                       <td className="px-3 py-2 text-slate-700">{activityType.behaviorFamily}</td>
                       <td className="px-3 py-2 text-slate-600">
-                        Historical version {currentVersion?.revision ?? 0}
+                        {currentVersion ? `Version ${currentVersion.revision}` : "No version"}
                       </td>
                     </tr>
                   );
@@ -1279,4 +1290,8 @@ export default function CourseWorkspacePage({ courseId }: Props) {
       />
     </div>
   );
+}
+
+function focusOnMount(element: HTMLElement | null) {
+  element?.focus();
 }

@@ -53,6 +53,8 @@ export default function TopicEditor({
   const [selectedPrerequisites, setSelectedPrerequisites] = useState<Id[]>([]);
   const [codeOverridden, setCodeOverridden] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [prerequisiteSearch, setPrerequisiteSearch] = useState("");
+  const prerequisiteSearchRef = useRef<HTMLInputElement>(null);
   const [saveCompleted, setSaveCompleted] = useState(false);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [baseVersionId, setBaseVersionId] = useState<Id | null>(null);
@@ -66,6 +68,12 @@ export default function TopicEditor({
   const conflictHeadingRef = useRef<HTMLHeadingElement>(null);
 
   const selected = entries.find((entry) => entry.topic.id === topicId) ?? null;
+  const prerequisiteQuery = prerequisiteSearch.trim().toLocaleLowerCase();
+  const prerequisiteMatches = prerequisiteQuery ? entries.filter(({ topic, currentVersion }) =>
+    topic.id !== topicId && !selectedPrerequisites.includes(topic.id) &&
+    [topic.stableCode, currentVersion?.title, currentVersion?.category]
+      .some((value) => value?.toLocaleLowerCase().includes(prerequisiteQuery)),
+  ) : [];
   const suggestedCode = suggestTopicStableCode(draftTitle);
   const currentVersionId = selected?.currentVersion?.id ?? null;
   const currentPrerequisites = [...(selected?.prerequisiteTopicIds ?? [])].sort();
@@ -158,6 +166,7 @@ export default function TopicEditor({
     setDraftCode(selected?.topic.stableCode ?? "");
     setDraftCategory(selected?.currentVersion?.category ?? "");
     setSelectedPrerequisites(selected?.prerequisiteTopicIds ?? []);
+    setPrerequisiteSearch("");
     setCodeOverridden(false);
     setError(null);
     setSaveCompleted(false);
@@ -251,8 +260,8 @@ export default function TopicEditor({
                 {selected.topic.stableCode}
               </span>
             </p>
-            <p className="mt-1 text-sm text-slate-600">
-              {selected.currentVersion?.description ?? "No description yet."}
+            <p className="mt-1 max-w-prose text-sm text-slate-600">
+              {selected.currentVersion?.description}
             </p>
           </div>
 
@@ -261,8 +270,7 @@ export default function TopicEditor({
               <p>
                 Revision {selected.currentVersion.revision} ·{" "}
                 {selected.currentVersion.publishedAt ? "Published" : "Draft"}.
-                Content edits create a new draft version; existing Activity and
-                Term pins stay unchanged.
+                Saving content edits creates a draft.
               </p>
               {selected.currentVersion.changeSummary ? (
                 <p>Last change: {selected.currentVersion.changeSummary}</p>
@@ -272,7 +280,7 @@ export default function TopicEditor({
             <p role="alert">This Topic has no current version to edit.</p>
           )}
 
-          <div className="grid gap-3">
+          <div className="grid max-w-2xl gap-3 sm:grid-cols-2">
             <label className="block text-sm text-slate-700">
               <span className="mb-1 block font-medium">Topic title</span>
               <input
@@ -310,10 +318,10 @@ export default function TopicEditor({
                 aria-describedby="topic-code-suggestion"
               />
             </label>
-            <p id="topic-code-suggestion" className="text-xs text-slate-500">
+            <p id="topic-code-suggestion" className="text-xs text-slate-500 sm:col-span-2">
               {suggestedCode
                 ? `Suggested code: ${suggestedCode}. Press Tab to accept it.`
-                : "Enter a stable code for exports and cross-references."}
+                : "Used in exports and cross-references."}
             </p>
 
             <label className="block text-sm text-slate-700">
@@ -325,7 +333,7 @@ export default function TopicEditor({
                 disabled={saving}
               />
             </label>
-            <label className="block text-sm text-slate-700">
+            <label className="block text-sm text-slate-700 sm:col-span-2">
               <span className="mb-1 block font-medium">Topic description</span>
               <textarea
                 rows={5}
@@ -335,7 +343,7 @@ export default function TopicEditor({
                 className="w-full rounded-lg border border-slate-300 px-3 py-2"
               />
             </label>
-            <label className="block text-sm text-slate-700">
+            <label className="block text-sm text-slate-700 sm:col-span-2">
               <span className="mb-1 block font-medium">
                 Topic change summary
               </span>
@@ -348,48 +356,55 @@ export default function TopicEditor({
             </label>
           </div>
 
-          <fieldset disabled={saving}>
-            <legend className="text-sm font-medium text-slate-700">
-              Prerequisites
-            </legend>
-            <div className="mt-2 space-y-2">
-              {entries
-                .filter((entry) => entry.topic.id !== selected.topic.id)
-                .map((entry) => {
-                  const checked = selectedPrerequisites.includes(
-                    entry.topic.id,
-                  );
-                  return (
-                    <label
-                      key={entry.topic.id}
-                      className="flex items-start gap-3 rounded-lg border border-slate-200 px-3 py-2"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          setSelectedPrerequisites((current) =>
-                            checked
-                              ? current.filter(
-                                  (value) => value !== entry.topic.id,
-                                )
-                              : [...current, entry.topic.id],
-                          )
-                        }
-                      />
-                      <span>
-                        <span className="block text-sm font-medium text-slate-900">
-                          {entry.currentVersion?.title ??
-                            entry.topic.stableCode}
-                        </span>
-                        <span className="block text-xs text-slate-500">
-                          {entry.currentVersion?.category ?? "Uncategorized"}
-                        </span>
-                      </span>
-                    </label>
-                  );
+          <fieldset disabled={saving} className="max-w-2xl">
+            <legend className="text-sm font-medium text-slate-700">Prerequisites</legend>
+            {selectedPrerequisites.length > 0 ? (
+              <ul className="mt-2 flex flex-wrap gap-2">
+                {selectedPrerequisites.map((id) => {
+                  const title = topicTitleById.get(id) ?? id;
+                  return <li key={id} className="flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-sm">
+                    {title}
+                    <button type="button" className="min-h-8 min-w-8 rounded-full underline" aria-label={`Remove ${title}`} onClick={() => {
+                      setSelectedPrerequisites((current) => current.filter((value) => value !== id));
+                      prerequisiteSearchRef.current?.focus();
+                    }}>×</button>
+                  </li>;
                 })}
-            </div>
+              </ul>
+            ) : null}
+            <label className="mt-2 block text-sm text-slate-700">
+              <span className="mb-1 block">Search prerequisites</span>
+              <input ref={prerequisiteSearchRef} type="search" value={prerequisiteSearch}
+                onChange={(event) => setPrerequisiteSearch(event.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2" />
+            </label>
+            <p aria-live="polite" aria-atomic="true" className="text-sm text-slate-600">
+              {prerequisiteQuery ? (
+                prerequisiteMatches.length === 0 ? "No matching Topics."
+                  : prerequisiteMatches.length === 1 ? "1 matching Topic."
+                    : `${prerequisiteMatches.length} matching Topics.`
+              ) : ""}
+            </p>
+            {prerequisiteMatches.length > 0 ? (
+              <ul className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-slate-200">
+                {prerequisiteMatches.map(({ topic, currentVersion }) => (
+                  <li key={topic.id}>
+                    <button type="button" className="block w-full px-3 py-2 text-left text-sm hover:bg-slate-50 focus:bg-slate-50" onClick={() => {
+                      setSelectedPrerequisites((current) => [...current, topic.id]);
+                      setPrerequisiteSearch("");
+                      prerequisiteSearchRef.current?.focus();
+                    }}>
+                      <span className="block">{currentVersion?.title || topic.stableCode}</span>
+                      {currentVersion?.title ? (
+                        <span className="block text-xs text-slate-600">
+                          {[topic.stableCode, currentVersion.category].filter(Boolean).join(" · ")}
+                        </span>
+                      ) : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </fieldset>
 
           <div
@@ -441,7 +456,7 @@ export default function TopicEditor({
                   ? "The saved Topic version changed while you were editing."
                   : "The saved Topic changed while you were editing."}
               </h2>
-              <p>Review these differences before saving your draft again.</p>
+              <p className="mt-1">Review these differences before saving your draft again.</p>
               <dl className="mt-3 space-y-2">
                 {fieldDifferences.map(([label, draft, server]) => (
                   <div key={label}>
@@ -479,7 +494,7 @@ export default function TopicEditor({
             </div>
           ) : null}
 
-          <div className="flex justify-end gap-3">
+          <div className="sticky bottom-0 z-10 flex flex-wrap justify-end gap-3 border-t border-slate-200 bg-white py-3">
             <button
               type="button"
               disabled={saving}

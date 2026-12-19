@@ -3,6 +3,8 @@
 import type { Id } from "@/lib/redesign-contract";
 import { isValidTimeZone } from "@/lib/time-zone";
 
+import ActionNotice from "./ActionNotice";
+
 export const PATTERN_DAYS = [
   { short: "Mon", full: "monday" },
   { short: "Tue", full: "tuesday" },
@@ -87,18 +89,19 @@ type Props = {
   timeZoneSource?: string;
   // Each row edits its own zone, starting from `timeZone`; the shared zone field is hidden.
   perRowTimeZone?: boolean;
+  addMeetingTypeHref?: string;
 };
 
-export default function MeetingPatternFields({ types, rows, timeZone, onChange, onTimeZoneChange, timeZoneSource, perRowTimeZone }: Props) {
+export default function MeetingPatternFields({ types, rows, timeZone, onChange, onTimeZoneChange, timeZoneSource, perRowTimeZone, addMeetingTypeHref }: Props) {
   function update(id: Id, patch: Partial<MeetingPatternRow>) {
     onChange({ ...rows, [id]: { ...(rows[id] ?? emptyPatternRow()), ...patch } });
   }
 
   if (types.length === 0) {
     return (
-      <p className="mt-2 text-xs text-amber-700">
-        Add a meeting Activity Type (for example Lecture or Lab) to this course before setting its meeting pattern.
-      </p>
+      <ActionNotice title="No meeting Activity Types available." {...(addMeetingTypeHref
+        ? { action: { label: "Add a meeting Activity Type", href: addMeetingTypeHref } }
+        : { reason: "Meeting patterns require an enabled meeting Activity Type. Activity Type creation is unavailable here." })} />
     );
   }
 

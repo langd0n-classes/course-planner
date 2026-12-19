@@ -113,7 +113,7 @@ export default function TopicWorkspacePage({ courseId, topicId }: Props) {
         aria-label="Topic navigation"
         className="flex flex-wrap gap-4 text-sm font-medium text-sky-800"
       >
-        <Link href={`/courses/${courseId}`}>← Activity board</Link>
+        <Link href={`/courses/${courseId}#activity-board`}>← Activity board</Link>
         <Link href={`/courses/${courseId}#topics`}>Browse topics</Link>
       </nav>
       {loading ? (

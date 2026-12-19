@@ -13,6 +13,7 @@ import {
   formatEffortRange,
   sumEffortParts,
 } from "@/lib/effort";
+import ActionNotice from "./ActionNotice";
 import EffortRangeInput, {
   rangeInput,
   readRange,
@@ -41,6 +42,8 @@ export default function ActivityEffortEditor({
   onSaved: (version: ActivityVersionDto) => void;
 }) {
   const [sizes, setSizes] = useState<CourseEffortSizeDto[]>([]);
+  const [sizeLoadFailed, setSizeLoadFailed] = useState(false);
+  const [sizeRetry, setSizeRetry] = useState(0);
   const [kinds, setKinds] = useState<CourseEffortPartKindDto[]>([]);
   const [value, setValue] = useState(
     rangeInput(
@@ -78,24 +81,32 @@ export default function ActivityEffortEditor({
     pendingFocus.current = null;
   }, [parts]);
   useEffect(() => {
+    if (version.detail.behaviorFamily === "meeting") return;
     let active = true;
-    Promise.all([
-      redesignApi.listCourseEffortSizes(courseId),
-      redesignApi.listCourseEffortPartKinds(courseId),
-    ])
-      .then(([s, k]) => {
-        if (active) {
-          setSizes(s);
-          setKinds(k);
-        }
+    redesignApi.listCourseEffortSizes(courseId)
+      .then((loadedSizes) => {
+        if (!active) return;
+        setSizes(loadedSizes);
+        setSizeLoadFailed(false);
+      })
+      .catch(() => {
+        if (active) setSizeLoadFailed(true);
+      });
+    return () => { active = false; };
+  }, [courseId, effortSettingsRevision, sizeRetry, version.detail.behaviorFamily]);
+
+  useEffect(() => {
+    if (version.detail.behaviorFamily === "meeting") return;
+    let active = true;
+    redesignApi.listCourseEffortPartKinds(courseId)
+      .then((loadedKinds) => {
+        if (active) setKinds(loadedKinds);
       })
       .catch((e: Error) => {
         if (active) setError(e.message);
       });
-    return () => {
-      active = false;
-    };
-  }, [courseId, effortSettingsRevision]);
+    return () => { active = false; };
+  }, [courseId, effortSettingsRevision, version.detail.behaviorFamily]);
   let total = null;
   try {
     total = sumEffortParts(
@@ -205,6 +216,12 @@ export default function ActivityEffortEditor({
       <p className="text-sm text-slate-600">
         For the whole item. Parts, when present, determine the total.
       </p>
+      {sizeLoadFailed ? (
+        <div>
+          <p role="alert" className="text-sm text-rose-700">Unable to load effort sizes.</p>
+          <ActionNotice action={{ label: "Retry effort sizes", onClick: () => setSizeRetry((count) => count + 1) }} />
+        </div>
+      ) : null}
       <label className="block text-sm text-slate-700">
         Course size
         <select

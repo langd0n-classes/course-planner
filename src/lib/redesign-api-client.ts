@@ -32,8 +32,11 @@ import type {
   CalendarSlotTeachingDaySwapDto,
   CloneTermApplyResponse,
   CloneTermPreviewResponse,
+  CourseActivityBoardResponse,
   CourseActivityTypeVersionDto,
   CourseDto,
+  UpdateCourseRequest,
+  UpdateCourseResponse,
   CoverageHealthDto,
   CreateAcademicCalendarRequest,
   CreateAcademicCalendarVersionRequest,
@@ -289,6 +292,9 @@ const _api = {
     ),
 
   // Course Activities -------------------------------------------------------
+  getCourseActivityBoard: (courseId: Id): Promise<CourseActivityBoardResponse> =>
+    get<CourseActivityBoardResponse>(`/api/courses/${courseId}/activity-board`),
+
   listCourseActivities: (courseId: Id): Promise<ActivityDto[]> =>
     get<ListActivitiesResponse>(`/api/courses/${courseId}/activities`).then(
       (d) => d.activities,
@@ -434,6 +440,9 @@ const _api = {
 
   loadDemoCourse: (): Promise<LoadDemoCourseResponse> =>
     post<LoadDemoCourseResponse>("/api/instructors/me/demo-course"),
+
+  updateCourse: (id: Id, input: UpdateCourseRequest): Promise<CourseDto> =>
+    patch<UpdateCourseResponse>(`/api/courses/${id}`, input).then((d) => d.course),
 
   getCourse: (id: Id): Promise<CourseDto> =>
     get<{ course: CourseDto }>(`/api/courses/${id}`).then((d) => d.course),

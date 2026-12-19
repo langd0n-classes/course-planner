@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type { Id, InstitutionTermDto } from "@/lib/redesign-contract";
 import { redesignApi } from "@/lib/redesign-api-client";
 
@@ -9,7 +9,10 @@ export const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thurs
 type HolidayRow = { label: string; startsOn: string; endsOn: string };
 type SwapRow = { date: string; effectiveWeekday: string };
 
+export type InstitutionTermPickerHandle = { focus: () => void };
+
 type Props = {
+  ref?: Ref<InstitutionTermPickerHandle>;
   academicCalendarId: Id;
   terms: InstitutionTermDto[];
   selectedName: string;
@@ -67,6 +70,7 @@ export function InstitutionTermSource({ term }: { term: InstitutionTermDto }) {
 }
 
 export default function InstitutionTermPicker({
+  ref,
   academicCalendarId,
   terms,
   selectedName,
@@ -86,6 +90,20 @@ export default function InstitutionTermPicker({
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const selectRef = useRef<HTMLSelectElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const focusName = useCallback((element: HTMLInputElement | null) => {
+    nameRef.current = element;
+    element?.focus();
+  }, []);
+  useImperativeHandle(ref, () => ({
+    focus() {
+      if (creating) nameRef.current?.focus();
+      else if (terms.length > 0) selectRef.current?.focus();
+      else setCreating(true);
+    },
+  }), [creating, terms.length]);
 
   const ready = Boolean(name.trim() && start && end);
 
@@ -147,6 +165,7 @@ export default function InstitutionTermPicker({
           Institution Term <span className="text-rose-700">(required)</span>
         </span>
         <select
+          ref={selectRef}
           aria-label="Institution Term"
           value={selectedName}
           onChange={(event) => onSelect(event.target.value)}
@@ -185,7 +204,7 @@ export default function InstitutionTermPicker({
           <div className="mt-2 grid gap-3 md:grid-cols-2">
             <label className="text-sm text-slate-700">
               <span className="mb-1 block">Term name</span>
-              <input aria-label="Term name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Spring 2027" className="w-full rounded-lg border border-slate-300 px-3 py-2" />
+              <input ref={focusName} aria-label="Term name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Spring 2027" className="w-full rounded-lg border border-slate-300 px-3 py-2" />
             </label>
             <span />
             <label className="text-sm text-slate-700">

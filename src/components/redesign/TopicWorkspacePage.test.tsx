@@ -124,7 +124,7 @@ describe("TopicWorkspacePage", () => {
     await screen.findByDisplayValue("Probability");
     expect(
       screen.getByRole("link", { name: "← Activity board" }),
-    ).toHaveAttribute("href", "/courses/c1");
+    ).toHaveAttribute("href", "/courses/c1#activity-board");
     expect(screen.getByRole("link", { name: "Browse topics" })).toHaveAttribute(
       "href",
       "/courses/c1#topics",
@@ -132,7 +132,7 @@ describe("TopicWorkspacePage", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Current chain: Counting",
     );
-    expect(screen.getByRole("checkbox", { name: /Counting/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Remove Counting" })).toBeInTheDocument();
     expect(screen.queryByTestId("topic-list")).not.toBeInTheDocument();
     expect(screen.queryByText("legacy-lm")).not.toBeInTheDocument();
   });
@@ -168,10 +168,7 @@ describe("TopicWorkspacePage", () => {
     const api = backend();
     setMockBackend(api);
     render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
-    const prerequisite = await screen.findByRole("checkbox", {
-      name: /Counting/,
-    });
-    await waitFor(() => expect(prerequisite).toBeChecked());
+    const prerequisite = await screen.findByRole("button", { name: "Remove Counting" });
     fireEvent.click(prerequisite);
     fireEvent.click(screen.getByRole("button", { name: "Save topic" }));
     await waitFor(() =>

@@ -143,3 +143,56 @@ describe("instructor Activity Type vocabulary collection route", () => {
     expect(response.status).toBe(403);
   });
 });
+
+it("enables the first version atomically when created from an owned Course", async () => {
+  const courseId = "30000000-0000-4000-8000-000000000001";
+  const versionId = "20000000-0000-4000-8000-000000000001";
+  const findUnique = vi.fn(async () => ({ id: courseId }));
+  const enable = vi.fn();
+  authMock.mockResolvedValue(instructor());
+  prismaMock.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn({
+    course: { findUnique },
+    activityType: { create: async () => ({ id: "at-1", instructorId: instructor().id, behaviorFamily: "meeting", archivedAt: null }), update: vi.fn() },
+    activityTypeVersion: { create: async ({ data }: { data: object }) => ({ id: versionId, ...data }) },
+    courseActivityTypeVersion: { create: enable },
+  }));
+  const { POST } = await import("./route");
+  const response = await POST(new NextRequest("http://localhost/api/instructors/me/activity-types", {
+    method: "POST",
+    body: JSON.stringify({
+      behaviorFamily: "meeting", createdByInstructorId: instructor().id, version: { label: "Lab" }, courseId,
+    }),
+  }));
+  expect(response.status).toBe(201);
+  expect(findUnique).toHaveBeenCalledWith({ where: { id_instructorId: { id: courseId, instructorId: instructor().id } } });
+  expect(enable).toHaveBeenCalledWith({ data: { courseId, activityTypeVersionId: versionId } });
+});
+
+it("returns 404 for a foreign Course without creating anything", async () => {
+  const courseId = "30000000-0000-4000-8000-000000000002";
+  const findUnique = vi.fn(async () => null);
+  const createType = vi.fn();
+  const createVersion = vi.fn();
+  const enable = vi.fn();
+  authMock.mockResolvedValue(instructor());
+  prismaMock.$transaction.mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => fn({
+    course: { findUnique },
+    activityType: { create: createType },
+    activityTypeVersion: { create: createVersion },
+    courseActivityTypeVersion: { create: enable },
+  }));
+
+  const { POST } = await import("./route");
+  const response = await POST(new NextRequest("http://localhost/api/instructors/me/activity-types", {
+    method: "POST",
+    body: JSON.stringify({
+      behaviorFamily: "meeting", createdByInstructorId: instructor().id, version: { label: "Lab" }, courseId,
+    }),
+  }));
+
+  expect(findUnique).toHaveBeenCalledWith({ where: { id_instructorId: { id: courseId, instructorId: instructor().id } } });
+  expect(createType).not.toHaveBeenCalled();
+  expect(createVersion).not.toHaveBeenCalled();
+  expect(enable).not.toHaveBeenCalled();
+  expect(response.status).toBe(404);
+});

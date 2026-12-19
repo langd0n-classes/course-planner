@@ -9,6 +9,7 @@ export async function createActivityType(
   db: RedesignDb,
   input: {
     instructorId: string;
+    courseId?: string;
     behaviorFamily: ActivityBehaviorFamily;
     createdByInstructorId: string;
     draft: ActivityTypeVersionDraft;
@@ -20,6 +21,7 @@ export async function createActivityType(
   }
 
   return db.$transaction(async (tx) => {
+    if (input.courseId) await getOwnedCourseForInstructor(tx, input.instructorId, input.courseId);
     const activityType = await tx.activityType.create({
       data: { instructorId: input.instructorId, behaviorFamily: input.behaviorFamily },
     });
@@ -34,6 +36,11 @@ export async function createActivityType(
       where: { id: activityType.id },
       data: { currentVersionId: version.id },
     });
+    if (input.courseId) {
+      await tx.courseActivityTypeVersion.create({
+        data: { courseId: input.courseId, activityTypeVersionId: version.id },
+      });
+    }
     return { ...activityType, currentVersionId: version.id, currentVersion: version };
   });
 }

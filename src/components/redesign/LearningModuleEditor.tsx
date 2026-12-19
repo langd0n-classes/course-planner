@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import ActionNotice from "./ActionNotice";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type {
   ActivityVersionDto,
@@ -26,6 +27,7 @@ export default function LearningModuleEditor({
   onPublish,
   onCancel,
 }: Props) {
+  const formRef = useRef<HTMLFormElement>(null);
   const [title, setTitle] = useState(version.title);
   const [description, setDescription] = useState(version.description ?? "");
   const [studentDescription, setStudentDescription] = useState(
@@ -156,6 +158,7 @@ export default function LearningModuleEditor({
   const inputClass = "mt-1 w-full rounded-lg border border-slate-300 px-3 py-2";
   return (
     <form
+      ref={formRef}
       onSubmit={save}
       aria-label="Learning module editor"
       className="mt-4 rounded-2xl border border-sky-200 bg-white p-5"
@@ -167,8 +170,12 @@ export default function LearningModuleEditor({
         Revision {version.revision} ·{" "}
         {version.publishedAt ? "Published" : "Draft"}. Saving creates a new
         draft version. Existing Term pins stay unchanged.
-        {!version.publishedAt ? " Publish uses the saved draft; save edits first." : null}
       </p>
+      {!version.publishedAt ? <div className="mt-2">
+        <ActionNotice title="Publish draft uses the saved version." {...(loading || loadError
+          ? { reason: loadError ? "Saving requires the Activity list to load." : "Loading Activities for this module." }
+          : { action: { label: "Save edits before publishing", onClick: () => formRef.current?.requestSubmit() } })} />
+      </div> : null}
       {version.changeSummary ? (
         <p className="mt-1 text-sm text-slate-600">
           Last change: {version.changeSummary}

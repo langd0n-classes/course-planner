@@ -268,6 +268,7 @@ export default function EditCalendarPanel({ term, onApplied, onReload }: Props) 
           rows={rows}
           timeZone={defaultZone}
           onChange={edit}
+          addMeetingTypeHref={`/courses/${term.courseId}#new-activity-type`}
           perRowTimeZone
         />
         {removed.length > 0 ? (
