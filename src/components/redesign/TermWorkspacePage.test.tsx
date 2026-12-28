@@ -11,6 +11,9 @@ import type {
   LearningModuleVersionDto,
   SessionDto,
   TermCalendarExceptionDto,
+  TermCalendarExceptionApplyRequest,
+  TermCalendarExceptionPreviewRequest,
+  TermCalendarExceptionPreviewResponse,
   TermDto,
   TermLearningModuleDto,
 } from "@/lib/redesign-contract";
@@ -132,6 +135,24 @@ function buildTermWorkspaceBackend() {
     calendarExceptions = calendarExceptions.filter((exception) => exception.id !== exceptionId);
   });
 
+  const previewTermCalendarException = vi.fn<(
+    termId: string, input: TermCalendarExceptionPreviewRequest,
+  ) => Promise<TermCalendarExceptionPreviewResponse>>(async () => ({
+    previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
+    classDays: [], meetings: [], milestones: [],
+  }));
+  const applyTermCalendarException = vi.fn(async (termId: string, input: TermCalendarExceptionApplyRequest) => {
+    const { change } = input;
+    if (change.operation === "delete") {
+      await deleteTermCalendarException(termId, change.exceptionId);
+      return { exception: null };
+    }
+    const exception = change.operation === "create"
+      ? await createTermCalendarException(termId, change.fields)
+      : await updateTermCalendarException(termId, change.exceptionId, change.fields);
+    return { exception };
+  });
+
   const transitionTerm = vi.fn(async (_termId: string, transition: "activate" | "close" | "reopen") => {
     term = {
       ...term,
@@ -213,9 +234,8 @@ function buildTermWorkspaceBackend() {
     listTermActivitiesWithRevisions: vi.fn(async (): Promise<{ termActivities: TermActivityDto[]; revisionsByTermActivityId: Record<string, { planned: TermActivityRevisionDto | null; delivered: TermActivityRevisionDto | null }> }> => ({ termActivities: [], revisionsByTermActivityId: {} })),
     listCalendarSlots: vi.fn(async () => calendarSlots),
     listTermCalendarExceptions: vi.fn(async () => calendarExceptions),
-    createTermCalendarException,
-    updateTermCalendarException,
-    deleteTermCalendarException,
+    previewTermCalendarException,
+    applyTermCalendarException,
     computeCoverageHealth: vi.fn(async () => ({
       fullyCovered: 1,
       partiallyCovered: 0,
@@ -230,7 +250,10 @@ function buildTermWorkspaceBackend() {
     }),
   };
 
-  return { backend, transitionTerm, adoptTermLearningModule, createTermCalendarException, updateTermCalendarException, deleteTermCalendarException };
+  return {
+    backend, transitionTerm, adoptTermLearningModule, createTermCalendarException, updateTermCalendarException, deleteTermCalendarException,
+    previewTermCalendarException, applyTermCalendarException,
+  };
 }
 
 describe("TermWorkspacePage", () => {
@@ -422,12 +445,16 @@ describe("TermWorkspacePage", () => {
 
     const button = await screen.findByRole("button", { name: "Record alternate schedule" });
     fireEvent.click(button);
+    const apply = await screen.findByRole("button", { name: "Apply exception" });
+    expect(createTermCalendarException).not.toHaveBeenCalled();
+    fireEvent.click(apply);
 
     await waitFor(() => expect(createTermCalendarException).toHaveBeenCalledWith("term-1", {
       action: "modify", calendarSlotId: "finals-slot", targetDate: "2026-05-12",
       label: "Alternate schedule: Final examination period", reason: "Instructor-approved alternate schedule.",
     }));
-    expect(await screen.findByText("Final examination period marked with an explicit alternate schedule.")).toBeInTheDocument();
+    expect(await screen.findByText("Calendar exception applied.")).toBeInTheDocument();
+    expect(await screen.findByText(/Alternate schedule: Final examination period/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Record alternate schedule" })).not.toBeInTheDocument();
   });
 
@@ -441,29 +468,48 @@ describe("TermWorkspacePage", () => {
     render(<TermWorkspacePage termId="term-1" />);
     expect(await screen.findByText(/special\/finals slot\(s\) need an explicit alternate schedule/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Record alternate schedule", hidden: true }));
+    fireEvent.click(await screen.findByRole("button", { name: "Apply exception" }));
     await waitFor(() => expect(createTermCalendarException).toHaveBeenCalledWith("term-1", expect.objectContaining({ calendarSlotId: "warning-slot" })));
   });
 
   it("creates, edits, and deletes Term calendar exceptions", async () => {
-    const { backend, createTermCalendarException, updateTermCalendarException, deleteTermCalendarException } = buildTermWorkspaceBackend();
+    const { backend, createTermCalendarException, updateTermCalendarException, deleteTermCalendarException, applyTermCalendarException } = buildTermWorkspaceBackend();
     setMockBackend(backend);
 
     render(<TermWorkspacePage termId="term-1" />);
-    fireEvent.click(await screen.findByText("Calendar exceptions", { selector: "summary" }));
-    fireEvent.change(screen.getByLabelText("Exception target date"), { target: { value: "2026-02-10" } });
-    fireEvent.change(screen.getByLabelText("Exception label"), { target: { value: "Makeup class" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create exception" }));
+    const disclosure = await screen.findByText("Calendar exceptions", { selector: "summary" });
+    const exceptions = within(disclosure.closest("details")!);
+    fireEvent.click(disclosure);
+    fireEvent.change(exceptions.getByLabelText("Exception target date"), { target: { value: "2026-02-10" } });
+    fireEvent.change(exceptions.getByLabelText("Exception label"), { target: { value: "Makeup class" } });
+    fireEvent.click(exceptions.getByRole("button", { name: "Preview exception" }));
+    await exceptions.findByRole("button", { name: "Apply exception" });
+    expect(createTermCalendarException).not.toHaveBeenCalled();
+    fireEvent.click(exceptions.getByRole("button", { name: /^Cancel$/ }));
+    expect(exceptions.queryByRole("button", { name: "Apply exception" })).not.toBeInTheDocument();
+    expect(exceptions.getByLabelText("Exception label")).toHaveValue("Makeup class");
+    fireEvent.click(exceptions.getByRole("button", { name: "Preview exception" }));
+    fireEvent.click(await exceptions.findByRole("button", { name: "Apply exception" }));
 
     await waitFor(() => expect(createTermCalendarException).toHaveBeenCalled());
-    expect(await screen.findByText(/Makeup class/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByLabelText("Exception reason"), { target: { value: "Weather recovery" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save exception" }));
+    expect(await exceptions.findByText(/Makeup class/)).toBeInTheDocument();
+    expect(applyTermCalendarException).toHaveBeenCalledWith("term-1", expect.objectContaining({
+      previewToken: "preview-token", expectedState: "expected-state",
+    }));
+    fireEvent.click(exceptions.getByRole("button", { name: "Edit" }));
+    fireEvent.change(exceptions.getByLabelText("Exception reason"), { target: { value: "Weather recovery" } });
+    fireEvent.click(exceptions.getByRole("button", { name: "Preview exception" }));
+    const update = await exceptions.findByRole("button", { name: "Apply exception" });
+    expect(updateTermCalendarException).not.toHaveBeenCalled();
+    fireEvent.click(update);
 
-    await waitFor(() => expect(updateTermCalendarException).toHaveBeenCalled());
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(await exceptions.findByText(/Weather recovery/)).toBeInTheDocument();
+    fireEvent.click(exceptions.getByRole("button", { name: "Delete" }));
+    const remove = await exceptions.findByRole("button", { name: "Apply exception" });
+    expect(deleteTermCalendarException).not.toHaveBeenCalled();
+    fireEvent.click(remove);
     await waitFor(() => expect(deleteTermCalendarException).toHaveBeenCalledWith("term-1", "exception-1"));
-    expect(await screen.findByText("No Term calendar exceptions recorded.")).toBeInTheDocument();
+    expect(await exceptions.findByText("No Term calendar exceptions recorded.")).toBeInTheDocument();
   });
 });
 
@@ -720,7 +766,7 @@ it("links the missing Course modules notice to the Course workspace", async () =
 });
 
 it("saves a named exception Activity Type and converts Term-local dates to instants", async () => {
-  const { backend, createTermCalendarException } = buildTermWorkspaceBackend();
+  const { backend, previewTermCalendarException } = buildTermWorkspaceBackend();
   const term = await backend.getTerm();
   const version = { id: "lecture-v1", activityTypeId: "lecture", revision: 1, label: "Lecture", description: null, changeSummary: null, publishedAt: null };
   setMockBackend({
@@ -739,10 +785,13 @@ it("saves a named exception Activity Type and converts Term-local dates to insta
   fireEvent.change(screen.getByLabelText("Exception target date"), { target: { value: "2026-02-10" } });
   fireEvent.change(screen.getByLabelText("Exception starts at"), { target: { value: "2026-02-10T10:00" } });
   fireEvent.change(screen.getByLabelText("Exception ends at"), { target: { value: "2026-02-10T11:00" } });
-  fireEvent.click(screen.getByRole("button", { name: "Create exception" }));
-  await waitFor(() => expect(createTermCalendarException).toHaveBeenCalledWith(term.id, expect.objectContaining({
-    activityTypeVersionId: version.id, startsAt: "2026-02-10T15:00:00.000Z", endsAt: "2026-02-10T16:00:00.000Z",
-  })));
+  fireEvent.click(screen.getByRole("button", { name: "Preview exception" }));
+  await waitFor(() => expect(previewTermCalendarException).toHaveBeenCalledWith(term.id, {
+    timeZone: "America/New_York",
+    change: { operation: "create", fields: expect.objectContaining({
+      activityTypeVersionId: version.id, startsAt: "2026-02-10T15:00:00.000Z", endsAt: "2026-02-10T16:00:00.000Z",
+    }) },
+  }));
 });
 
 it("browses effective module dates, opens the inspector and dating controls, and returns from a highlighted calendar", async () => {

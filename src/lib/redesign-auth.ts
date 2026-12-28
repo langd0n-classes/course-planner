@@ -29,6 +29,16 @@ export async function getAuthenticatedInstructor(db: InstructorLookupDb) {
   return getOrCreateInstructor(db, email, session?.user?.name?.trim() || email);
 }
 
+export async function findAuthenticatedInstructor(db: InstructorLookupDb) {
+  const session = await auth();
+  const email = session?.user?.email?.trim().toLowerCase();
+  if (!email) return null;
+  const select = { id: true, email: true, name: true } as const;
+  return db.instructor.findFirst
+    ? db.instructor.findFirst({ where: { email: { equals: email, mode: "insensitive" } }, select })
+    : db.instructor.findUnique({ where: { email }, select });
+}
+
 export async function getOrCreateInstructor(db: InstructorLookupDb, email: string, name: string) {
   email = email.trim().toLowerCase();
   const select = { id: true, email: true, name: true } as const;

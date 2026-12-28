@@ -51,8 +51,6 @@ test("create from Institution dates and preview a Term-only exception", async ({
   await disclosure.click();
   await expect(savedException).toHaveCount(0);
 
-  // #152: Term exceptions currently save directly without an impact preview.
-  test.fail(true, "#152: preview affected meetings, apply the exception, and read it back");
   await exceptions.getByLabel("Exception action").selectOption("add");
   await exceptions.getByLabel("Exception target date").fill(date);
   await exceptions.getByLabel("Exception label").fill(meeting);

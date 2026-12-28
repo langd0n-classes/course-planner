@@ -90,6 +90,10 @@ import type {
   TermAdoptionPreviewResponse,
   TermCalendarApplyResponse,
   TermCalendarExceptionDto,
+  TermCalendarExceptionApplyRequest,
+  TermCalendarExceptionApplyResponse,
+  TermCalendarExceptionPreviewRequest,
+  TermCalendarExceptionPreviewResponse,
   TermCalendarPreviewResponse,
   TermLearningModuleDto,
   TermLifecycleTransition,
@@ -693,6 +697,12 @@ const _api = {
     get<ListTermCalendarExceptionsResponse>(`/api/terms/${termId}/calendar-exceptions`).then(
       (d) => d.exceptions,
     ),
+
+  previewTermCalendarException: (termId: Id, input: TermCalendarExceptionPreviewRequest) =>
+    post<TermCalendarExceptionPreviewResponse>(`/api/terms/${termId}/calendar-exceptions/preview`, input),
+
+  applyTermCalendarException: (termId: Id, input: TermCalendarExceptionApplyRequest) =>
+    post<TermCalendarExceptionApplyResponse>(`/api/terms/${termId}/calendar-exceptions/apply`, input),
 
   createTermCalendarException: (
     termId: Id,

@@ -4,6 +4,7 @@
 import { z } from "zod";
 import { validateEffort, normalizeActivityEffort } from "./effort";
 import { isValidTimeZone } from "./time-zone";
+import { hasExceptionScheduleProvenance } from "./term-calendar-exceptions";
 
 // A real calendar day: 2026-02-30 and 2026-13-01 match the pattern but are not
 // days, so a Date built from them would be invalid or roll into another month.
@@ -877,7 +878,7 @@ const termCalendarExceptionFields = z.object({
   endsAt: isoDateTime.nullable().optional(),
   label: z.string().nullable().optional(),
   reason: z.string().nullable().optional(),
-  provenance: z.unknown().nullable().optional(),
+  provenance: z.unknown().refine((value) => !hasExceptionScheduleProvenance(value), "Exception schedule metadata is reserved").optional(),
 });
 
 export const createTermCalendarExceptionSchema = termCalendarExceptionFields.refine(
@@ -914,6 +915,23 @@ export const updateTermCalendarExceptionSchema = termCalendarExceptionFields.par
   },
   { message: "update must include at least one field" }
 );
+
+const termCalendarExceptionChangeSchema = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("create"), fields: createTermCalendarExceptionSchema }),
+  z.object({ operation: z.literal("update"), exceptionId: z.string().uuid(), fields: createTermCalendarExceptionSchema }),
+  z.object({ operation: z.literal("delete"), exceptionId: z.string().uuid() }),
+]);
+
+export const termCalendarExceptionPreviewSchema = z.object({
+  change: termCalendarExceptionChangeSchema,
+  timeZone: z.string().refine(isValidTimeZone, "Invalid time zone").optional(),
+});
+
+export const termCalendarExceptionApplySchema = termCalendarExceptionPreviewSchema.extend({
+  previewToken: z.string().regex(/^[a-f0-9]{64}$/),
+  expectedState: z.string().regex(/^[a-f0-9]{64}$/),
+  confirmPast: z.boolean().optional(),
+});
 
 // ─── Term meeting patterns and calendar ──────────────────
 

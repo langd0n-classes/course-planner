@@ -1,10 +1,11 @@
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
-import { badRequest, notFound, ok, unauthorized } from "@/lib/api-helpers";
+import { badRequest, conflict, notFound, ok, unauthorized } from "@/lib/api-helpers";
 import { getAuthenticatedInstructor } from "@/lib/redesign-auth";
 import { toTermCalendarExceptionDto } from "@/lib/redesign-serializers";
 import { updateTermCalendarExceptionSchema } from "@/lib/redesign-schemas";
 import {
+  ConcurrencyConflictError,
   deleteTermCalendarException,
   DomainInvariantError,
   updateTermCalendarException,
@@ -45,6 +46,7 @@ export async function PATCH(
       exception: toTermCalendarExceptionDto(exception),
     } satisfies UpdateTermCalendarExceptionResponse);
   } catch (error) {
+    if (error instanceof ConcurrencyConflictError) return conflict(error.message);
     if (error instanceof DomainInvariantError) return notFound(error.message);
     throw error;
   }
@@ -62,6 +64,7 @@ export async function DELETE(
     await deleteTermCalendarException(prisma, exceptionId, instructor.id);
     return ok({ ok: true });
   } catch (error) {
+    if (error instanceof ConcurrencyConflictError) return conflict(error.message);
     if (error instanceof DomainInvariantError) return notFound(error.message);
     throw error;
   }

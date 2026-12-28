@@ -1266,6 +1266,49 @@ export type CreateTermCalendarExceptionResponse = { exception: TermCalendarExcep
 export type UpdateTermCalendarExceptionRequest = Partial<CreateTermCalendarExceptionRequest>;
 export type UpdateTermCalendarExceptionResponse = { exception: TermCalendarExceptionDto };
 
+export type TermCalendarExceptionChange =
+  | { operation: "create"; fields: CreateTermCalendarExceptionRequest }
+  | { operation: "update"; exceptionId: Id; fields: CreateTermCalendarExceptionRequest }
+  | { operation: "delete"; exceptionId: Id };
+
+export type TermCalendarExceptionPreviewRequest = {
+  change: TermCalendarExceptionChange;
+  timeZone?: string;
+};
+
+export type TermCalendarExceptionOccurrence = {
+  date: IsoDate;
+  startsAt: IsoDateTime | null;
+  endsAt: IsoDateTime | null;
+};
+
+export type TermCalendarExceptionPreviewResponse = {
+  previewToken: string;
+  expectedState: string;
+  pastDates: IsoDate[];
+  classDays: { date: IsoDate; before: CalendarSlotDto["slotType"] | null; after: CalendarSlotDto["slotType"] | null; label: string | null }[];
+  meetings: {
+    label: string;
+    action: "added" | "cancelled" | "moved" | "removed" | "restored" | "updated";
+    before: TermCalendarExceptionOccurrence | null;
+    after: TermCalendarExceptionOccurrence | null;
+  }[];
+  milestones: {
+    label: string;
+    activityTitle: string;
+    before: IsoDateTime | null;
+    after: IsoDateTime | null;
+    timeZone: string;
+  }[];
+};
+
+export type TermCalendarExceptionApplyRequest = TermCalendarExceptionPreviewRequest & {
+  previewToken: string;
+  expectedState: string;
+  confirmPast?: boolean;
+};
+export type TermCalendarExceptionApplyResponse = { exception: TermCalendarExceptionDto | null };
+
 // ─── Term calendar materialization preview/apply ───────────────────────────
 // Calendar preview combines TermMeetingPattern rules with the pinned
 // Institution events/periods; materialization creates CalendarSlot
