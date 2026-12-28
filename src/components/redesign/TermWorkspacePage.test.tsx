@@ -587,6 +587,24 @@ function withDatedMeeting() {
   f.backend.listTermActivitiesWithRevisions.mockResolvedValue({ termActivities: [undatedMeeting], revisionsByTermActivityId: { meeting: { planned: datedRevision, delivered: null } } });
   return f;
 }
+it("removes a cancelled meeting from Today and attention but lists the applied exception", async () => {
+  const { backend } = withDatedMeeting();
+  const term = await backend.getTerm();
+  backend.getTerm.mockResolvedValue({ ...term, status: "active" });
+  backend.listTermCalendarExceptions.mockResolvedValue([{
+    id: "snow", termId: term.id, action: "cancel", targetDate: "2026-02-09", calendarSlotId: null,
+    activityTypeVersionId: null, startsAt: null, endsAt: null, reason: "Snow", label: null,
+    provenance: { termCalendarExceptionPreview: { version: 1, baseSlots: {}, timeZone: "UTC" } },
+  }]);
+  setMockBackend(backend);
+  render(<TermWorkspacePage termId="term-1" />);
+  const today = await screen.findByRole("region", { name: "Today" });
+  expect(within(today).getByText("Cancel · 2026-02-09")).toBeVisible();
+  expect(within(today).getByText(/No future meeting is scheduled/)).toBeVisible();
+  const attention = screen.getByRole("region", { name: "Needs attention" });
+  expect(within(attention).queryByText("Awaiting confirmation")).toBeNull();
+  expect(within(attention).queryByRole("button", { name: /Lecture 01/ })).toBeNull();
+});
 it("shows the order-check empty state for a dated Term", async () => {
   const { backend } = withDatedMeeting(); setMockBackend(backend); render(<TermWorkspacePage termId="term-1" />);
   expect(await screen.findByText("No order problems found.")).toBeInTheDocument();

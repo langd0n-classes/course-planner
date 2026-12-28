@@ -9,7 +9,10 @@ import type {
   TermActivityDto,
   TermActivityRevisionDto,
   TermActivityRevisionPreviewRequest,
+  TermCalendarExceptionDto,
 } from "@/lib/redesign-contract";
+import type { TermCalendarModel } from "@/lib/term-calendar";
+import { isTermMeetingCancelled } from "@/lib/term-calendar-exceptions";
 import { isUndatedMeeting, localDate } from "@/lib/term-revision-rules";
 import { buildTermDailyDriver } from "@/lib/redesign-workspace";
 import { requestFromRevision } from "@/lib/term-activity-request";
@@ -19,6 +22,8 @@ import { instantToZonedInput, readZonedInput, zoneLabel } from "@/lib/zoned-time
 import TermPlanChanges from "./TermPlanChanges";
 
 type Props = {
+  calendar?: TermCalendarModel;
+  exceptions?: TermCalendarExceptionDto[];
   onPlaceMeetings?: () => void;
   calendarSlots?: { id: string; date: string }[];
   termActivities: TermActivityDto[];
@@ -55,8 +60,9 @@ export default function ActiveTermDailyDriver(props: Props) {
         revisionsByTermActivityId: props.revisionsByTermActivityId,
         today: props.today,
         timeZone: props.timeZone,
+        calendar: props.calendar,
       }),
-    [props.termActivities, props.revisionsByTermActivityId, props.today, props.timeZone],
+    [props.termActivities, props.revisionsByTermActivityId, props.today, props.timeZone, props.calendar],
   );
   const meeting = driver.nextMeeting;
   const nextMilestone = driver.nextMilestone;
@@ -299,12 +305,13 @@ export default function ActiveTermDailyDriver(props: Props) {
               No future meeting is scheduled.
               {props.onPlaceMeetings && props.termActivities.some(activity => {
                 const revision = props.revisionsByTermActivityId[activity.id]?.planned;
-                return !activity.archivedAt && revision?.detail.behaviorFamily === "meeting" && revision.detail.status !== "canceled" && isUndatedMeeting({ delivered: props.revisionsByTermActivityId[activity.id]?.delivered, planned: revision.detail });
+                return !activity.archivedAt && revision?.detail.behaviorFamily === "meeting" && !isTermMeetingCancelled(activity, revision) && isUndatedMeeting({ delivered: props.revisionsByTermActivityId[activity.id]?.delivered, planned: revision.detail });
               }) ? <button type="button" onClick={props.onPlaceMeetings} className="mt-2 block text-sm font-medium text-sky-800 underline">Place meetings on the calendar</button> : null}
             </p>
           )}
         </div>
-        <TermPlanChanges changes={changes} topicLabels={props.topicLabels} timeZoneFor={(revision) => {
+        <TermPlanChanges changes={changes} exceptions={props.exceptions ?? []} calendarSlots={props.calendarSlots ?? []}
+          topicLabels={props.topicLabels} timeZoneFor={(revision) => {
           const activity = props.termActivities.find(({ id }) => id === revision.termActivityId);
           if (!activity || revision.detail.behaviorFamily !== "meeting") return fallbackZone;
           const detail = revision.detail;

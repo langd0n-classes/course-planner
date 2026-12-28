@@ -1,6 +1,16 @@
-import type { CalendarSlotDto, TermCalendarExceptionDto } from "@/lib/redesign-contract";
+import type { CalendarSlotDto, TermActivityDto, TermActivityRevisionDto, TermCalendarExceptionDto } from "@/lib/redesign-contract";
 import { localDate } from "@/lib/term-revision-rules";
 import { instantToZonedInput, zonedInputToInstant } from "@/lib/zoned-time";
+
+// A saved cancellation can itself be a delivery correction.
+export function isTermMeetingCancelled(
+  activity: TermActivityDto,
+  revision: TermActivityRevisionDto,
+): boolean {
+  if (revision.detail.behaviorFamily !== "meeting") return false;
+  const cancelled = /^(canceled|cancelled)$/i;
+  return cancelled.test(revision.detail.status ?? "") || cancelled.test(activity.lifecycleState ?? "");
+}
 
 export function exceptionDates(exception: TermCalendarExceptionDto, slotDate: string | null, timeZone: string) {
   const startDate = localDate(exception.startsAt, timeZone);

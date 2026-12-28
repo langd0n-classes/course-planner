@@ -1,4 +1,6 @@
 import { effectiveRevision, localDate } from "./term-revision-rules";
+import { isTermMeetingCancelled } from "./term-calendar-exceptions";
+import type { TermCalendarModel } from "./term-calendar";
 import type {
   ActivityDto,
   ActivityVersionDto,
@@ -74,6 +76,7 @@ export function buildTermDailyDriver(args: {
   >;
   today: string;
   timeZone?: string | null;
+  calendar?: Pick<TermCalendarModel, "meetingsByActivityId">;
 }): TermDailyDriver {
   const timeZone = args.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const milestoneDate = (value: string, zone: string | null) => {
@@ -90,38 +93,27 @@ export function buildTermDailyDriver(args: {
       ? [{ activity, revision, planned: revisions?.planned ?? null }]
       : [];
   });
+  const projected = args.calendar?.meetingsByActivityId;
   const meetings = effective
-    .filter(({ activity, revision }) => revision.detail.behaviorFamily === "meeting" && !/^(canceled|cancelled)$/i.test(revision.detail.status ?? "") && !/^(canceled|cancelled)$/i.test(activity.lifecycleState ?? ""))
-    .sort((left, right) => {
-      if (
-        left.revision.detail.behaviorFamily !== "meeting" ||
-        right.revision.detail.behaviorFamily !== "meeting"
-      )
-        return 0;
-      return (left.revision.detail.startsAt ?? "").localeCompare(
-        right.revision.detail.startsAt ?? "",
-      );
-    });
-  const futureMeetings = meetings
-    .filter(({ revision }) => {
-      if (revision.detail.behaviorFamily !== "meeting") return false;
-      return (
-        Boolean(revision.detail.startsAt) &&
-        localDate(revision.detail.startsAt!, timeZone)! >= localDate(args.today, timeZone)! &&
-        revision.detail.status !== "canceled"
-      );
+    .flatMap(({ activity, revision }) => {
+      if (revision.detail.behaviorFamily !== "meeting" || isTermMeetingCancelled(activity, revision)) return [];
+      const meeting = projected?.get(activity.id);
+      if (meeting?.state === "cancelled") return [];
+      const startsAt = meeting ? meeting.startsAt : revision.detail.startsAt;
+      const date = meeting?.date ?? localDate(startsAt, timeZone);
+      return [{ activity, revision, date, startsAt }];
     })
-    .map((meeting) => ({
-      ...meeting,
-      meetingOrdinal: meetings.indexOf(meeting) + 1,
-    }));
+    .sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "") ||
+      (a.startsAt ?? "").localeCompare(b.startsAt ?? ""));
+  const today = localDate(args.today, timeZone)!;
+  const nextIndex = meetings.findIndex(({ startsAt, date }) => startsAt && date && date >= today);
   const milestones = effective
     .flatMap(({ activity, revision }) =>
       revision.milestones
         .map((milestone, milestoneIndex) => ({ milestone, milestoneIndex }))
         .filter(
           ({ milestone }) =>
-            milestone.occursAt && milestoneDate(milestone.occursAt, milestone.timeZone)! >= localDate(args.today, timeZone)!,
+            milestone.occursAt && milestoneDate(milestone.occursAt, milestone.timeZone)! >= today,
         )
         .map(({ milestone, milestoneIndex }) => ({
           activity,
@@ -132,7 +124,11 @@ export function buildTermDailyDriver(args: {
         })),
     )
     .sort((left, right) => left.occursAt.localeCompare(right.occursAt));
-  const current = futureMeetings[0] ?? null;
+  const current = nextIndex < 0 ? null : {
+    activity: meetings[nextIndex].activity,
+    revision: meetings[nextIndex].revision,
+    meetingOrdinal: nextIndex + 1,
+  };
   const activeTopicVersionIds =
     current?.revision.topicActions.map((action) => action.topicVersionId) ?? [];
   return {

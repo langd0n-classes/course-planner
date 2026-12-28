@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createPastDatedTermFixture } from "./redesign-fixtures";
+import { createPastDatedTermFixture, createTermCalendarException } from "./redesign-fixtures";
+import { buildTermWorkspaceModel } from "./term-calendar";
 import {
   buildActivityBoardColumns,
   buildTopicFlow,
@@ -148,6 +149,34 @@ describe("compareLearningModuleVersions", () => {
 });
 
 describe("buildTermDailyDriver", () => {
+  it.each([
+    { targetDate: "2025-01-15", today: "2025-01-13", ordinal: 1 },
+    { targetDate: "2025-01-14", today: "2025-01-13", ordinal: 1 },
+    { targetDate: "2025-01-15", today: "2025-01-15", ordinal: 2 },
+  ])("shows meeting $ordinal on $today after moving the first meeting to $targetDate at 16:00", ({ targetDate, today, ordinal }) => {
+    const fixture = createPastDatedTermFixture("mid-flight");
+    const input = {
+      ...fixture,
+      term: fixture.createRequest,
+      termActivities: fixture.termActivities.slice(0, 2),
+      today,
+      timeZone: "UTC",
+      exceptions: [createTermCalendarException({
+        action: "replace",
+        calendarSlotId: fixture.calendarSlots[0].id,
+        targetDate,
+        startsAt: `${targetDate}T16:00:00Z`,
+        provenance: { termCalendarExceptionPreview: { version: 1, baseSlots: {}, timeZone: "UTC" } },
+      })],
+    };
+    const calendar = buildTermWorkspaceModel(input);
+    expect(calendar.meetingsByActivityId.get(fixture.termActivities[0].id)).toMatchObject({ date: targetDate });
+    expect(buildTermDailyDriver({ ...input, calendar }).nextMeeting).toMatchObject({
+      activity: { id: fixture.termActivities[ordinal === 1 ? 1 : 0].id },
+      meetingOrdinal: ordinal,
+    });
+  });
+
   it("treats a meeting already past locally as past even when its UTC date is today", () => {
     const previousTimeZone = process.env.TZ;
     process.env.TZ = "America/New_York";

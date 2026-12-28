@@ -1,4 +1,5 @@
 import { effectiveRevision, localDate } from "./term-revision-rules";
+import { isTermMeetingCancelled } from "./term-calendar-exceptions";
 import type {
   CalendarSlotDto,
   Id,
@@ -41,7 +42,7 @@ export type TermOrderResult = {
 };
 export type CheckTermOrderArgs = Pick<
   Parameters<typeof buildTermDailyDriver>[0],
-  "termActivities" | "revisionsByTermActivityId"
+  "termActivities" | "revisionsByTermActivityId" | "calendar"
 > & {
   topicVersions: Pick<TopicVersionDto, "id" | "topicId">[];
   calendarSlots: Pick<CalendarSlotDto, "id" | "date">[];
@@ -71,6 +72,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
   let unmappedActionCount = 0;
   const topicIds = new Map(args.topicVersions.map((v) => [v.id, v.topicId]));
   const slots = new Map(args.calendarSlots.map((s) => [s.id, s.date]));
+  const projected = args.calendar?.meetingsByActivityId;
   const effective = args.termActivities.flatMap((activity) => {
     const revisions = args.revisionsByTermActivityId[activity.id];
     const revision = effectiveRevision(revisions);
@@ -78,7 +80,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
       activity.archivedAt != null ||
       canceled(activity.lifecycleState) ||
       (revision?.detail.behaviorFamily === "meeting" &&
-        canceled(revision.detail.status)) ||
+        (projected?.get(activity.id)?.state === "cancelled" || isTermMeetingCancelled(activity, revision))) ||
       (revision?.detail.behaviorFamily !== "meeting" &&
         canceled(revision?.detail.lifecycleState))
     )
@@ -91,10 +93,10 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
     let date: string | null = null;
     if (revision?.detail.behaviorFamily === "meeting") {
       // Match the daily driver: a delivered revision may retain its old slot.
-      date =
-        revision.detail.startsAt != null
+      date = projected?.get(activity.id)?.date ??
+        (revision.detail.startsAt != null
           ? day(revision.detail.startsAt, args.timeZone)
-          : day(slots.get(revision.detail.calendarSlotId ?? ""));
+          : day(slots.get(revision.detail.calendarSlotId ?? "")));
       meetings.set(activity.id, { id: activity.id, date });
     } else if (revision) {
       const due = revision.milestones.filter((m) => m.role === "due");

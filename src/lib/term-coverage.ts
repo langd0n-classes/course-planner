@@ -1,5 +1,6 @@
 import type { CoverageLevel, Id, TermActivityDto, TermActivityRevisionDto, TopicVersionDto } from "./redesign-contract";
-import type { TermCalendarInput, TermCalendarModel } from "./term-calendar";
+import type { MeetingState, TermCalendarInput, TermCalendarModel } from "./term-calendar";
+import { isTermMeetingCancelled } from "./term-calendar-exceptions";
 import { effectiveRevision } from "./term-revision-rules";
 
 export const COVERAGE_LABELS: Record<CoverageLevel, string> = {
@@ -26,9 +27,12 @@ export function termActivityDates(calendar: TermCalendarModel, revisions: TermCa
   return new Map([...datesByActivity].map(([id, { date }]) => [id, date]));
 }
 
-export function contributesTermCoverage(activity: TermActivityDto, revision: TermActivityRevisionDto) {
-  const status = revision.detail.behaviorFamily === "meeting" ? revision.detail.status : revision.detail.lifecycleState;
-  return !activity.archivedAt && ![activity.lifecycleState, status].some((value) => /^(canceled|cancelled)$/i.test(value ?? ""));
+export function contributesTermCoverage(activity: TermActivityDto, revision: TermActivityRevisionDto, state?: MeetingState) {
+  if (activity.archivedAt) return false;
+  if (revision.detail.behaviorFamily === "meeting") {
+    return state !== "cancelled" && !isTermMeetingCancelled(activity, revision);
+  }
+  return ![activity.lifecycleState, revision.detail.lifecycleState].some((value) => /^(canceled|cancelled)$/i.test(value ?? ""));
 }
 
 export function buildTermCoverage(
@@ -46,7 +50,7 @@ export function buildTermCoverage(
   const assessments = [];
   for (const activity of activities) {
     const revision = effectiveRevision(revisions[activity.id]);
-    if (!revision || !contributesTermCoverage(activity, revision)) continue;
+    if (!revision || !contributesTermCoverage(activity, revision, calendar.meetingsByActivityId.get(activity.id)?.state)) continue;
     if (revision.detail.behaviorFamily === "assessment") assessments.push(activity);
     const date = datesByActivity.get(activity.id);
     if (!date) continue;
