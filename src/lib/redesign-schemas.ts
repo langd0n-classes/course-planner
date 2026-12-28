@@ -196,6 +196,11 @@ export const createTermSchema = z
     courseId: z.string().uuid(),
     institutionId: z.string().uuid(),
     academicCalendarId: z.string().uuid(),
+    startFrom: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("earlier"), sourceTermId: z.string().uuid() }),
+      z.object({ kind: z.literal("current") }),
+    ]).optional(),
+    startingPlanToken: z.string().min(1).optional(),
     code: z.string().min(1),
     name: z.string().min(1),
     startDate: isoDate.optional(),
@@ -210,6 +215,9 @@ export const createTermSchema = z
     meetingPatterns: z.array(termMeetingPatternRequestSchema).min(1).optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.mode === "apply" && data.startFrom && !data.startingPlanToken) {
+      ctx.addIssue({ code: "custom", path: ["startingPlanToken"], message: "Preview the starting plan before creating the Term" });
+    }
     if (data.institutionTerm) {
       if (!data.meetingPatterns) {
         ctx.addIssue({ code: "custom", path: ["meetingPatterns"], message: "meetingPatterns is required with institutionTerm" });

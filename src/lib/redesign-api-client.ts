@@ -52,6 +52,7 @@ import type {
   CreateInstitutionRequest,
   CreateTermApplyResponse,
   CreateTermPreviewResponse,
+  TermStartingPlanOptions,
   GetActivityResponse,
   GetActivityTypeResponse,
   GetActivityVersionResponse,
@@ -120,7 +121,7 @@ import type {
 
 // Saved dates plus a role pattern (existing callers), or a named institution
 // term plus meeting patterns.
-export type TermCreationInput =
+export type TermCreationInput = TermStartingPlanOptions & (
   | {
       courseId: Id;
       institutionId: Id;
@@ -131,7 +132,8 @@ export type TermCreationInput =
       endDate: string;
       meetingPattern: MeetingPatternDto;
     }
-  | Omit<CreateInstitutionTermOfferingRequest, "mode">;
+  | Omit<CreateInstitutionTermOfferingRequest, "mode">
+);
 
 // ---------------------------------------------------------------------------
 // HTTP helpers

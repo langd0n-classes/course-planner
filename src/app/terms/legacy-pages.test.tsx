@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, type ImpactReport, type Term } from "@/lib/api-client";
+import { api, type ImpactReport } from "@/lib/api-client";
 import ImpactPage from "./[id]/impact/page";
 import TermsPage from "./page";
 
-const route = vi.hoisted(() => ({ id: "term-1" }));
-vi.mock("next/navigation", () => ({ useParams: () => route }));
+const { route, redirect } = vi.hoisted(() => ({ route: { id: "term-1" }, redirect: vi.fn() }));
+vi.mock("next/navigation", () => ({ useParams: () => route, redirect }));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -70,33 +70,8 @@ describe("legacy page loading", () => {
     expect(screen.queryByText("Report for term-1")).not.toBeInTheDocument();
   });
 
-  it("uses the signed-in instructor through a list refresh without an instructor selector", async () => {
-    const term: Term = {
-      id: "term-1", code: "F26", name: "Fall", courseCode: "TEST",
-      startDate: "2026-09-01", endDate: "2026-12-01",
-      instructorId: "instructor-1", meetingPattern: null,
-    };
-    const instructors = [
-      { id: "instructor-1", name: "First", email: "first@example.test" },
-    ];
-    const getTerms = vi.spyOn(api, "getTerms").mockResolvedValueOnce([term]).mockResolvedValue([]);
-    const getInstructors = vi.spyOn(api, "getInstructors").mockResolvedValue(instructors);
-    vi.spyOn(api, "deleteTerm").mockResolvedValue({ deleted: true });
-    vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<TermsPage />);
-    await screen.findByText("Fall");
-    fireEvent.click(screen.getByRole("button", { name: "Create Term" }));
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(screen.getByText("First")).toBeInTheDocument();
-    expect(getInstructors).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    await waitFor(() => { expect(screen.queryByText("Fall")).not.toBeInTheDocument(); });
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
-    expect(getTerms).toHaveBeenCalledTimes(2);
-    expect(getInstructors).toHaveBeenCalledTimes(2);
-    const create = vi.spyOn(api, "createTerm").mockResolvedValue(term);
-    fireEvent.submit(screen.getByRole("button", { name: "Create" }).closest("form")!);
-    await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ instructorId: "instructor-1" })));
+  it("redirects the legacy list to the redesigned course and Term list", () => {
+    TermsPage();
+    expect(redirect).toHaveBeenCalledWith("/#home-courses");
   });
 });

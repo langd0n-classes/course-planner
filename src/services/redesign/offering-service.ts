@@ -251,73 +251,80 @@ export async function computePlannedDeliveredDiff(
   return db.$transaction(async (tx) => {
     const offering = await getOwnedTermLearningModuleForInstructor(tx, instructorId, termLearningModuleId);
 
-    const [planned, delivered] = await Promise.all([
-      loadSnapshot(tx, offering.learningModuleVersionId),
-      loadSnapshot(tx, offering.deliveredLearningModuleVersionId),
-    ]);
+    return compareModuleDelivery(tx, offering);
+  });
+}
 
-    const plannedMap = new Map(planned.map((entry) => [entry.topicId, entry]));
-    const deliveredMap = new Map(delivered.map((entry) => [entry.topicId, entry]));
-    const topicIds = new Set([...plannedMap.keys(), ...deliveredMap.keys()]);
+export async function compareModuleDelivery(
+  tx: RedesignTx,
+  offering: Pick<TermLearningModule, "id" | "learningModuleVersionId" | "deliveredLearningModuleVersionId">,
+) {
+  const [planned, delivered] = await Promise.all([
+    loadSnapshot(tx, offering.learningModuleVersionId),
+    loadSnapshot(tx, offering.deliveredLearningModuleVersionId),
+  ]);
 
-    const changes: PlannedDeliveredTopicChange[] = [];
-    for (const topicId of topicIds) {
-      const plannedEntry = plannedMap.get(topicId) ?? null;
-      const deliveredEntry = deliveredMap.get(topicId) ?? null;
+  const plannedMap = new Map(planned.map((entry) => [entry.topicId, entry]));
+  const deliveredMap = new Map(delivered.map((entry) => [entry.topicId, entry]));
+  const topicIds = new Set([...plannedMap.keys(), ...deliveredMap.keys()]);
 
-      if (plannedEntry && !deliveredEntry && offering.deliveredLearningModuleVersionId) {
+  const changes: PlannedDeliveredTopicChange[] = [];
+  for (const topicId of topicIds) {
+    const plannedEntry = plannedMap.get(topicId) ?? null;
+    const deliveredEntry = deliveredMap.get(topicId) ?? null;
+
+    if (plannedEntry && !deliveredEntry && offering.deliveredLearningModuleVersionId) {
+      changes.push({
+        topicId,
+        kind: "removed",
+        plannedTopicVersionId: plannedEntry.topicVersionId,
+        deliveredTopicVersionId: null,
+        plannedSequence: plannedEntry.sequence,
+        deliveredSequence: null,
+      });
+    } else if (!plannedEntry && deliveredEntry) {
+      changes.push({
+        topicId,
+        kind: "added",
+        plannedTopicVersionId: null,
+        deliveredTopicVersionId: deliveredEntry.topicVersionId,
+        plannedSequence: null,
+        deliveredSequence: deliveredEntry.sequence,
+      });
+    } else if (plannedEntry && deliveredEntry) {
+      if (plannedEntry.topicVersionId !== deliveredEntry.topicVersionId) {
         changes.push({
           topicId,
-          kind: "removed",
+          kind: "changed",
           plannedTopicVersionId: plannedEntry.topicVersionId,
-          deliveredTopicVersionId: null,
-          plannedSequence: plannedEntry.sequence,
-          deliveredSequence: null,
-        });
-      } else if (!plannedEntry && deliveredEntry) {
-        changes.push({
-          topicId,
-          kind: "added",
-          plannedTopicVersionId: null,
           deliveredTopicVersionId: deliveredEntry.topicVersionId,
-          plannedSequence: null,
+          plannedSequence: plannedEntry.sequence,
           deliveredSequence: deliveredEntry.sequence,
         });
-      } else if (plannedEntry && deliveredEntry) {
-        if (plannedEntry.topicVersionId !== deliveredEntry.topicVersionId) {
-          changes.push({
-            topicId,
-            kind: "changed",
-            plannedTopicVersionId: plannedEntry.topicVersionId,
-            deliveredTopicVersionId: deliveredEntry.topicVersionId,
-            plannedSequence: plannedEntry.sequence,
-            deliveredSequence: deliveredEntry.sequence,
-          });
-        } else if (plannedEntry.sequence !== deliveredEntry.sequence) {
-          changes.push({
-            topicId,
-            kind: "reordered",
-            plannedTopicVersionId: plannedEntry.topicVersionId,
-            deliveredTopicVersionId: deliveredEntry.topicVersionId,
-            plannedSequence: plannedEntry.sequence,
-            deliveredSequence: deliveredEntry.sequence,
-          });
-        }
+      } else if (plannedEntry.sequence !== deliveredEntry.sequence) {
+        changes.push({
+          topicId,
+          kind: "reordered",
+          plannedTopicVersionId: plannedEntry.topicVersionId,
+          deliveredTopicVersionId: deliveredEntry.topicVersionId,
+          plannedSequence: plannedEntry.sequence,
+          deliveredSequence: deliveredEntry.sequence,
+        });
       }
     }
+  }
 
-    const topicChanges = [...changes].sort((left, right) => {
-      const leftSequence = left.deliveredSequence ?? left.plannedSequence ?? Number.MAX_SAFE_INTEGER;
-      const rightSequence = right.deliveredSequence ?? right.plannedSequence ?? Number.MAX_SAFE_INTEGER;
-      if (leftSequence !== rightSequence) return leftSequence - rightSequence;
-      return left.topicId.localeCompare(right.topicId);
-    });
-
-    return {
-      termLearningModuleId: offering.id,
-      plannedLearningModuleVersionId: offering.learningModuleVersionId,
-      deliveredLearningModuleVersionId: offering.deliveredLearningModuleVersionId,
-      topicChanges,
-    };
+  const topicChanges = [...changes].sort((left, right) => {
+    const leftSequence = left.deliveredSequence ?? left.plannedSequence ?? Number.MAX_SAFE_INTEGER;
+    const rightSequence = right.deliveredSequence ?? right.plannedSequence ?? Number.MAX_SAFE_INTEGER;
+    if (leftSequence !== rightSequence) return leftSequence - rightSequence;
+    return left.topicId.localeCompare(right.topicId);
   });
+
+  return {
+    termLearningModuleId: offering.id,
+    plannedLearningModuleVersionId: offering.learningModuleVersionId,
+    deliveredLearningModuleVersionId: offering.deliveredLearningModuleVersionId,
+    topicChanges,
+  };
 }

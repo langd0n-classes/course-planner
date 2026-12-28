@@ -363,13 +363,14 @@ function resolvePlannedVersionId(
   if (selectionMap.has(offering.id)) {
     return selectionMap.get(offering.id)!;
   }
-  if (
-    offering.deliveredLearningModuleVersionId &&
-    offering.deliveredLearningModuleVersionId !== offering.learningModuleVersionId
-  ) {
-    return offering.deliveredLearningModuleVersionId;
-  }
-  return offering.learningModuleVersionId;
+  return sourceVersionForClone(offering);
+}
+
+export function sourceVersionForClone(offering: {
+  learningModuleVersionId: string;
+  deliveredLearningModuleVersionId: string | null;
+}) {
+  return offering.deliveredLearningModuleVersionId ?? offering.learningModuleVersionId;
 }
 
 export async function previewTermClone(db: RedesignDb, input: CloneRequest) {

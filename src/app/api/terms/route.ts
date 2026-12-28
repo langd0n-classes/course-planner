@@ -63,6 +63,8 @@ export async function POST(request: NextRequest) {
       academicCalendarId: parsed.data.academicCalendarId,
       code: parsed.data.code,
       name: parsed.data.name,
+      ...(parsed.data.startFrom && { startFrom: parsed.data.startFrom }),
+      ...(parsed.data.startingPlanToken && { startingPlanToken: parsed.data.startingPlanToken }),
     };
     // The schema guarantees one of the two request shapes.
     const input: CreateTermInput = parsed.data.institutionTerm
@@ -81,6 +83,7 @@ export async function POST(request: NextRequest) {
         calendarSlotCandidates: preview.calendarSlotCandidates.map(toCalendarSlotCandidateDto),
         conflicts: preview.conflicts,
         warnings: preview.warnings,
+        ...(preview.startingPlan && { startingPlan: preview.startingPlan }),
         ...(preview.calendarSource
           ? {
               calendarSource: preview.calendarSource,

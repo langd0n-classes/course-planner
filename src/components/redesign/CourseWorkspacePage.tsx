@@ -872,6 +872,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
             courseId={courseId}
             institutions={institutions}
             calendars={calendars}
+            earlierTerms={terms}
             meetingTypes={meetingTypeOptions(activityTypes, activityTypeVersionsById, enabledTypeVersionIds)}
             focusOnOpen
             onTermCreated={() => { setShowCreateTerm(false); void loadWorkspace(); }}
