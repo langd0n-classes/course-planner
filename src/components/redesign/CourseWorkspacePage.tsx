@@ -118,6 +118,11 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
   const [courseEdit, setCourseEdit] = useState<{ title: string; number: string; description: string; saving: boolean; error?: string } | null>(null);
   const [effortSettingsRevision, setEffortSettingsRevision] = useState(0);
   const [showTopicBrowser, setShowTopicBrowser] = useState(false);
+  // Focus waits for the disclosure to be open: a browser cannot focus inside a closed one.
+  const [topicTitleFocusRequest, setTopicTitleFocusRequest] = useState(0);
+  useEffect(() => {
+    if (topicTitleFocusRequest > 0 && showTopicBrowser) document.getElementById("new-topic-title")?.focus();
+  }, [topicTitleFocusRequest, showTopicBrowser]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [course, setCourse] = useState<Awaited<ReturnType<typeof redesignApi.getCourse>> | null>(null);
@@ -281,7 +286,7 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
     await loadWorkspace();
   }
 
-  async function handleMoveActivity(activityVersionId: Id, destination: Id | "unassigned" | "cross-cutting") {
+  async function handleMoveActivity(activityVersionId: Id, destination: Id | "unassigned" | "cross-cutting", activityIdsByVersionId?: Record<Id, Id>) {
     if (destination === "cross-cutting") {
       throw new Error("Choose the learning-module scope in the activity detail before making an activity cross-cutting.");
     }
@@ -290,6 +295,7 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
       currentVersionsByLearningModuleId,
       activityVersionId,
       destinationLearningModuleId: destination === "unassigned" ? null : destination,
+      activityIdsByVersionId,
     });
     try {
       // Sequential and destination-first (see planActivityMove): a failure part
@@ -533,7 +539,7 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
 
   function openTopicForm() {
     setShowTopicBrowser(true);
-    if (createTopicState.open) document.getElementById("new-topic-title")?.focus();
+    if (createTopicState.open) setTopicTitleFocusRequest((request) => request + 1);
     else setCreateTopicState({ open: true, stableCode: "", title: "", category: "", codeOverridden: false, submitting: false, error: null });
   }
 

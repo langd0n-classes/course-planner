@@ -46,7 +46,7 @@ function backend() {
     },
     listLearningModules: vi.fn(async () => []),
     getLearningModule: vi.fn(),
-    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {} })),
+    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} })),
     listTopics: vi.fn(async () => [savedTopic, other]),
     listTopicPrerequisites: vi.fn(async () =>
       savedPrerequisites.map((prerequisiteTopicId) => ({
@@ -600,8 +600,62 @@ describe("TopicWorkspacePage placements", () => {
     expect(within(section).getByText("Probability is assessed in Probability quiz (Foundations) before it is introduced in Probability lecture (Advanced).")).toBeInTheDocument();
   });
 
+  const board = (activities: unknown[], extra: Record<string, unknown> = {}) => vi.fn(async () => ({ activities, effortSizes: [], topicIdsByVersionId: { v1: "t1" }, activityIdsByVersionId: {}, ...extra }));
+  const entry = (id: string, title: string, actions: unknown[]) => ({ activity: mkActivity(id), currentVersion: mkVersion(id, title), topicActions: actions, learningModuleScopes: [] });
+
+  it("keeps the Module placement and the order warning after an effort-only Activity version", async () => {
+    withPlacements({
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: modules.find((m) => m.id === id)!, currentVersion: id === "lm-1" ? lmVersion("1", "Foundations", 1, ["quiz-old"]) : lmVersion("2", "Advanced", 2, ["lecture"]) })),
+      getCourseActivityBoard: board(
+        [entry("lecture", "Probability lecture", [act("lecture", "introduced")]), entry("quiz", "Probability quiz", [act("quiz", "assessed")])],
+        { activityIdsByVersionId: { "av-quiz-old": "a-quiz", "av-quiz": "a-quiz", "av-lecture": "a-lecture" } },
+      ),
+    });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    await waitFor(() => expect(within(section).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Probability quiz — Assessed · Foundations",
+      "Probability lecture — Introduced · Advanced",
+    ]));
+    expect(within(section).getByText("Probability is assessed in Probability quiz (Foundations) before it is introduced in Probability lecture (Advanced).")).toBeInTheDocument();
+  });
+
+  it("lists every Module that holds an Activity and still reports the inversion", async () => {
+    const three = [...modules, { id: "lm-3", courseId: "c1", stableCode: "M3", currentVersionId: "lmv-3", archivedAt: null }];
+    withPlacements({
+      listLearningModules: vi.fn(async () => three),
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: three.find((m) => m.id === id)!, currentVersion: ({ "lm-1": lmVersion("1", "Foundations", 1, ["quiz"]), "lm-2": lmVersion("2", "Advanced", 2, ["lecture"]), "lm-3": lmVersion("3", "Capstone", 3, ["quiz"]) } as Record<string, unknown>)[id] })),
+      getCourseActivityBoard: board([entry("lecture", "Probability lecture", [act("lecture", "introduced")]), entry("quiz", "Probability quiz", [act("quiz", "assessed")])]),
+    });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    await waitFor(() => expect(within(section).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Probability quiz — Assessed · Foundations, Capstone",
+      "Probability lecture — Introduced · Advanced",
+    ]));
+    expect(within(section).getByText(/is assessed in Probability quiz \(Foundations\) before it is introduced/)).toBeInTheDocument();
+  });
+
+  it("orders placements by Module across Topic versions", async () => {
+    const actV1b = (activity: string, kind: "introduced" | "practiced" | "assessed") => ({ ...act(activity, kind), topicVersionId: "v1b" });
+    withPlacements({
+      getCourseActivityBoard: board(
+        [entry("quiz", "Probability quiz", [actV1b("quiz", "assessed")]), entry("lecture", "Probability lecture", [act("lecture", "introduced")])],
+        { topicIdsByVersionId: { v1: "t1", v1b: "t1" } },
+      ),
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: modules.find((m) => m.id === id)!, currentVersion: id === "lm-1" ? lmVersion("1", "Foundations", 1, ["lecture"]) : lmVersion("2", "Advanced", 2, ["quiz"]) })),
+    });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    await waitFor(() => expect(within(section).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Probability lecture — Introduced · Foundations",
+      "Probability quiz — Assessed · Advanced",
+    ]));
+    expect(within(section).queryByText(/before it is introduced/)).not.toBeInTheDocument();
+  });
+
   it("says plainly when the Topic is not placed and points to the board", async () => {
-    withPlacements({ getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {} })) });
+    withPlacements({ getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} })) });
     render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
     const section = await screen.findByRole("region", { name: "Where this Topic is used" });
     expect(within(section).getByText("No Activity introduces, practices or assesses this Topic yet.")).toBeInTheDocument();
@@ -609,7 +663,7 @@ describe("TopicWorkspacePage placements", () => {
   });
 
   it("keeps the editor usable and offers a retry when placements fail to load", async () => {
-    const board = vi.fn().mockRejectedValueOnce(new Error("Board down")).mockResolvedValue({ activities: [], effortSizes: [], topicIdsByVersionId: {} });
+    const board = vi.fn().mockRejectedValueOnce(new Error("Board down")).mockResolvedValue({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} });
     withPlacements({ getCourseActivityBoard: board });
     render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
     expect(await screen.findByDisplayValue("Probability")).toBeInTheDocument();

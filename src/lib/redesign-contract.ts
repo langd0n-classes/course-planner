@@ -562,6 +562,8 @@ export type CourseActivityBoardResponse = {
   }>;
   effortSizes: CourseEffortSizeDto[];
   topicIdsByVersionId: Record<Id, Id>;
+  /** Every version of each Course Activity, keyed to its Activity. Learning Modules pin older versions. */
+  activityIdsByVersionId: Record<Id, Id>;
 };
 
 export type GetActivityResponse = { activity: ActivityDto; currentVersion: ActivityVersionDto | null };

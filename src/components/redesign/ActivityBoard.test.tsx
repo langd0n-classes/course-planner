@@ -17,7 +17,7 @@ function renderBoard(onMove = vi.fn(async () => {}), initialScopes: ActivityVers
         learningModuleScopes: initialScopes,
       }],
       effortSizes: [],
-      topicIdsByVersionId: { "tv-1": "topic-1" },
+      topicIdsByVersionId: { "tv-1": "topic-1" }, activityIdsByVersionId: {},
     })),
     listCourseEffortSizes: vi.fn(async () => []),
     listCourseEffortPartKinds: vi.fn(async () => []),
@@ -33,7 +33,7 @@ describe("ActivityBoard", () => {
     const control = await screen.findByLabelText("Move Probability workshop to");
     expect(screen.getByRole("region", { name: "Probability" })).toHaveAttribute("tabindex", "0");
     fireEvent.change(control, { target: { value: "lm-1" } });
-    await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1"));
+    await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1", {}));
     expect(screen.getByText("Moved activity to Probability.")).toBeInTheDocument();
   });
 
@@ -43,7 +43,7 @@ describe("ActivityBoard", () => {
     control.focus();
     fireEvent.keyDown(control, { key: "ArrowDown" });
     fireEvent.change(control, { target: { value: "lm-1" } });
-    await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1"));
+    await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1", {}));
     expect(screen.getByLabelText("Move Probability workshop to")).toHaveFocus();
   });
 
@@ -52,7 +52,7 @@ describe("ActivityBoard", () => {
     const card = await screen.findByText("Probability workshop");
     fireEvent.dragStart(card.closest("article")!);
     fireEvent.drop(screen.getAllByText("Probability").find((element) => element.tagName === "P")!.parentElement!);
-    await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1"));
+    await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1", {}));
     fireEvent.click(screen.getByRole("button", { name: /Probability workshop/ }));
     expect(await screen.findByText("Also introduced: W2")).toBeInTheDocument();
     expect(screen.getByText("Probability: Probability workshop (I)")).toBeInTheDocument();
@@ -125,7 +125,7 @@ it("keeps Topic gaps hidden until the board loads and opens the selected Topic a
   const load = vi.fn<() => Promise<CourseActivityBoardResponse>>().mockRejectedValueOnce(new Error("Board unavailable")).mockResolvedValue({
     activities: [{ activity, currentVersion: version, topicActions: [], learningModuleScopes: [] }],
     effortSizes: [],
-    topicIdsByVersionId: {},
+    topicIdsByVersionId: {}, activityIdsByVersionId: {},
   });
   renderBoard(undefined, undefined, undefined, undefined, load);
   expect(screen.getByText("Loading Activity board…")).toBeInTheDocument();
@@ -159,7 +159,7 @@ const courseworkBoard: CourseActivityBoardResponse = {
     learningModuleScopes: [],
   }],
   effortSizes: [],
-  topicIdsByVersionId: {},
+  topicIdsByVersionId: {}, activityIdsByVersionId: {},
 };
 
 const boardProps = {

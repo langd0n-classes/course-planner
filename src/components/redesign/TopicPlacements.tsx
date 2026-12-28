@@ -20,11 +20,13 @@ const ACTION_LABEL = { introduced: "Introduced", practiced: "Practiced", assesse
 /** Design-level placements: Course Activities and their Learning Modules, not dated Term items. */
 export default function TopicPlacements({ courseId, topicTitle, occurrences, findings, error, onRetry }: Props) {
   const boardHref = `/courses/${courseId}#activity-board`;
-  const rows = new Map<Id, { item: TopicFlowOccurrence; actions: string[] }>();
+  // One row per Activity; an Activity in several Modules lists each of them.
+  const rows = new Map<Id, { item: TopicFlowOccurrence; actions: string[]; places: string[] }>();
   for (const item of occurrences ?? []) {
-    const row = rows.get(item.activityVersionId);
-    if (row) row.actions.push(ACTION_LABEL[item.action]);
-    else rows.set(item.activityVersionId, { item, actions: [ACTION_LABEL[item.action]] });
+    const row = rows.get(item.activityVersionId) ?? { item, actions: [], places: [] };
+    rows.set(item.activityVersionId, row);
+    if (!row.actions.includes(ACTION_LABEL[item.action])) row.actions.push(ACTION_LABEL[item.action]);
+    if (!row.places.includes(item.columnLabel)) row.places.push(item.columnLabel);
   }
   return (
     <section aria-labelledby="topic-placements-heading" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -44,10 +46,10 @@ export default function TopicPlacements({ courseId, topicTitle, occurrences, fin
         </p>
       ) : (
         <ol className="mt-3 space-y-2">
-          {[...rows.values()].map(({ item, actions }) => (
+          {[...rows.values()].map(({ item, actions, places }) => (
             <li key={item.activityVersionId} className="text-sm text-slate-800">
               <Link href={`/courses/${courseId}?activity=${encodeURIComponent(item.activityId)}#activity-board`} className="font-medium text-sky-800 underline">{item.activityTitle}</Link>
-              {` — ${actions.join(", ")} · ${item.columnLabel}`}
+              {` — ${actions.join(", ")} · ${places.join(", ")}`}
             </li>
           ))}
         </ol>

@@ -18,7 +18,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   if (!instructor) return unauthorized();
 
   try {
-    const { activities, effortSizes, actionsByVersionId, topicIdsByVersionId } =
+    const { activities, effortSizes, actionsByVersionId, topicIdsByVersionId, activityIdsByVersionId } =
       await readCourseActivityBoard(prisma, instructor.id, id);
     return ok({
       activities: activities.map((activity) => {
@@ -32,6 +32,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       }),
       effortSizes: effortSizes.map(toCourseEffortSizeDto),
       topicIdsByVersionId,
+      activityIdsByVersionId,
     } satisfies CourseActivityBoardResponse);
   } catch (error) {
     if (error instanceof DomainInvariantError) return notFound(error.message);

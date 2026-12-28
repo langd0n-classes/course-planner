@@ -6,6 +6,7 @@ const tx = vi.hoisted(() => ({
   activity: { findMany: vi.fn() },
   activityVersionTopicAction: { findMany: vi.fn() },
   courseEffortSize: { findMany: vi.fn() },
+  activityVersion: { findMany: vi.fn() },
 }));
 vi.mock("@/lib/prisma", () => ({
   default: { $transaction: (operation: (client: typeof tx) => unknown) => operation(tx) },
@@ -40,11 +41,13 @@ describe("GET Course Activity board", () => {
     tx.course.findUnique.mockResolvedValue({ id: "c1", instructorId: "i1" });
     tx.activity.findMany.mockResolvedValue([]);
     tx.courseEffortSize.findMany.mockResolvedValue([]);
+    tx.activityVersion.findMany.mockResolvedValue([{ id: "av-1", activityId: "a-1" }, { id: "av-2", activityId: "a-1" }]);
     const { GET } = await import("./route");
     const response = await GET(request, context);
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       activities: [], effortSizes: [], topicIdsByVersionId: {},
+      activityIdsByVersionId: { "av-1": "a-1", "av-2": "a-1" },
     });
   });
 });

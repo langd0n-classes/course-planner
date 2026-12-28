@@ -1215,6 +1215,11 @@ export function getCourseActivityBoard(courseId: Id) {
     topicIdsByVersionId: Object.fromEntries(
       [...store.topicVersions.values()].map((version) => [version.id, version.topicId]),
     ),
+    activityIdsByVersionId: Object.fromEntries(
+      [...store.activityVersions.values()]
+        .filter((version) => activities.some(({ activity }) => activity.id === version.activityId))
+        .map((version) => [version.id, version.activityId]),
+    ),
   };
 }
 export function getActivity(id: Id) { const activity = store.activities.get(id); if (!activity) throw new MockNotFoundError("Activity not found"); return { activity: structuredClone(activity), currentVersion: activity.currentVersionId ? getActivityVersion(activity.currentVersionId) : null }; }

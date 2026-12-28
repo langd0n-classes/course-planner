@@ -28,12 +28,13 @@ const board: CourseActivityBoardResponse = {
   ],
   effortSizes: [],
   topicIdsByVersionId: { "tv-joins": "t-joins", "tv-indexes": "t-indexes", "tv-views": "t-views" },
+  activityIdsByVersionId: {},
 };
 
-function renderBoard(props: Partial<React.ComponentProps<typeof ActivityBoard>> = {}) {
-  setMockBackend({ getCourseActivityBoard: async () => board, listCourseEffortSizes: async () => [], listCourseEffortPartKinds: async () => [], replaceActivityTopicActions: vi.fn(async () => []) });
-  return render(<ActivityBoard courseId="course-1" learningModules={modules.map((m) => m.learningModule)}
-    currentVersionsByLearningModuleId={new Map(modules.map((m) => [m.learningModule.id, m.version]))}
+function renderBoard(props: Partial<React.ComponentProps<typeof ActivityBoard>> = {}, boardOverride: CourseActivityBoardResponse = board, boardModules = modules) {
+  setMockBackend({ getCourseActivityBoard: async () => boardOverride, listCourseEffortSizes: async () => [], listCourseEffortPartKinds: async () => [], replaceActivityTopicActions: vi.fn(async () => []) });
+  return render(<ActivityBoard courseId="course-1" learningModules={boardModules.map((m) => m.learningModule)}
+    currentVersionsByLearningModuleId={new Map(boardModules.map((m) => [m.learningModule.id, m.version]))}
     topics={topics}
     currentVersionsByTopicId={new Map(topics.map((topic) => [topic.id, { id: topic.currentVersionId!, topicId: topic.id, revision: 1, title: titles[topic.id.slice(2)]!, category: categories[topic.id.slice(2)]!, description: null, changeSummary: null, publishedAt: null }]))}
     {...props} />);
@@ -106,5 +107,42 @@ describe("Course Topic flow", () => {
     renderBoard();
     fireEvent.click(await screen.findByRole("button", { name: /Join quiz/ }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Introduce Joins" })).toBeEnabled());
+  });
+});
+
+describe("Course flow ordering and placement (#166 review)", () => {
+  it("keeps a Module placement and its order finding after an effort-only Activity version", async () => {
+    const pinned = [module("one", "Foundations", 1, ["quiz-old"]), module("two", "Advanced", 2, ["lecture"])];
+    renderBoard({}, { ...board, activityIdsByVersionId: { "av-quiz-old": "a-quiz", "av-quiz": "a-quiz", "av-lecture": "a-lecture", "av-lab": "a-lab" } }, pinned);
+    const joins = await screen.findByRole("listitem", { name: "Joins" });
+    expect(joins).toHaveTextContent("Foundations: Join quiz (A)");
+    expect(joins).toHaveTextContent("Join quiz (Foundations) before it is introduced");
+    expect(screen.getByRole("region", { name: "Unassigned" })).not.toHaveTextContent("Join quiz");
+  });
+
+  it("orders the flow by Module across Topic versions", async () => {
+    const ordered = [module("one", "Foundations", 1, ["lecture"]), module("two", "Advanced", 2, ["quiz"]), module("three", "Capstone", 3, ["lecture"])];
+    const versions: CourseActivityBoardResponse = {
+      activities: [
+        { activity: mkActivity("quiz"), currentVersion: mkVersion("quiz", "Join quiz"), topicActions: [{ ...action("quiz", "joins", "assessed"), topicVersionId: "tv-joins-2" }], learningModuleScopes: [] },
+        { activity: mkActivity("lecture"), currentVersion: mkVersion("lecture", "Join lecture"), topicActions: [action("lecture", "joins", "introduced")], learningModuleScopes: [] },
+      ],
+      effortSizes: [], topicIdsByVersionId: { "tv-joins": "t-joins", "tv-joins-2": "t-joins" }, activityIdsByVersionId: {},
+    };
+    renderBoard({}, versions, ordered);
+    const joins = await screen.findByRole("listitem", { name: "Joins" });
+    expect(within(joins).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Foundations: Join lecture (I)", "Advanced: Join quiz (A)", "Capstone: Join lecture (I)",
+    ]);
+  });
+
+  it("lists each Module of a repeated Activity and still reports the inversion", async () => {
+    const again = [module("one", "Foundations", 1, ["quiz"]), module("two", "Advanced", 2, ["lecture"]), module("three", "Capstone", 3, ["quiz"])];
+    renderBoard({}, { ...board, activities: board.activities.slice(0, 2) }, again);
+    const repeated = await screen.findByRole("listitem", { name: "Joins" });
+    expect(within(repeated).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Foundations: Join quiz (A)", "Advanced: Join lecture (I)", "Capstone: Join quiz (A)",
+    ]);
+    expect(repeated).toHaveTextContent("Join quiz (Foundations) before it is introduced");
   });
 });
