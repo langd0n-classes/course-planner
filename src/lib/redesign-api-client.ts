@@ -90,6 +90,10 @@ import type {
   TermAdoptionPreviewResponse,
   TermCalendarApplyResponse,
   TermCalendarExceptionDto,
+  TermCalendarExceptionApplyRequest,
+  TermCalendarExceptionApplyResponse,
+  TermCalendarExceptionPreviewRequest,
+  TermCalendarExceptionPreviewResponse,
   TermCalendarPreviewResponse,
   TermLearningModuleDto,
   TermLifecycleTransition,
@@ -97,7 +101,6 @@ import type {
   TopicDto,
   TopicPrerequisiteDto,
   TopicVersionDto,
-  UpdateTermCalendarExceptionRequest,
   UpdateActivityRequest,
   UpdateActivityResponse,
   UpsertActivityTypeVersionRequest,
@@ -134,7 +137,7 @@ export type TermCreationInput =
 // HTTP helpers
 // ---------------------------------------------------------------------------
 
-class ApiError extends Error {
+export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
@@ -694,36 +697,11 @@ const _api = {
       (d) => d.exceptions,
     ),
 
-  createTermCalendarException: (
-    termId: Id,
-    input: {
-      action: "cancel" | "add" | "replace" | "modify";
-      activityTypeVersionId?: Id | null;
-      calendarSlotId?: Id | null;
-      targetDate?: string | null;
-      startsAt?: string | null;
-      endsAt?: string | null;
-      label?: string | null;
-      reason?: string | null;
-      provenance?: unknown;
-    },
-  ): Promise<TermCalendarExceptionDto> =>
-    post<{ exception: TermCalendarExceptionDto }>(`/api/terms/${termId}/calendar-exceptions`, input).then(
-      (d) => d.exception,
-    ),
+  previewTermCalendarException: (termId: Id, input: TermCalendarExceptionPreviewRequest) =>
+    post<TermCalendarExceptionPreviewResponse>(`/api/terms/${termId}/calendar-exceptions/preview`, input),
 
-  updateTermCalendarException: (
-    termId: Id,
-    exceptionId: Id,
-    input: UpdateTermCalendarExceptionRequest,
-  ): Promise<TermCalendarExceptionDto> =>
-    patch<{ exception: TermCalendarExceptionDto }>(
-      `/api/terms/${termId}/calendar-exceptions/${exceptionId}`,
-      input,
-    ).then((d) => d.exception),
-
-  deleteTermCalendarException: (termId: Id, exceptionId: Id): Promise<void> =>
-    del(`/api/terms/${termId}/calendar-exceptions/${exceptionId}`).then(() => undefined),
+  applyTermCalendarException: (termId: Id, input: TermCalendarExceptionApplyRequest) =>
+    post<TermCalendarExceptionApplyResponse>(`/api/terms/${termId}/calendar-exceptions/apply`, input),
 
   // Calendar slots -----------------------------------------------------------
   listCalendarSlots: (termId: Id): Promise<CalendarSlotDto[]> =>

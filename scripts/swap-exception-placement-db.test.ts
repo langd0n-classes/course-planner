@@ -112,7 +112,7 @@ describe.skipIf(!enabled)("swap dates without a class slot", () => {
     expect(await slotOn("2027-03-02")).toBeUndefined();
     expect((await slotOn("2027-03-09"))?.slotType).toBe("holiday");
     for (const date of ["2027-03-02", "2027-03-09"]) {
-      await s.createTermCalendarException(db, termId, { instructorId: owner.id, action: "add", activityTypeVersionId: lectureType, targetDate: new Date(date), label: "Added lecture" });
+      await db.termCalendarException.create({ data: { termId, action: "add", activityTypeVersionId: lectureType, targetDate: new Date(date), label: "Added lecture" } });
     }
     const preview = await s.previewTermCalendar(db, { instructorId: owner.id, termId, meetingPatterns: [] });
     await s.applyTermCalendar(db, { instructorId: owner.id, termId, meetingPatterns: [], previewToken: preview.previewToken, expectedCurrentCalendarSlotCount: preview.expectedCurrentCalendarSlotCount });

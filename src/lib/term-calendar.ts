@@ -14,6 +14,8 @@ import type {
 import { formatSeriesLabel, planSeriesNumbers, type SeriesMeetingInput } from "@/lib/meeting-series";
 import { resolveMeetingZone, type ZonePattern } from "@/lib/meeting-zone";
 import { effectiveRevision, localDate } from "@/lib/term-revision-rules";
+import { instantToZonedInput } from "@/lib/zoned-time";
+import { calendarDateDifference, exceptionDates as scheduleExceptionDates, exceptionScheduleProvenance, shiftCalendarInstant } from "@/lib/term-calendar-exceptions";
 
 // ─── Date helpers (calendar dates are `YYYY-MM-DD` strings; no clock reads) ───
 
@@ -501,9 +503,9 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
 
   // Meetings and milestones from the effective (delivered-over-planned) revision.
   const meetingRows: CalendarMeeting[] = [];
-  const milestoneRows: CalendarMilestone[] = [];
   const undatedMeetings: TermCalendarModel["undatedMeetings"] = [];
   const undatedMilestones: CalendarMilestone[] = [];
+  const adjustedRevisions = { ...args.revisionsByTermActivityId };
 
   // Series numbers use the same planned sequence the server uses at activation.
   const seriesInputs: SeriesMeetingInput[] = [];
@@ -525,31 +527,18 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
   }
   const seriesNumbers = planSeriesNumbers(seriesInputs);
 
+  const originalMeetings = new Map<Id, CalendarMeeting>();
+  const ruleDates = (exception: TermCalendarExceptionDto) => scheduleExceptionDates(
+    exception,
+    exception.calendarSlotId ? slotsById.get(exception.calendarSlotId)?.date ?? null : null,
+    exceptionScheduleProvenance(exception.provenance)?.timeZone ?? timeZone,
+  );
+
   for (const activity of args.termActivities) {
     if (activity.archivedAt) continue;
     const revisions = args.revisionsByTermActivityId[activity.id];
     const revision = effectiveRevision(revisions);
     if (!revision) continue;
-
-    revision.milestones.forEach((milestone, milestoneIndex) => {
-      const row = {
-        kind: "milestone" as const,
-        key: `milestone:${activity.id}:${milestoneIndex}`,
-        activity,
-        label: milestone.label,
-        role: milestone.role,
-        linkedTermActivityId: milestone.linkedTermActivityId,
-        milestoneIndex,
-      };
-      if (!milestone.occursAt) {
-        undatedMilestones.push({ ...row, date: "", occursAt: "" });
-        return;
-      }
-      const date = milestoneDate(milestone, timeZone)!;
-      const entry = { ...row, date, occursAt: milestone.occursAt };
-      milestoneRows.push(entry);
-      push(entry);
-    });
 
     if (revision.detail.behaviorFamily !== "meeting") continue;
     const detail = revision.detail;
@@ -563,7 +552,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
       if (!cancelled) undatedMeetings.push({ activity, revision });
       continue;
     }
-    const delivered = Boolean(revisions?.delivered);
+    const delivered = Boolean(revisions?.delivered) || detail.status === "delivered";
     const state: MeetingState = cancelled
       ? "cancelled"
       : delivered
@@ -571,7 +560,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
         : date < today
           ? "awaiting_confirmation"
           : "planned";
-    const meeting: CalendarMeeting = {
+    let meeting: CalendarMeeting = {
       kind: "meeting",
       key: `meeting:${activity.id}`,
       date,
@@ -589,8 +578,76 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
       state,
       changedFromPlan: differsFromPlan(revisions),
     };
+    originalMeetings.set(activity.id, meeting);
+    if (!cancelled && !delivered) {
+      for (const exception of args.exceptions) {
+        if (!exceptionScheduleProvenance(exception.provenance) || exception.action === "add") continue;
+        if (exception.activityTypeVersionId && typeKeyOf(exception.activityTypeVersionId) !== typeKey) continue;
+        const { source, target } = ruleDates(exception);
+        if (source !== meeting.date || meeting.state === "cancelled") continue;
+        if (exception.action === "cancel") {
+          meeting = { ...meeting, state: "cancelled", changedFromPlan: true };
+          continue;
+        }
+        const nextDate = target ?? meeting.date;
+        const days = calendarDateDifference(meeting.date, nextDate);
+        const startsAt = exception.startsAt ?? shiftCalendarInstant(meeting.startsAt, days, zone);
+        const endByDuration = startsAt && meeting.startsAt && meeting.endsAt
+          ? new Date(Date.parse(startsAt) + Date.parse(meeting.endsAt) - Date.parse(meeting.startsAt)).toISOString()
+          : null;
+        const endsAt = exception.endsAt ?? endByDuration ?? shiftCalendarInstant(meeting.endsAt, days, zone);
+        meeting = {
+          ...meeting, date: nextDate, startsAt, endsAt, changedFromPlan: true,
+          state: nextDate < today ? "awaiting_confirmation" : "planned",
+        };
+      }
+    }
     meetingRows.push(meeting);
     push(meeting);
+  }
+
+  const meetingsByActivityId = new Map(meetingRows.map((meeting) => [meeting.activity.id, meeting]));
+  for (const activity of args.termActivities) {
+    if (activity.archivedAt) continue;
+    const pair = args.revisionsByTermActivityId[activity.id];
+    const revision = effectiveRevision(pair);
+    if (!revision) continue;
+    const milestones = revision.milestones.map((milestone) => {
+      const linkedId = milestone.linkedTermActivityId;
+      if (milestone.anchorPolicy !== "follow_activity" || !linkedId || !milestone.occursAt) return milestone;
+      const before = originalMeetings.get(linkedId);
+      const after = meetingsByActivityId.get(linkedId);
+      if (!before || !after || before === after) return milestone;
+      const zone = milestone.timeZone ?? timeZone;
+      const from = before.startsAt ? localDate(before.startsAt, zone)! : before.date;
+      const to = after.startsAt ? localDate(after.startsAt, zone)! : after.date;
+      const occursAt = after.state === "cancelled" ? null
+        : shiftCalendarInstant(milestone.occursAt, calendarDateDifference(from, to), zone);
+      return { ...milestone, occursAt };
+    });
+    const adjusted = { ...revision, milestones };
+    if (milestones.some((milestone, index) => milestone !== revision.milestones[index])) {
+      adjustedRevisions[activity.id] = pair.delivered ? { ...pair, delivered: adjusted } : { ...pair, planned: adjusted };
+    }
+    milestones.forEach((milestone, milestoneIndex) => {
+      const row = {
+        kind: "milestone" as const,
+        key: `milestone:${activity.id}:${milestoneIndex}`,
+        activity,
+        label: milestone.label,
+        role: milestone.role,
+        linkedTermActivityId: milestone.linkedTermActivityId,
+        milestoneIndex,
+      };
+      if (!milestone.occursAt) {
+        undatedMilestones.push({ ...row, date: "", occursAt: "" });
+        return;
+      }
+      const date = milestoneDate(milestone, timeZone)!;
+      const entry = { ...row, date, occursAt: milestone.occursAt };
+      push(entry);
+    });
+
   }
 
   // Expected occurrences.
@@ -598,6 +655,10 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
   // Every local date an exception can name: its target date, its slot's date,
   // and the date of its start instant read in the zone of the exception's type.
   const exceptionDates = (exception: TermCalendarExceptionDto): string[] => {
+    if (exceptionScheduleProvenance(exception.provenance)) {
+      const { source, target } = ruleDates(exception);
+      return [target, source].filter((date): date is string => date !== null);
+    }
     const dates: string[] = [];
     if (exception.targetDate) dates.push(exception.targetDate);
     const slotDate = exception.calendarSlotId ? slotsById.get(exception.calendarSlotId)?.date : null;
@@ -623,7 +684,14 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
     ) ?? null;
   const isClassDate = (date: string) => {
     if (args.calendarSlots.length === 0) return true;
-    return slotsByDate.get(date)?.slotType === "class_day";
+    const slot = slotsByDate.get(date);
+    if (slot?.slotType !== "class_day") return false;
+    const added = args.exceptions.find((rule) =>
+      (rule.action === "add" || rule.action === "replace") &&
+      slot.source === `term_calendar_exception:${rule.action}:${rule.id}`,
+    );
+    const base = added && exceptionScheduleProvenance(added.provenance)?.baseSlots;
+    return !base || base[date]?.slotType === "class_day";
   };
 
   if (args.meetingPatterns.length > 0) {
@@ -654,24 +722,30 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
     }
   } else {
     for (const slot of args.calendarSlots) {
-      if (slot.slotType !== "class_day") continue;
+      if (!isClassDate(slot.date)) continue;
       occurrences.push({ key: `any|${slot.date}`, date: slot.date, typeVersionId: null, typeKey: null, typeLabel: "Meeting", startTimeLocal: null });
     }
   }
   for (const exception of args.exceptions) {
-    if (exception.action !== "add") continue;
+    const scheduled = exceptionScheduleProvenance(exception.provenance);
+    if (exception.action !== "add" && !(scheduled && exception.action === "replace")) continue;
     const date = exceptionDates(exception)[0];
     if (!date) continue;
     const typeKey = typeKeyOf(exception.activityTypeVersionId);
-    const key = `${typeKey ?? "any"}|${date}`;
+    const key = scheduled ? `exception:${exception.id}` : `${typeKey ?? "any"}|${date}`;
+    if (exception.action === "replace" && (occurrences.some((occurrence) =>
+      occurrence.date === date && (typeKey === null || occurrence.typeKey === typeKey),
+    ) || meetingRows.some((meeting) => meeting.date === date && (typeKey === null || meeting.typeKey === typeKey)))) continue;
     if (occurrences.some((occurrence) => occurrence.key === key)) continue;
     occurrences.push({
       key,
       date,
       typeVersionId: exception.activityTypeVersionId,
       typeKey,
-      typeLabel: typeLabelFor(exception.activityTypeVersionId, exception.label),
-      startTimeLocal: null,
+      typeLabel: scheduled && exception.label ? exception.label : typeLabelFor(exception.activityTypeVersionId, exception.label),
+      startTimeLocal: scheduled && exception.startsAt
+        ? instantToZonedInput(exception.startsAt, scheduled.timeZone).slice(11)
+        : null,
     });
   }
 
@@ -729,7 +803,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
     awaitingConfirmation: meetingRows.filter((meeting) => meeting.state === "awaiting_confirmation"),
     undatedMeetings,
     undatedMilestones,
-    ...buildWorkWindows(args),
+    ...buildWorkWindows({ ...args, revisionsByTermActivityId: adjustedRevisions }),
   };
 }
 

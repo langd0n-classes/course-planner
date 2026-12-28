@@ -11,9 +11,6 @@ const serviceMocks = vi.hoisted(() => ({
   previewTermCalendar: vi.fn(),
   applyTermCalendar: vi.fn(),
   listTermCalendarExceptions: vi.fn(),
-  createTermCalendarException: vi.fn(),
-  updateTermCalendarException: vi.fn(),
-  deleteTermCalendarException: vi.fn(),
   listAcademicCalendarVersionsForInstructor: vi.fn(),
   createAcademicCalendarVersion: vi.fn(),
   getAcademicCalendarVersionForInstructor: vi.fn(),
@@ -159,7 +156,7 @@ describe("term calendar and academic calendar routes", () => {
     expect(response.status).toBe(409);
   });
 
-  it("lists and creates term calendar exceptions", async () => {
+  it("lists saved term calendar exceptions", async () => {
     serviceMocks.listTermCalendarExceptions.mockResolvedValue([
       {
         id: "exception-1",
@@ -175,74 +172,30 @@ describe("term calendar and academic calendar routes", () => {
         provenance: null,
       },
     ]);
-    serviceMocks.createTermCalendarException.mockResolvedValue({
-      id: "exception-2",
-      termId: "term-1",
-      action: "add",
-      activityTypeVersionId: "10000000-0000-4000-8000-000000000010",
-      calendarSlotId: null,
-      targetDate: null,
-      startsAt: new Date("2027-03-09T14:00:00.000Z"),
-      endsAt: new Date("2027-03-09T15:00:00.000Z"),
-      label: "Makeup",
-      reason: "Replacement",
-      provenance: null,
-    });
-
-    const { GET, POST } = await import("./terms/[id]/calendar-exceptions/route");
+    const { GET } = await import("./terms/[id]/calendar-exceptions/route");
     const listResponse = await GET(new NextRequest("http://localhost/api/terms/term-1/calendar-exceptions"), {
       params: Promise.resolve({ id: "term-1" }),
     });
     expect(listResponse.status).toBe(200);
 
-    const createResponse = await POST(
-      new NextRequest("http://localhost/api/terms/term-1/calendar-exceptions", {
-        method: "POST",
-        body: JSON.stringify({
-          action: "add",
-          activityTypeVersionId: "10000000-0000-4000-8000-000000000010",
-          startsAt: "2027-03-09T14:00:00.000Z",
-          endsAt: "2027-03-09T15:00:00.000Z",
-        }),
-      }),
-      { params: Promise.resolve({ id: "term-1" }) },
-    );
-    expect(createResponse.status).toBe(201);
+    expect(await listResponse.json()).toMatchObject({ exceptions: [{ id: "exception-1", label: "Storm day" }] });
   });
 
-  it("updates and deletes term calendar exceptions", async () => {
-    serviceMocks.updateTermCalendarException.mockResolvedValue({
-      id: "exception-1",
-      termId: "term-1",
-      action: "modify",
-      activityTypeVersionId: null,
-      calendarSlotId: null,
-      targetDate: new Date("2027-03-12T00:00:00.000Z"),
-      startsAt: null,
-      endsAt: null,
-      label: "Review day",
-      reason: "Compressed week",
-      provenance: null,
-    });
-    serviceMocks.deleteTermCalendarException.mockResolvedValue(undefined);
-
+  it("directs all legacy writes to preview and apply", async () => {
+    const { POST } = await import("./terms/[id]/calendar-exceptions/route");
     const { PATCH, DELETE } = await import("./terms/[id]/calendar-exceptions/[exceptionId]/route");
-    const patchResponse = await PATCH(
-      new NextRequest("http://localhost/api/terms/term-1/calendar-exceptions/exception-1", {
-        method: "PATCH",
-        body: JSON.stringify({ label: "Review day" }),
-      }),
-      { params: Promise.resolve({ id: "term-1", exceptionId: "exception-1" }) },
-    );
-    expect(patchResponse.status).toBe(200);
-
-    const deleteResponse = await DELETE(
-      new NextRequest("http://localhost/api/terms/term-1/calendar-exceptions/exception-1", {
-        method: "DELETE",
-      }),
-      { params: Promise.resolve({ id: "term-1", exceptionId: "exception-1" }) },
-    );
-    expect(deleteResponse.status).toBe(200);
+    const path = "/api/terms/term-1/calendar-exceptions";
+    for (const [method, handler] of [["POST", POST], ["PATCH", PATCH], ["DELETE", DELETE]] as const) {
+      const url = method === "POST" ? path : path + "/exception-1";
+      const response = await handler(new NextRequest("http://localhost" + url, {
+        method,
+        body: method === "DELETE" ? undefined : JSON.stringify({ action: "cancel", targetDate: "2027-03-03", label: "Storm day" }),
+      }), { params: Promise.resolve({ id: "term-1", exceptionId: "exception-1" }) });
+      expect(response.status).toBe(409);
+      const body = await response.json();
+      expect(body.error).toContain(path + "/preview");
+      expect(body.error).toContain(path + "/apply");
+    }
   });
 
   it("lists and creates academic calendar versions", async () => {

@@ -397,6 +397,22 @@ describe("meeting state", () => {
     expect(model.awaitingConfirmation.map((entry) => entry.activity.id)).toEqual(["past"]);
   });
 
+  it.each(["cancel", "replace"] as const)("preserves a delivered meeting under a %s exception", (action) => {
+    const date = "2026-02-03";
+    const source = slot(date);
+    const targetDate = action === "cancel" ? date : "2026-02-04";
+    const delivered = meeting({ id: "lecture", typeId: LECTURE, label: "Lecture", ordinal: 1, date, delivered: true });
+    const before = build({ slots: [source], meetings: [delivered] });
+    const after = build({ slots: [source], meetings: [delivered], exceptions: [{
+      id: "exception-1", termId: "term-1", action, activityTypeVersionId: LECTURE,
+      calendarSlotId: source.id, targetDate, startsAt: null, endsAt: null,
+      label: "Schedule change", reason: null,
+      provenance: { termCalendarExceptionPreview: { version: 1, baseSlots: {}, timeZone: ZONE } },
+    }] });
+    expect(after.meetings).toEqual(before.meetings);
+    expect(after.meetings[0]).toMatchObject({ date, state: "delivered" });
+  });
+
   it("treats a confirmation with unchanged content as delivered as planned, and a changed one as a change", () => {
     const same = meeting({ id: "same", typeId: LECTURE, label: "Lecture", ordinal: 1, date: "2026-02-03", delivered: true });
     const changed = meeting({ id: "changed", typeId: LECTURE, label: "Lecture", ordinal: 2, date: "2026-02-05", delivered: true });

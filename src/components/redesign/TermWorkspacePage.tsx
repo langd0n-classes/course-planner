@@ -3,7 +3,7 @@
 import { effectiveRevision, localDate } from "@/lib/term-revision-rules";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { countMilestoneDatingChanges } from "@/lib/milestone-dating-count";
-import { redesignApi } from "@/lib/redesign-api-client";
+import { ApiError, redesignApi } from "@/lib/redesign-api-client";
 import type {
   ActivityTypeVersionDto,
   CalendarSlotDto,
@@ -16,6 +16,10 @@ import type {
   PlannedDeliveredDiffResponse,
   TermCalendarExceptionAction,
   TermCalendarExceptionDto,
+  TermCalendarExceptionChange,
+  TermCalendarExceptionOccurrence,
+  TermCalendarExceptionPreviewRequest,
+  TermCalendarExceptionPreviewResponse,
   TermLifecycleTransition,
   TopicVersionDto,
   TopicPrerequisiteDto,
@@ -45,6 +49,45 @@ import { buildTermModuleDates } from "@/lib/term-module-dates";
 import { InstitutionTermSource } from "./InstitutionTermPicker";
 import { activityTypeKey, buildTermWorkspaceModel, meetingZoneResolver, summarizeTermPlanning, type CalendarGap } from "@/lib/term-calendar";
 import LifecycleConfirmPanel from "./LifecycleConfirmPanel";
+
+function ExceptionImpact({ result, timeZone }: { result: TermCalendarExceptionPreviewResponse; timeZone: string }) {
+  const displayTime = (instant: string | null, zone: string) => instant ? formatCalendarDateTime(instant, zone) : "Unscheduled";
+  const displayMeeting = (occurrence: TermCalendarExceptionOccurrence | null) => {
+    if (!occurrence) return "Unscheduled";
+    const start = occurrence.startsAt ? displayTime(occurrence.startsAt, timeZone) : formatShortDate(occurrence.date);
+    return occurrence.endsAt ? `${start} to ${displayTime(occurrence.endsAt, timeZone)}` : start;
+  };
+  return (
+    <>
+      <div>
+        <h4 className="font-medium">Class days</h4>
+        {result.classDays.length ? <ul className="list-disc pl-5">{result.classDays.map(({ date, before, after, label }) => (
+          <li key={date}>{formatShortDate(date)} · {before ? formatSlotTypeLabel(before) : "No calendar slot"} → {after ? formatSlotTypeLabel(after) : "No calendar slot"}{label && !result.meetings.some((meeting) => meeting.label === label) ? ` · ${label}` : ""}</li>
+        ))}</ul> : <p>No class-day changes.</p>}
+      </div>
+      <div>
+        <h4 className="font-medium">Meetings</h4>
+        {result.meetings.length ? <ul className="list-disc pl-5">{result.meetings.map(({ label, action, before, after }, index) => (
+          <li key={index}><span className="capitalize">{action}</span> · {label} · {displayMeeting(before)} → {action === "cancelled" ? "Cancelled" : displayMeeting(after)}</li>
+        ))}</ul> : <p>No meeting changes.</p>}
+      </div>
+      {result.deliveredMeetings.length > 0 && (
+        <div>
+          <h4 className="font-medium">Delivered, unchanged</h4>
+          <ul className="list-disc pl-5">{result.deliveredMeetings.map((meeting, index) => (
+            <li key={index}>{meeting.label} · {displayMeeting(meeting)}</li>
+          ))}</ul>
+        </div>
+      )}
+      <div>
+        <h4 className="font-medium">Dated milestones</h4>
+        {result.milestones.length ? <ul className="list-disc pl-5">{result.milestones.map(({ label, activityTitle, before, after, timeZone }, index) => (
+          <li key={index}>{activityTitle} · {label} · {displayTime(before, timeZone)} → {displayTime(after, timeZone)}</li>
+        ))}</ul> : <p>No milestone date changes.</p>}
+      </div>
+    </>
+  );
+}
 
 type Props = {
   termId: string;
@@ -151,6 +194,13 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const [editingExceptionId, setEditingExceptionId] = useState<Id | null>(null);
   const [exceptionBusy, setExceptionBusy] = useState(false);
   const [exceptionError, setExceptionError] = useState<string | null>(null);
+  const [exceptionPreview, setExceptionPreview] = useState<{
+    request: TermCalendarExceptionPreviewRequest;
+    result: TermCalendarExceptionPreviewResponse;
+  } | null>(null);
+  const [confirmPastException, setConfirmPastException] = useState(false);
+  const [exceptionsOpen, setExceptionsOpen] = useState(false);
+  const exceptionPreviewHeading = useRef<HTMLHeadingElement>(null);
   const [calendarAnnouncement, setCalendarAnnouncement] = useState("");
   const transitionButtonRef = useRef<HTMLButtonElement | null>(null);
   const termTimeZone = term?.meetingPatterns?.[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -459,6 +509,10 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     await loadWorkspace();
   }
 
+  useEffect(() => {
+    if (exceptionPreview) exceptionPreviewHeading.current?.focus();
+  }, [exceptionPreview]);
+
   function resetExceptionForm() {
     setExceptionAction("modify");
     setExceptionCalendarSlotId("");
@@ -485,19 +539,18 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     setExceptionError(null);
   }
 
-  async function handleSaveCalendarException(event: FormEvent<HTMLFormElement>) {
+  async function handlePreviewCalendarException(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setExceptionBusy(true);
+    if (exceptionBusy || exceptionPreview) return;
     setExceptionError(null);
     const original = calendarExceptions.find(({ id }) => id === editingExceptionId);
     const startsAt = readZonedInput(exceptionStartsAt, original?.startsAt, termTimeZone);
     const endsAt = readZonedInput(exceptionEndsAt, original?.endsAt, termTimeZone);
     if ((exceptionStartsAt && !startsAt) || (exceptionEndsAt && !endsAt)) {
       setExceptionError(`Enter valid local dates and times in ${termTimeZone}.`);
-      setExceptionBusy(false);
       return;
     }
-    const input = {
+    const fields = {
       action: exceptionAction,
       activityTypeVersionId: exceptionActivityTypeVersionId || null,
       calendarSlotId: exceptionCalendarSlotId || null,
@@ -507,57 +560,57 @@ export default function TermWorkspacePage({ termId, step }: Props) {
       label: exceptionLabel || null,
       reason: exceptionReason || null,
     };
+    await previewException(editingExceptionId
+      ? { operation: "update", exceptionId: editingExceptionId, fields }
+      : { operation: "create", fields });
+  }
+
+  async function previewException(change: TermCalendarExceptionChange) {
+    if (exceptionBusy || exceptionPreview) return;
+    setExceptionsOpen(true);
+    setExceptionBusy(true);
+    setExceptionError(null);
+    setConfirmPastException(false);
     try {
-      const saved = editingExceptionId
-        ? await redesignApi.updateTermCalendarException(termId, editingExceptionId, input)
-        : await redesignApi.createTermCalendarException(termId, input);
-      setCalendarExceptions((current) =>
-        editingExceptionId
-          ? current.map((exception) => exception.id === saved.id ? saved : exception)
-          : [...current, saved],
-      );
-      setCalendarAnnouncement(editingExceptionId ? "Calendar exception updated." : "Calendar exception created.");
-      resetExceptionForm();
+      const request = { change };
+      setExceptionPreview({ request, result: await redesignApi.previewTermCalendarException(termId, request) });
     } catch (caught) {
-      setExceptionError(caught instanceof Error ? caught.message : "Unable to save calendar exception.");
+      setExceptionError(caught instanceof Error ? caught.message : "Unable to preview the calendar exception.");
     } finally {
       setExceptionBusy(false);
     }
   }
 
-  async function handleDeleteCalendarException(exceptionId: Id) {
+  async function applyException() {
+    if (!exceptionPreview || exceptionBusy) return;
+    const { result, request } = exceptionPreview;
     setExceptionBusy(true);
     setExceptionError(null);
     try {
-      await redesignApi.deleteTermCalendarException(termId, exceptionId);
-      setCalendarExceptions((current) => current.filter((exception) => exception.id !== exceptionId));
-      if (editingExceptionId === exceptionId) resetExceptionForm();
-      setCalendarAnnouncement("Calendar exception deleted.");
-    } catch (caught) {
-      setExceptionError(caught instanceof Error ? caught.message : "Unable to delete calendar exception.");
-    } finally {
-      setExceptionBusy(false);
-    }
-  }
-
-  async function handleResolveSpecialSlot(slot: CalendarSlotDto) {
-    setExceptionBusy(true);
-    setExceptionError(null);
-    try {
-      const exception = await redesignApi.createTermCalendarException(termId, {
-        action: "modify",
-        calendarSlotId: slot.id,
-        targetDate: slot.date,
-        label: `Alternate schedule: ${slot.label ?? slot.date}`,
-        reason: "Instructor-approved alternate schedule.",
+      await redesignApi.applyTermCalendarException(termId, {
+        ...request, previewToken: result.previewToken, expectedState: result.expectedState,
+        confirmPast: confirmPastException,
       });
-      setCalendarExceptions((current) => [...current, exception]);
-      setCalendarAnnouncement(`${slot.label ?? slot.date} marked with an explicit alternate schedule.`);
+      setCalendarAnnouncement("Calendar exception applied.");
+      setExceptionPreview(null);
+      resetExceptionForm();
+      await loadWorkspace();
     } catch (caught) {
-      setExceptionError(caught instanceof Error ? caught.message : "Unable to resolve alternate schedule.");
+      if (caught instanceof ApiError && caught.status === 409) setExceptionPreview(null);
+      setExceptionError(caught instanceof Error ? caught.message : "Unable to apply the calendar exception.");
     } finally {
       setExceptionBusy(false);
     }
+  }
+
+  function handleResolveSpecialSlot(slot: CalendarSlotDto) {
+    return previewException({ operation: "create", fields: {
+      action: "modify",
+      calendarSlotId: slot.id,
+      targetDate: slot.date,
+      label: `Alternate schedule: ${slot.label ?? slot.date}`,
+      reason: "Instructor-approved alternate schedule.",
+    } });
   }
 
   if (loading && !term) {
@@ -759,20 +812,21 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         </> : null}
       </section> : null}
       {datingFailed ? <p role="status" className="text-sm text-amber-800">Milestone dates could not be checked. <button type="button" className="underline" onClick={() => void loadWorkspace()}>Retry</button></p> : null}
-      <details className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <details open={exceptionsOpen} onToggle={(event) => setExceptionsOpen(event.currentTarget.open)} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <summary className="cursor-pointer font-semibold text-slate-900">Calendar exceptions</summary>
         <p className="mt-1 text-sm text-slate-600">Record Term-specific cancel, add, replace, or modify decisions without changing the institution calendar.</p>
         <p aria-live="polite" className="sr-only">{calendarAnnouncement}</p>
-        {exceptionError ? <p className="mt-3 text-sm text-rose-700">{exceptionError}</p> : null}
+        {exceptionError ? <p role="alert" className="mt-3 text-sm text-rose-700">{exceptionError}</p> : null}
         <div className="mt-4 space-y-2">
           {calendarExceptions.length === 0 ? <p className="text-sm text-slate-500">No Term calendar exceptions recorded.</p> : calendarExceptions.map((exception) => (
             <div key={exception.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 text-sm">
               <span><span className="font-medium capitalize text-slate-900">{exception.action}</span>{exception.label ? ` · ${exception.label}` : ""}{exception.targetDate ? ` · ${exception.targetDate}` : ""}{exception.startsAt ? ` · ${formatCalendarDateTime(exception.startsAt, termTimeZone)}` : ""}{exception.endsAt ? ` to ${formatCalendarDateTime(exception.endsAt, termTimeZone)}` : ""}{exception.reason ? ` · ${exception.reason}` : ""}</span>
-              <span className="flex gap-2"><button type="button" onClick={() => beginEditingException(exception)} className="text-sky-700">Edit</button><button type="button" onClick={() => void handleDeleteCalendarException(exception.id)} disabled={exceptionBusy} className="text-rose-700 disabled:opacity-60">Delete</button></span>
+              <span className="flex gap-2"><button type="button" onClick={() => beginEditingException(exception)} disabled={exceptionBusy || !!exceptionPreview} className="text-sky-700 disabled:opacity-60">Edit</button><button type="button" onClick={() => void previewException({ operation: "delete", exceptionId: exception.id })} disabled={exceptionBusy || !!exceptionPreview} className="text-rose-700 disabled:opacity-60">Delete</button></span>
             </div>
           ))}
         </div>
-        <form className="mt-4 grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2" onSubmit={(event) => void handleSaveCalendarException(event)}>
+        <form className="mt-4 rounded-xl border border-slate-200 p-3" onSubmit={(event) => void handlePreviewCalendarException(event)}>
+          <fieldset disabled={exceptionBusy || !!exceptionPreview} className="grid gap-3 disabled:opacity-60 sm:grid-cols-2">
           <label className="text-sm text-slate-700">Action<select aria-label="Exception action" value={exceptionAction} onChange={(event) => setExceptionAction(event.target.value as TermCalendarExceptionAction)} className="mt-1 block w-full rounded-md border border-slate-300 p-2"><option value="cancel">Cancel</option><option value="add">Add</option><option value="replace">Replace</option><option value="modify">Modify</option></select></label>
           <label className="text-sm text-slate-700">Calendar slot<select aria-label="Exception calendar slot" value={exceptionCalendarSlotId} onChange={(event) => { setExceptionCalendarSlotId(event.target.value); const slot = calendarSlots.find((candidate) => candidate.id === event.target.value); if (slot) setExceptionTargetDate(slot.date); }} className="mt-1 block w-full rounded-md border border-slate-300 p-2"><option value="">Date-only target</option>{calendarSlots.map((slot) => <option key={slot.id} value={slot.id}>{slot.date} · {slot.label ?? formatSlotTypeLabel(slot.slotType)}</option>)}</select></label>
           <label className="text-sm text-slate-700">Target date<input aria-label="Exception target date" type="date" value={exceptionTargetDate} onChange={(event) => setExceptionTargetDate(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
@@ -787,8 +841,30 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           </select></label>
           <label className="text-sm text-slate-700">Starts at ({termTimeZone})<input aria-label="Exception starts at" type="datetime-local" value={exceptionStartsAt} onChange={(event) => setExceptionStartsAt(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
           <label className="text-sm text-slate-700">Ends at ({termTimeZone})<input aria-label="Exception ends at" type="datetime-local" value={exceptionEndsAt} onChange={(event) => setExceptionEndsAt(event.target.value)} className="mt-1 block w-full rounded-md border border-slate-300 p-2" /></label>
-          <div className="flex items-end gap-2"><button type="submit" disabled={exceptionBusy} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">{editingExceptionId ? "Save exception" : "Create exception"}</button>{editingExceptionId ? <button type="button" onClick={resetExceptionForm} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700">Cancel edit</button> : null}</div>
+          <div className="flex items-end gap-2"><button type="submit" hidden={!!exceptionPreview} disabled={exceptionBusy} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">Preview exception</button>{editingExceptionId ? <button type="button" onClick={resetExceptionForm} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700">Cancel edit</button> : null}</div>
+          </fieldset>
         </form>
+        {exceptionPreview ? (
+          <section className="mt-4 space-y-3 rounded-xl border border-slate-200 p-4 text-sm" aria-labelledby="exception-preview-heading">
+            <h3 id="exception-preview-heading" ref={exceptionPreviewHeading} tabIndex={-1} className="font-semibold">
+              {exceptionPreview.request.change.operation === "delete" ? "Remove exception" : "Calendar exception preview"}
+            </h3>
+            <ExceptionImpact result={exceptionPreview.result} timeZone={termTimeZone} />
+            {exceptionPreview.result.pastDates.length > 0 ? (
+              <label className="flex min-h-6 items-center gap-2">
+                <input type="checkbox" checked={confirmPastException} disabled={exceptionBusy} onChange={(event) => setConfirmPastException(event.target.checked)} />
+                Confirm changes to past dates ({exceptionPreview.result.pastDates.join(", ")})
+              </label>
+            ) : null}
+            <div className="flex gap-2">
+              <button type="button" className="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white disabled:opacity-60"
+                disabled={exceptionBusy || (exceptionPreview.result.pastDates.length > 0 && !confirmPastException)}
+                onClick={() => void applyException()}>Apply exception</button>
+              <button type="button" disabled={exceptionBusy} className="rounded-lg border border-slate-300 px-4 py-2 font-medium"
+                onClick={() => { setExceptionPreview(null); setConfirmPastException(false); }}>Cancel</button>
+            </div>
+          </section>
+        ) : null}
       </details>
 
       <section className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">

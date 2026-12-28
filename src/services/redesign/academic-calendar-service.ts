@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { effectiveRevision } from "../../lib/term-revision-rules";
+import { applyCalendarExceptionToSlot, exceptionDates, exceptionScheduleProvenance } from "@/lib/term-calendar-exceptions";
 import { CalendarSlotRemovalError, ConcurrencyConflictError, DomainInvariantError, NotFoundError } from "./errors";
 import { assertInstructorInstitution } from "./course-service";
 import {
@@ -10,7 +11,7 @@ import {
   termKey,
   validateVersionNamedTerms,
 } from "./institution-term-rules";
-import { assertMeetingPatternTypeVersion, getOwnedCalendarSlotForInstructor, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
+import { assertMeetingPatternTypeVersion, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import {
   addDays,
   buildBaseCalendar,
@@ -76,21 +77,6 @@ type ApplyTermCalendarInput = PreviewTermCalendarInput & {
   expectedCurrentCalendarSlotCount: number;
 };
 
-type TermCalendarExceptionInput = {
-  instructorId: string;
-  action: "cancel" | "add" | "replace" | "modify";
-  activityTypeVersionId?: string | null;
-  calendarSlotId?: string | null;
-  targetDate?: Date | null;
-  startsAt?: Date | null;
-  endsAt?: Date | null;
-  label?: string | null;
-  reason?: string | null;
-  provenance?: unknown;
-};
-
-type UpdateTermCalendarExceptionInput = Partial<Omit<TermCalendarExceptionInput, "instructorId">>;
-
 type PreviewResult = {
   kind: "preview";
   previewToken: string;
@@ -115,19 +101,20 @@ function normalizeMeetingPatterns(patterns: UpsertTermMeetingPatternInput[]) {
 }
 
 function stableKey(value: unknown): string {
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
   if (Array.isArray(value)) {
     return `[${value.map((entry) => stableKey(entry)).join(",")}]`;
   }
   if (value && typeof value === "object") {
     return `{${Object.entries(value as Record<string, unknown>)
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => `${key}:${stableKey(entry)}`)
+      .map(([key, entry]) => `${JSON.stringify(key)}:${stableKey(entry)}`)
       .join(",")}}`;
   }
   return JSON.stringify(value);
 }
 
-function hashPreview(payload: unknown) {
+export function hashPreview(payload: unknown) {
   return createHash("sha256").update(stableKey(payload)).digest("hex");
 }
 
@@ -277,12 +264,52 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
   const warnings: string[] = limited ? ["Term exceeds the 400-day calendar limit; only the first 400 days are included."] : [];
   const movedAway = new Map<string, { to: string; label: string }>();
   const courseOverrides = new Map<string, SwapCourseOverride["action"]>();
+  const managedAddLabels = new Map<string, string>();
+  const retainedMoves = new Set<string>();
   const slotIdByDate = new Map<string, string>();
   for (const slot of existingSlots) {
     slotIdByDate.set(toIsoDate(slot.date), slot.id);
   }
 
   for (const exception of exceptions) {
+    const managed = exceptionScheduleProvenance(exception.provenance);
+    if (managed) {
+      const slotDate = [...slotIdByDate.entries()].find(([, slotId]) => slotId === exception.calendarSlotId)?.[0] ?? null;
+      const { source, target } = exceptionDates({
+        ...exception,
+        targetDate: exception.targetDate ? toIsoDate(exception.targetDate) : null,
+        startsAt: exception.startsAt?.toISOString() ?? null,
+      }, slotDate, managed.timeZone);
+      for (const date of new Set([source, target])) {
+        if (!date || (limited && (date < toIsoDate(term.startDate) || date > toIsoDate(endDate)))) continue;
+        const current = dayMap.get(date);
+        const fields = applyCalendarExceptionToSlot(current ?? null, exception, { date, source, target, swapEventId: swapEventIdFor(date) });
+        if (!fields) continue;
+        dayMap.set(date, {
+          date, meetingRoleKeys: [], meetingRoleLabels: [], provenance: [], ...current,
+          ...fields, source: fields.source ?? "term_calendar_exception",
+        });
+      }
+      if (source && exception.action === "cancel") {
+        courseOverrides.delete(source);
+        managedAddLabels.delete(source);
+      }
+      if (target && (exception.action === "add" || exception.action === "replace")) {
+        courseOverrides.set(target, exception.action);
+        if (exception.action === "add") managedAddLabels.set(target, exception.label ?? "Additional meeting");
+        else managedAddLabels.delete(target);
+      }
+      if (source && target && source !== target && exception.action === "replace") {
+        courseOverrides.delete(source);
+        movedAway.set(source, { to: target, label: exception.label ?? "Replaced meeting" });
+        retainedMoves.add(source);
+      }
+      if (source && exception.action === "modify" && exception.label && managedAddLabels.has(source)) {
+        managedAddLabels.set(source, exception.label);
+      }
+      continue;
+    }
+
     const targetKey = exception.targetDate
       ? toIsoDate(exception.targetDate)
       : exception.startsAt
@@ -393,10 +420,12 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
   const overrides = new Map<string, SwapCourseOverride>();
   for (const [date, action] of courseOverrides) {
     const slot = dayMap.get(date);
-    if (slot?.slotType === "class_day") overrides.set(date, { action, label: slot.label ?? "", movedTo: null });
+    if (slot?.slotType === "class_day") overrides.set(date, { action, label: managedAddLabels.get(date) ?? slot.label ?? "", movedTo: null });
   }
   for (const [from, move] of movedAway) {
-    if (!dayMap.has(from)) overrides.set(from, { action: "replace", label: move.label, movedTo: move.to });
+    if (!dayMap.has(from) || (retainedMoves.has(from) && dayMap.get(from)?.slotType === "break_day")) {
+      overrides.set(from, { action: "replace", label: move.label, movedTo: move.to });
+    }
   }
   const scheduleEffects = describeSwapEffects(base.swaps, normalizedPatterns, blockedDays, overrides);
 
@@ -578,94 +607,6 @@ export async function listTermCalendarExceptions(db: RedesignDb, instructorId: s
       include: { activityTypeVersion: { select: { activityTypeId: true } } },
       orderBy: [{ targetDate: "asc" }, { startsAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     });
-  });
-}
-
-export async function createTermCalendarException(
-  db: RedesignDb,
-  termId: string,
-  input: TermCalendarExceptionInput,
-) {
-  return db.$transaction(async (tx) => {
-    await getOwnedTermForInstructor(tx, input.instructorId, termId);
-    if (input.calendarSlotId) {
-      const slot = await getOwnedCalendarSlotForInstructor(tx, input.instructorId, input.calendarSlotId);
-      if (slot.termId !== termId) throw new NotFoundError("Calendar slot not found");
-    }
-    if (input.activityTypeVersionId) {
-      await assertActivityTypeVersionOwnedByInstructor(tx, input.instructorId, input.activityTypeVersionId);
-    }
-    return tx.termCalendarException.create({
-      include: { activityTypeVersion: { select: { activityTypeId: true } } },
-      data: {
-        termId,
-        action: input.action,
-        activityTypeVersionId: input.activityTypeVersionId ?? null,
-        calendarSlotId: input.calendarSlotId ?? null,
-        targetDate: input.targetDate ?? null,
-        startsAt: input.startsAt ?? null,
-        endsAt: input.endsAt ?? null,
-        label: input.label ?? null,
-        reason: input.reason ?? null,
-        provenance: input.provenance ?? null,
-      },
-    });
-  });
-}
-
-export async function updateTermCalendarException(
-  db: RedesignDb,
-  exceptionId: string,
-  instructorId: string,
-  input: UpdateTermCalendarExceptionInput,
-) {
-  return db.$transaction(async (tx) => {
-    const existing = await tx.termCalendarException.findUnique({
-      where: { id: exceptionId },
-      include: { term: { include: { course: { select: { instructorId: true } } } } },
-    });
-    if (!existing || existing.term?.course?.instructorId !== instructorId) {
-      throw new NotFoundError("Term calendar exception not found");
-    }
-    if (input.calendarSlotId) {
-      const slot = await getOwnedCalendarSlotForInstructor(tx, instructorId, input.calendarSlotId);
-      if (slot.termId !== existing.termId) throw new NotFoundError("Calendar slot not found");
-    }
-    if (input.activityTypeVersionId) {
-      await assertActivityTypeVersionOwnedByInstructor(tx, instructorId, input.activityTypeVersionId);
-    }
-    return tx.termCalendarException.update({
-      where: { id: exceptionId },
-      include: { activityTypeVersion: { select: { activityTypeId: true } } },
-      data: {
-        action: input.action,
-        activityTypeVersionId: input.activityTypeVersionId,
-        calendarSlotId: input.calendarSlotId,
-        targetDate: input.targetDate,
-        startsAt: input.startsAt,
-        endsAt: input.endsAt,
-        label: input.label,
-        reason: input.reason,
-        provenance: input.provenance,
-      },
-    });
-  });
-}
-
-export async function deleteTermCalendarException(
-  db: RedesignDb,
-  exceptionId: string,
-  instructorId: string,
-) {
-  return db.$transaction(async (tx) => {
-    const existing = await tx.termCalendarException.findUnique({
-      where: { id: exceptionId },
-      include: { term: { include: { course: { select: { instructorId: true } } } } },
-    });
-    if (!existing || existing.term?.course?.instructorId !== instructorId) {
-      throw new NotFoundError("Term calendar exception not found");
-    }
-    await tx.termCalendarException.delete({ where: { id: exceptionId } });
   });
 }
 
