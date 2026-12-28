@@ -17,6 +17,7 @@ import type {
   TermDto,
   TermLearningModuleDto,
 } from "@/lib/redesign-contract";
+import TermPage from "@/app/terms/[id]/page";
 import TermWorkspacePage from "./TermWorkspacePage";
 
 function buildTermWorkspaceBackend() {
@@ -717,6 +718,20 @@ describe("Edit calendar entry point", () => {
 });
 
 describe("linked setup step", () => {
+  it("opens an active Term’s activities step from the URL query", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    await backend.transitionTerm("term-1", "activate");
+    setMockBackend(backend);
+    const query = new URLSearchParams("?step=activities");
+    render(await TermPage({
+      params: Promise.resolve({ id: "term-1" }),
+      searchParams: Promise.resolve({ step: query.get("step") ?? undefined }),
+    }));
+    expect(await screen.findByRole("region", { name: "Today" })).toBeVisible();
+    expect(await screen.findByLabelText("Learning module")).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Planned vs. delivered learning modules" })).toHaveFocus());
+  });
+
   it("opens module adoption for the activities step and keeps focus where it is after a reload", async () => {
     const { backend } = buildTermWorkspaceBackend();
     setMockBackend(backend);

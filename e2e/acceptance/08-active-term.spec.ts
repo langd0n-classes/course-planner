@@ -25,6 +25,13 @@ test("identify the next meeting, preparation, coverage, and plan changes in the 
   await expect(today.getByText("Active topics", { exact: true })).toBeVisible();
   await expect(today.getByRole("paragraph").filter({ hasText: "Analysis Workflow" })).toBeVisible();
 
+  const calendar = page.getByRole("toolbar", { name: "Calendar controls" });
+  const rolling = calendar.getByRole("button", { name: "Rolling days" });
+  await rolling.click();
+  await calendar.getByRole("button", { name: "Next", exact: true }).click();
+  const range = calendar.locator("p");
+  const selectedRange = await range.innerText();
+
   const topic = "Analysis Workflow";
   const topicAction = today.getByRole("combobox", { name: "Current Topic action" });
   const removedAction = topicAction.getByRole("option", { name: `${topic} (introduced)`, exact: true });
@@ -34,13 +41,14 @@ test("identify the next meeting, preparation, coverage, and plan changes in the 
   await today.getByRole("button", { name: "Apply correction" }).click();
   await expect(removedAction).toHaveCount(0);
 
+  await expect(rolling).toHaveAttribute("aria-pressed", "true");
+  await expect(range).toHaveText(selectedRange);
+
   await page.reload();
   await expect(today.getByText("A Question and a Notebook", { exact: true })).toBeVisible();
   await expect(removedAction).toHaveCount(0);
   await page.evaluate(() => window.scrollTo(0, 0));
 
-  // #153: the Today panel sits below Term setup and its change notice is only a count.
-  test.fail(true, "#153: the active Term first viewport omits the Today evidence and the specific delivery change");
   for (const evidence of [
     today.getByText("A Question and a Notebook", { exact: true }),
     today.getByText("Next due or release", { exact: true }),
@@ -50,4 +58,29 @@ test("identify the next meeting, preparation, coverage, and plan changes in the 
   }
   const correctedTopic = today.getByText(topic).and(page.locator(":not(option)"));
   await expect(correctedTopic).toBeInViewport({ timeout: 1_000 });
+
+  const meeting = today.getByText("A Question and a Notebook", { exact: true });
+  const preparation = today.getByText(/Trace a question about park visits/);
+  const changeButton = today.getByRole("button", {
+    name: "Analysis Workflow introduction removed from A Question and a Notebook",
+  });
+  await expect(preparation).toBeInViewport();
+  await expect(changeButton).toBeInViewport();
+
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 375, height: 800 }]) {
+    await page.setViewportSize(viewport);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      window.scrollTo(0, 0);
+    });
+    await expect(meeting).toBeInViewport();
+    await expect(changeButton).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
+    await expect(page.getByRole("region", { name: "Today or next meeting" })).toHaveCount(0);
+  }
+
+  const termUrl = page.url();
+  await changeButton.click();
+  await expect(page).toHaveURL(termUrl);
+  await expect(today.getByRole("heading", { name: /^Delivered revision .*A Question and a Notebook$/ })).toBeVisible();
 });

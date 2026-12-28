@@ -75,6 +75,7 @@ type Props = {
   topicLabels: Map<Id, string>;
   /** Setup, adoption, placement, and lifecycle controls rendered beside the calendar title. */
   headerActions?: React.ReactNode;
+  todayPanel?: ReactNode;
   onPlaceMeetings?: (gap?: CalendarGap) => void;
   onDateMilestones?: (activityId?: Id, milestoneId?: Id) => void;
   coverage?: TermCoverage;
@@ -432,14 +433,18 @@ export default function TermCalendar(props: Props) {
         </div>
       </header>
 
-      <MobileNextMeeting
-        meetings={focusTarget.meetings}
-        isToday={focusTarget.isToday}
-        timeZone={timeZone}
-        learningModuleLabels={props.learningModuleLabels}
-        topicLabels={props.topicLabels}
-        openItem={openItem}
-      />
+      {props.todayPanel}
+
+      {!props.todayPanel ? (
+        <MobileNextMeeting
+          meetings={focusTarget.meetings}
+          isToday={focusTarget.isToday}
+          timeZone={timeZone}
+          learningModuleLabels={props.learningModuleLabels}
+          topicLabels={props.topicLabels}
+          openItem={openItem}
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-3" role="toolbar" aria-label="Calendar controls">
         <div role="group" aria-label="Calendar view" className="inline-flex overflow-hidden rounded-full border border-[#c0c8c4] bg-white">

@@ -711,6 +711,20 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           </div>
         ) : undefined}
         onApplied={loadWorkspace}
+        todayPanel={term.status === "active" ? (
+          <ActiveTermDailyDriver
+            termActivities={termActivities}
+            revisionsByTermActivityId={activityRevisions}
+            today={todayInTermZone}
+            timeZone={termTimeZone}
+            meetingTimeZone={meetingTimeZone}
+            calendarSlots={calendarSlots}
+            learningModuleLabels={learningModuleLabels}
+            topicLabels={topicLabels}
+            onPlaceMeetings={undatedMeetings.length ? () => openPlacement() : undefined}
+            onApplied={loadWorkspace}
+          />
+        ) : undefined}
         headerActions={transition ? (
           <div className="flex flex-col items-end gap-3">
             <button
@@ -1068,20 +1082,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         ) : null}
         </section>
       </section>
-      {term.status === "active" ? <ActiveTermDailyDriver
-        termActivities={termActivities}
-        revisionsByTermActivityId={activityRevisions}
-        today={todayInTermZone}
-        timeZone={termTimeZone}
-        meetingTimeZone={meetingTimeZone}
-        calendarSlots={calendarSlots}
-        learningModuleLabels={learningModuleLabels}
-        topicLabels={topicLabels}
-        editable={term.status === "active"}
-        onPlaceMeetings={undatedMeetings.length ? () => openPlacement() : undefined}
-        onApplied={loadWorkspace}
-      /> : null}
-
     </div>
   );
 }
