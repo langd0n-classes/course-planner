@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { effectiveRevision, localDate } from "@/lib/term-revision-rules";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { countMilestoneDatingChanges } from "@/lib/milestone-dating-count";
@@ -142,6 +143,7 @@ const STEP_TARGETS: Record<TermStep, string[]> = {
 };
 
 export default function TermWorkspacePage({ termId, step }: Props) {
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [term, setTerm] = useState<Awaited<ReturnType<typeof redesignApi.getTerm>> | null>(null);
@@ -181,6 +183,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const [showEditCalendar, setShowEditCalendar] = useState(step === "class-days");
   const [showAdoptPanel, setShowAdoptPanel] = useState(step === "activities");
   const [pendingTransition, setPendingTransition] = useState<TermLifecycleTransition | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [transitionBusy, setTransitionBusy] = useState(false);
   const [transitionError, setTransitionError] = useState<string | null>(null);
   const [exceptionAction, setExceptionAction] = useState<TermCalendarExceptionAction>("modify");
@@ -496,6 +499,19 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     }
   }
 
+  async function handleDeleteTerm() {
+    if (!term || transitionBusy) return;
+    setTransitionBusy(true);
+    setTransitionError(null);
+    try {
+      await redesignApi.deleteTerm(term.id);
+      router.replace(`/courses/${term.courseId}`);
+    } catch (caught) {
+      setTransitionError(caught instanceof Error ? caught.message : "Unable to delete the Term.");
+      setTransitionBusy(false);
+    }
+  }
+
   async function handleSaveDeliveredRevision(
     termLearningModuleId: Id,
     request: CreateDeliveredRevisionRequest,
@@ -634,7 +650,10 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     return <p className="text-sm text-rose-700">Term not found.</p>;
   }
 
-  const transition = TRANSITIONS[term.status];
+  const transition = term.archivedAt ? null : TRANSITIONS[term.status];
+  const canDelete = term.status === "planned" && !term.archivedAt &&
+    !termActivities.some(activity => activity.deliveredRevisionId) &&
+    !moduleWorkspaces.some(({ termLearningModule }) => termLearningModule.deliveredLearningModuleVersionId);
 
   return (
     <div className="space-y-8">
@@ -727,13 +746,47 @@ export default function TermWorkspacePage({ termId, step }: Props) {
           <div className="flex flex-col items-end gap-3">
             <button
               type="button"
-              onClick={() => setPendingTransition(transition.transition)}
+              onClick={() => {
+                setPendingTransition(transition.transition);
+                setConfirmDelete(false);
+                setTransitionError(null);
+              }}
               ref={transitionButtonRef}
               disabled={transitionBusy}
               className="rounded-lg border border-[#c0c8c4] bg-white px-4 py-2 text-sm font-medium text-[#1a1c1b] disabled:opacity-60"
             >
               {transition.label}
             </button>
+            {canDelete && (
+              <button type="button" disabled={transitionBusy}
+                onClick={() => {
+                  setConfirmDelete(true);
+                  setPendingTransition(null);
+                  setTransitionError(null);
+                }}
+                className="rounded-lg border border-rose-200 bg-white px-4 py-2 text-sm font-medium text-rose-800 disabled:opacity-60"
+              >
+                Delete term
+              </button>
+            )}
+            {canDelete && confirmDelete && (
+              <div role="group" aria-label="Delete term confirmation" className="rounded-2xl border border-rose-200 bg-white p-4 text-left text-sm">
+                <p>Delete {term.name} from the Course’s Term list?</p>
+                <div className="mt-3 flex flex-wrap gap-3">
+                  <button type="button" onClick={handleDeleteTerm} disabled={transitionBusy}
+                    className="rounded-lg bg-rose-800 px-3 py-2 font-medium text-white disabled:opacity-60">
+                    {transitionBusy ? "Deleting…" : "Confirm deletion"}
+                  </button>
+                  <button type="button" onClick={() => {
+                    setConfirmDelete(false);
+                    setTransitionError(null);
+                  }} disabled={transitionBusy} className="rounded-lg border border-slate-300 px-3 py-2">
+                    Cancel deletion
+                  </button>
+                </div>
+                {transitionError && <p role="alert" className="mt-3 text-rose-700">{transitionError}</p>}
+              </div>
+            )}
             {pendingTransition ? (
               <div className="w-full max-w-xl text-left">
                 <LifecycleConfirmPanel

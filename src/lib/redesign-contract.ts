@@ -784,6 +784,7 @@ export type TermStartingPlanPreview = {
     topicChanges: { topicId: Id; title: string; kind: "added" | "removed" | "changed" | "reordered";
       plannedSequence: number | null; deliveredSequence: number | null }[] }[];
   activities: { id: Id; label: string; revision: number; meeting: boolean; date: IsoDate | null;
+    droppedTopicActions: { topicVersionId: Id; title: string; action: CoverageLevel }[];
     milestones: { id: Id; label: string; date: IsoDate | null; linked: boolean }[] }[];
   delivery: {
     changes: { planned: TermActivityRevisionDto; delivered: TermActivityRevisionDto }[];

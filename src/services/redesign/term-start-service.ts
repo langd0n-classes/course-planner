@@ -22,7 +22,10 @@ const activityInclude = {
   plannedActivityVersion: {
     include: {
       meetingDetail: true, courseworkDetail: true, assessmentDetail: true,
-      topicActions: { orderBy: [{ topicVersionId: "asc" }, { action: "asc" }] },
+      topicActions: {
+        include: { topicVersion: { select: { topicId: true, title: true } } },
+        orderBy: [{ topicVersionId: "asc" }, { action: "asc" }],
+      },
       milestoneTemplates: { orderBy: [{ sequence: "asc" }, { id: "asc" }] },
     },
   },
@@ -39,6 +42,7 @@ type ModuleSelection = {
   revision: number;
   sequence: number;
   notes: string | null;
+  topicVersions: { topicId: string; topicVersionId: string }[];
   topicChanges: TermStartingPlanPreview["modules"][number]["topicChanges"];
 };
 type TargetCalendar = {
@@ -59,12 +63,18 @@ async function loadCurrentModules(tx: RedesignTx, courseId: string): Promise<Mod
   return rows.flatMap((row, index) => row.currentVersion ? [{
     id: row.id, learningModuleId: row.id, learningModuleVersionId: row.currentVersion.id,
     title: row.currentVersion.title, revision: row.currentVersion.revision, sequence: index + 1,
-    notes: null, topicChanges: [],
+    notes: null, topicVersions: [], topicChanges: [],
   }] : []);
 }
 
 async function loadEarlierModules(tx: RedesignTx, termId: string): Promise<ModuleSelection[]> {
-  const include = { learningModuleVersion: true, deliveredLearningModuleVersion: true } as const;
+  const versionInclude = {
+    topics: { select: { topicVersionId: true, topicVersion: { select: { topicId: true } } }, orderBy: { sequence: "asc" } },
+  } as const;
+  const include = {
+    learningModuleVersion: { include: versionInclude },
+    deliveredLearningModuleVersion: { include: versionInclude },
+  } as const;
   const rows: Prisma.TermLearningModuleGetPayload<{ include: typeof include }>[] =
     await tx.termLearningModule.findMany({ where: { termId }, include, orderBy: { sequence: "asc" } });
   return Promise.all(rows.map(async (row) => {
@@ -79,11 +89,45 @@ async function loadEarlierModules(tx: RedesignTx, termId: string): Promise<Modul
     return {
       id: row.id, learningModuleId: row.learningModuleId, learningModuleVersionId: sourceVersionForClone(row),
       title: version.title, revision: version.revision, sequence: row.sequence, notes: row.notes,
+      topicVersions: version.topics.map(({ topicVersionId, topicVersion }) => ({
+        topicVersionId, topicId: topicVersion.topicId,
+      })),
       topicChanges: changes.map(change => ({
         ...change, title: titles.get(change.deliveredTopicVersionId ?? change.plannedTopicVersionId!) ?? "Topic",
       })),
     };
   }));
+}
+
+function alignTopicActions(activity: SourceActivity, module: ModuleSelection | undefined) {
+  const actions = activity.plannedActivityVersion.topicActions;
+  const droppedTopicActions: TermStartingPlanPreview["activities"][number]["droppedTopicActions"] = [];
+  if (!module) return { topicActions: actions, droppedTopicActions };
+
+  const versionsByTopic = new Map(module.topicVersions.map(topic => [topic.topicId, topic.topicVersionId]));
+  const versionIds = new Set(module.topicVersions.map(topic => topic.topicVersionId));
+  const carriedActions = new Map<string, { source: (typeof actions)[number]; topicVersionId: string }>();
+  function recordDrop({ topicVersionId, topicVersion, action }: (typeof actions)[number]) {
+    droppedTopicActions.push({ topicVersionId, title: topicVersion.title, action });
+  }
+  for (const source of actions) {
+    const exact = versionIds.has(source.topicVersionId);
+    const topicVersionId = exact ? source.topicVersionId : versionsByTopic.get(source.topicVersion.topicId);
+    if (!topicVersionId) {
+      recordDrop(source);
+      continue;
+    }
+    const key = `${topicVersionId}:${source.action}`;
+    const previous = carriedActions.get(key);
+    if (previous && !exact) {
+      recordDrop(source);
+      continue;
+    }
+    if (previous) recordDrop(previous.source);
+    carriedActions.set(key, { source, topicVersionId });
+  }
+  const topicActions = [...carriedActions.values()].map(({ source, topicVersionId }) => ({ ...source, topicVersionId }));
+  return { topicActions, droppedTopicActions };
 }
 
 type PreviewDelivery = TermStartingPlanPreview["delivery"];
@@ -185,6 +229,7 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
     : null;
   if (source) {
     assertSameCourse(input.courseId, source.courseId, "Term planning");
+    if (source.archivedAt) throw new DomainInvariantError("Choose a source Term that has not been deleted");
     if (source.startDate >= calendar.startDate) throw new DomainInvariantError("Choose a source Term that starts before the new Term");
   }
   const [modules, sourceActivities] = await Promise.all([
@@ -193,7 +238,11 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
       where: { termId: source.id }, include: activityInclude, orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     }) as Promise<SourceActivity[]> : [],
   ]);
-  const activities = sourceActivities.filter(row => !row.archivedAt);
+  const modulesById = new Map(modules.map(module => [module.id, module]));
+  const activities = sourceActivities.filter(row => !row.archivedAt).map(row => ({
+    ...row,
+    ...alignTopicActions(row, modulesById.get(row.termLearningModuleId ?? "")),
+  }));
   const { placements, milestoneDates, milestoneLinks } = scheduleActivities(activities, modules, calendar);
   const delivery = source ? await loadDelivery(tx, sourceActivities, source.id) : {
     changes: [], deliveredOnly: [], archived: [], exceptions: [], slots: [], topicLabels: [], timeZone: "UTC",
@@ -205,6 +254,7 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
       id: row.id, label: row.adoptedLabel, revision: row.plannedActivityVersion.revision,
       meeting: row.activityTypeVersion.activityType.behaviorFamily === "meeting",
       date: placements.get(row.id)?.date ?? null,
+      droppedTopicActions: row.droppedTopicActions,
       milestones: row.plannedActivityVersion.milestoneTemplates.map(template => {
         const date = milestoneDates.get(template.id);
         return { id: template.id, label: template.label,
@@ -216,7 +266,9 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
   const previewToken = createHash("sha256").update(JSON.stringify({
     input: [input.courseId, input.institutionId, input.academicCalendarId, input.code, input.name, input.startFrom],
     calendar, content, modules, placements: [...placements], milestoneDates: [...milestoneDates],
-    activityVersions: activities.map(row => [row.id, row.plannedActivityVersionId, row.termLearningModuleId, row.ordinal]),
+    activityVersions: activities.map(row => [
+      row.id, row.plannedActivityVersionId, row.termLearningModuleId, row.ordinal, row.topicActions,
+    ]),
   })).digest("hex");
   const preview: TermStartingPlanPreview = { ...content, previewToken };
   return { preview, modules, activities, placements, milestoneDates, milestoneLinks };
@@ -268,7 +320,7 @@ export async function applyTermStartingPlan(
       detail: detail.behaviorFamily === "meeting" && placed ? {
         ...detail, calendarSlotId: slots.get(placed.date)!, startsAt: placed.startsAt, endsAt: placed.endsAt,
       } : detail,
-      topicActions: version.topicActions, milestones,
+      topicActions: row.topicActions, milestones,
     };
   }));
   await advancePlannedRevisions(tx, revisions.map(row => ({

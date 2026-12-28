@@ -231,7 +231,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
       setAllInstitutions(loadedAllInstitutions.filter((institution) => !institution.archivedAt));
       setInstitutions(loadedInstitutions);
       setCalendars(institutionCalendars.flat());
-      setTerms(loadedTerms.slice().sort((left, right) => left.startDate.localeCompare(right.startDate)));
+      setTerms(loadedTerms.filter((term) => !term.archivedAt).sort((left, right) => left.startDate.localeCompare(right.startDate)));
       setLearningModules(loadedLearningModules);
       setCurrentVersionsByLearningModuleId(nextCurrentLmVersions);
       setVersionsByLearningModuleId(nextVersionsByLmId);

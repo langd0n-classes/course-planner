@@ -18,7 +18,7 @@ export default function TermStartingPlanReview({ plan }: { plan: TermStartingPla
   const withoutLink = milestones.filter(milestone => !milestone.linked).length;
 
   return (
-    <section aria-labelledby="starting-plan-preview" className="mb-4 rounded-xl border border-slate-200 p-4 text-sm text-slate-800">
+    <section aria-labelledby="starting-plan-preview" className="mb-4 rounded-2xl border border-slate-200 p-4 text-sm text-slate-800">
       <h3 id="starting-plan-preview" className="font-semibold">Starting plan preview</h3>
       <div className="mt-2 grid gap-4 lg:grid-cols-2">
         <div className="min-w-0">
@@ -36,17 +36,30 @@ export default function TermStartingPlanReview({ plan }: { plan: TermStartingPla
           {plan.activities.length > 0 && (
             <details open className="mt-3">
               <summary className="cursor-pointer font-medium">Activities and milestone dates</summary>
-              {unplaced > 0 && <p className="mt-1">{unplaced} meetings still need placement.</p>}
-              {undated > 0 && <p className="mt-1">{undated} linked milestones still need dates.</p>}
-              {withoutLink > 0 && <p className="mt-1">{withoutLink} templates need a linked Activity before a milestone can be created.</p>}
-              <ul className="mt-2 max-h-72 space-y-2 overflow-y-auto">
+              {unplaced > 0 && <p className="mt-1 font-medium text-amber-900">{unplaced} meetings still need placement.</p>}
+              {undated > 0 && <p className="mt-1 font-medium text-amber-900">{undated} linked milestones still need dates.</p>}
+              {withoutLink > 0 && <p className="mt-1 font-medium text-amber-900">{withoutLink} templates need a linked Activity before a milestone can be created.</p>}
+              <ul tabIndex={0} aria-label="Activities and milestone dates"
+                className="mt-2 max-h-72 space-y-2 overflow-y-auto focus-visible:outline-2 focus-visible:outline-sky-700">
                 {plan.activities.map(activity => (
                   <li key={activity.id}>
-                    {activity.label} · v{activity.revision}{activity.meeting && ` · ${activity.date ?? "Needs placement"}`}
+                    {activity.label} · v{activity.revision}
+                    {activity.meeting && <> · {activity.date ?? <strong className="text-amber-900">Needs placement</strong>}</>}
+                    {activity.droppedTopicActions.length > 0 && (
+                      <ul aria-label="Dropped Topic actions" className="ml-4 text-amber-900">
+                        {activity.droppedTopicActions.map(({ topicVersionId, title, action }) => (
+                          <li key={`${topicVersionId}-${action}`}>Dropped Topic action · {title} ({action})</li>
+                        ))}
+                      </ul>
+                    )}
                     {activity.milestones.length > 0 && (
                       <ul className="ml-4 text-slate-600">
                         {activity.milestones.map(milestone => (
-                          <li key={milestone.id}>{milestone.label} · {milestone.date ?? (milestone.linked ? "Needs a date" : "Needs a linked Activity")}</li>
+                          <li key={milestone.id}>
+                            {milestone.label} · {milestone.date ?? (
+                              <strong className="text-amber-900">{milestone.linked ? "Needs a date" : "Needs a linked Activity"}</strong>
+                            )}
+                          </li>
                         ))}
                       </ul>
                     )}

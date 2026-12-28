@@ -19,7 +19,7 @@ import {
 import { loadInstitutionTerms, normalizeTermName, type InstitutionTermSummary } from "./institution-term-service";
 import { assertInstructorInstitution } from "./course-service";
 import { assertSameCourse } from "./invariants";
-import { assertMeetingPatternTypeVersion, getOwnedCourseForInstructor, getOwnedTermForInstructor } from "./ownership-service";
+import { assertMeetingPatternTypeVersion, getOwnedCourseForInstructor, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import type { RedesignDb, RedesignTx } from "./types";
 
 export type SharedTermMeetingPatternInput = {
@@ -533,7 +533,14 @@ export async function updateTerm(db: RedesignDb, termId: string, input: UpdateTe
 // physically removing rows that historical Sessions/Coverage may reference.
 export async function archiveTerm(db: RedesignDb, instructorId: string, termId: string) {
   return db.$transaction(async (tx) => {
+    await lockTermRow(tx, termId);
     const term = await getOwnedTermForInstructor(tx, instructorId, termId);
+    if (term.status !== "planned") throw new DomainInvariantError("Only planned Terms can be deleted");
+    const [deliveredActivity, deliveredModule] = await Promise.all([
+      tx.termActivity.findFirst({ where: { termId, deliveredRevisionId: { not: null } }, select: { id: true } }),
+      tx.termLearningModule.findFirst({ where: { termId, deliveredLearningModuleVersionId: { not: null } }, select: { id: true } }),
+    ]);
+    if (deliveredActivity || deliveredModule) throw new DomainInvariantError("Terms with delivered history cannot be deleted");
     if (term.archivedAt) return term;
     return tx.term.update({ where: { id: termId }, data: { archivedAt: new Date() } });
   });

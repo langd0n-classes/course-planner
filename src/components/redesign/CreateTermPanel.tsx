@@ -188,6 +188,13 @@ export default function CreateTermPanel({
   }, [academicCalendarId]);
 
   const selectedTerm = institutionTerms.find((term) => term.name === selectedTermName) ?? null;
+  const targetStart = manualDates ? startDate : selectedTerm?.instructionalStart;
+  const sourceTerms = earlierTerms.filter(term => !term.archivedAt)
+    .sort((left, right) => right.startDate.localeCompare(left.startDate));
+  const selectedSource = sourceTerms.find(term => term.id === startingOption);
+  const sourceStartsTooLate = (term: TermDto) => Boolean(targetStart && term.startDate >= targetStart);
+  const invalidSource = Boolean(startingOption && startingOption !== "current" &&
+    (!selectedSource || sourceStartsTooLate(selectedSource)));
 
   async function loadCalendarVersion(calendarId: Id) {
     // Generation guard: a newer selection invalidates any in-flight load, so a
@@ -243,6 +250,7 @@ export default function CreateTermPanel({
 
   async function handlePreview(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (invalidSource) return;
     setApplyOutcome(null);
     const request = currentRequest();
     const formData: FormData = { name, request };
@@ -294,6 +302,7 @@ export default function CreateTermPanel({
   }
 
   const formDisabled =
+    invalidSource ||
     institutions.length === 0 ||
     visibleCalendars.length === 0 ||
     (manualDates ? selectedDays.length === 0 : !selectedTerm || !patternsComplete(meetingTypes, patternRows) || !isValidTimeZone(timeZone.trim())) ||
@@ -673,17 +682,22 @@ export default function CreateTermPanel({
         <span className="mb-1 block font-medium">Starting plan</span>
         <select
           aria-label="Starting plan"
+          aria-invalid={invalidSource || undefined}
+          aria-describedby={invalidSource ? "starting-plan-source-error" : undefined}
           value={startingOption}
           onChange={(event) => setStartingOption(event.target.value)}
           disabled={submitting}
           className="w-full rounded-lg border border-slate-300 px-3 py-2"
         >
           <option value="">Start with an empty plan</option>
-          {earlierTerms.filter(term => !term.archivedAt).slice().reverse().map(term => (
-            <option key={term.id} value={term.id}>Plan from {term.name}</option>
+          {sourceTerms.map(term => (
+            <option key={term.id} value={term.id} disabled={sourceStartsTooLate(term)}>Plan from {term.name}</option>
           ))}
           <option value="current">Adopt all Learning Modules at their current version</option>
         </select>
+        {invalidSource && <span id="starting-plan-source-error" role="alert" className="mt-1 block text-rose-700">
+          Choose a source Term that starts before the new Term.
+        </span>}
       </label>
 
       {!manualDates && selectedTerm ? <InstitutionTermSource term={selectedTerm} /> : null}

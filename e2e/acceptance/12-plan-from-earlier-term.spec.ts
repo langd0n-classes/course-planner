@@ -21,6 +21,7 @@ test("preview and create a new plan from an earlier Term", async ({ page }, info
     await activate.click();
     await activate.last().click();
   }
+  await expect(page.getByRole("button", { name: "Delete term", exact: true })).toHaveCount(0);
   const today = page.getByRole("region", { name: "Today", exact: true });
   const topicAction = today.getByRole("combobox", { name: "Current Topic action" });
   await topicAction.selectOption({ label: "Analysis Workflow (introduced)" });
@@ -59,10 +60,8 @@ test("preview and create a new plan from an earlier Term", async ({ page }, info
   await page.getByRole("checkbox", { name: "Discussion/Lab Fri", exact: true }).press("Space");
   await page.getByLabel("Discussion/Lab start time").fill("13:00");
   await page.getByLabel("Discussion/Lab end time").fill("14:00");
-  const previewRequest = page.waitForRequest(request =>
-    new URL(request.url()).pathname === "/api/terms" && request.method() === "POST");
   await page.getByRole("button", { name: "Preview term", exact: true }).click();
-  const draft = (await previewRequest).postDataJSON();
+  const courseId = courseUrl.split("/").pop();
 
   const preview = page.getByRole("region", { name: "Starting plan preview" });
   await expect(preview).toContainText(sourceName);
@@ -70,14 +69,23 @@ test("preview and create a new plan from an earlier Term", async ({ page }, info
   await expect(preview).toContainText("Planned versus delivered");
   await expect(preview.getByRole("button", { name: "Analysis Workflow introduction removed from A Question and a Notebook" })).toBeVisible();
   await expect(preview).toContainText("2030-01-07");
-  const stale = await page.request.post("/api/terms", {
-    data: { ...draft, mode: "apply", startingPlanToken: "stale-preview" },
-  });
-  expect(stale.status()).toBe(409);
+  await preview.getByText("Activities and milestone dates", { exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(preview.getByRole("list", { name: "Activities and milestone dates" })).toBeFocused();
+  const sourceChanged = await page.request.patch(`/api${sourcePath}`, { data: { name: `${sourceName} revised` } });
+  expect(sourceChanged.ok()).toBeTruthy();
+  const staleResponse = page.waitForResponse(response =>
+    new URL(response.url()).pathname === "/api/terms" && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Confirm and create term" }).click();
+  expect((await staleResponse).status()).toBe(409);
+  await expect(terms.getByRole("alert")).toContainText("The starting plan changed");
   const beforeApply: ListTermsResponse =
-    await (await page.request.get(`/api/terms?courseId=${draft.courseId}`)).json();
+    await (await page.request.get(`/api/terms?courseId=${courseId}`)).json();
   expect(beforeApply.terms.some(term => term.code === "NEXT-PLAN")).toBe(false);
 
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Preview term", exact: true }).click();
+  await expect(preview).toContainText(`Plan from ${sourceName} revised`);
   await page.getByRole("button", { name: "Confirm and create term" }).click();
   const created = terms.getByRole("link", { name: "Next Offering", exact: true });
   await expect(created).toBeVisible();
@@ -109,13 +117,18 @@ test("preview and create a new plan from an earlier Term", async ({ page }, info
   await expect(page.getByRole("region", { name: "All courses" }).getByRole("link", { name: /Next Offering/ })).toBeVisible();
   await page.goto(courseUrl);
   await terms.getByRole("button", { name: "Create term", exact: true }).click();
-  await page.getByLabel("Starting plan", { exact: true }).selectOption({ label: "Adopt all Learning Modules at their current version" });
   await page.getByRole("button", { name: "Enter dates manually instead" }).click();
   await page.getByLabel("Term Code").fill("CURRENT-MODULES");
   await page.getByLabel("Display Name").fill("Current Module Plan");
-  await page.getByLabel("Start Date").fill("2031-01-06");
+  const startingPlan = page.getByLabel("Starting plan", { exact: true });
+  await startingPlan.selectOption({ label: "Plan from Next Offering" });
+  await page.getByLabel("Start Date").fill("2030-01-07");
   await page.getByLabel("End Date").fill("2031-05-23");
   await page.getByRole("checkbox", { name: "Mon", exact: true }).press("Space");
+  await expect(startingPlan.getByRole("option", { name: "Plan from Next Offering" })).toHaveJSProperty("disabled", true);
+  await expect(page.getByRole("button", { name: "Preview term", exact: true })).toBeDisabled();
+  await startingPlan.selectOption({ label: "Adopt all Learning Modules at their current version" });
+  await page.getByLabel("Start Date").fill("2031-01-06");
   await page.getByRole("button", { name: "Preview term", exact: true }).click();
   await expect(preview.getByRole("list", { name: "Learning Modules to adopt" }).getByRole("listitem").first()).toBeVisible();
   await page.getByRole("button", { name: "Confirm and create term" }).click();
@@ -125,7 +138,7 @@ test("preview and create a new plan from an earlier Term", async ({ page }, info
   const currentModules: ListTermLearningModulesResponse =
     await (await page.request.get(`/api${currentPath}/learning-modules`)).json();
   const courseModules: ListLearningModulesResponse =
-    await (await page.request.get(`/api/courses/${draft.courseId}/learning-modules`)).json();
+    await (await page.request.get(`/api/courses/${courseId}/learning-modules`)).json();
   expect(currentModules.learningModules.map(row => [row.learningModuleId, row.learningModuleVersionId]).sort()).toEqual(
     courseModules.learningModules.filter(row => !row.archivedAt && row.currentVersionId)
       .map(row => [row.id, row.currentVersionId]).sort());
@@ -135,4 +148,16 @@ test("preview and create a new plan from an earlier Term", async ({ page }, info
   const currentActivities: ListTermActivitiesResponse =
     await (await page.request.get(`/api${currentPath}/activities`)).json();
   expect(currentActivities.termActivities).toEqual([]);
+
+  await currentPlan.click();
+  await page.getByRole("button", { name: "Delete term", exact: true }).click();
+  const confirm = page.getByRole("button", { name: "Confirm deletion" });
+  await expect(confirm).toBeVisible();
+  await page.getByRole("button", { name: "Cancel deletion" }).click();
+  await expect(confirm).toHaveCount(0);
+  await page.getByRole("button", { name: "Delete term", exact: true }).click();
+  await confirm.click();
+  await expect(page).toHaveURL(courseUrl);
+  await expect(terms.getByRole("link", { name: "Next Offering", exact: true })).toBeVisible();
+  await expect(terms.getByRole("link", { name: "Current Module Plan", exact: true })).toHaveCount(0);
 });

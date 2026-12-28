@@ -20,6 +20,11 @@ import type {
 import TermPage from "@/app/terms/[id]/page";
 import TermWorkspacePage from "./TermWorkspacePage";
 
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  useRouter: () => ({ replace: vi.fn() }),
+}));
+
 function buildTermWorkspaceBackend() {
   const course: CourseDto = {
     id: "course-1",
