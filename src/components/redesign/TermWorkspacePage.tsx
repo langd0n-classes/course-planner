@@ -3,7 +3,7 @@
 import { effectiveRevision, localDate } from "@/lib/term-revision-rules";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type FormEvent } from "react";
 import { countMilestoneDatingChanges } from "@/lib/milestone-dating-count";
-import { redesignApi } from "@/lib/redesign-api-client";
+import { ApiError, redesignApi } from "@/lib/redesign-api-client";
 import type {
   ActivityTypeVersionDto,
   CalendarSlotDto,
@@ -71,6 +71,14 @@ function ExceptionImpact({ result, timeZone }: { result: TermCalendarExceptionPr
           <li key={index}><span className="capitalize">{action}</span> · {label} · {displayMeeting(before)} → {action === "cancelled" ? "Cancelled" : displayMeeting(after)}</li>
         ))}</ul> : <p>No meeting changes.</p>}
       </div>
+      {result.deliveredMeetings.length > 0 && (
+        <div>
+          <h4 className="font-medium">Delivered, unchanged</h4>
+          <ul className="list-disc pl-5">{result.deliveredMeetings.map((meeting, index) => (
+            <li key={index}>{meeting.label} · {displayMeeting(meeting)}</li>
+          ))}</ul>
+        </div>
+      )}
       <div>
         <h4 className="font-medium">Dated milestones</h4>
         {result.milestones.length ? <ul className="list-disc pl-5">{result.milestones.map(({ label, activityTitle, before, after, timeZone }, index) => (
@@ -564,7 +572,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     setExceptionError(null);
     setConfirmPastException(false);
     try {
-      const request = { change, timeZone: termTimeZone };
+      const request = { change };
       setExceptionPreview({ request, result: await redesignApi.previewTermCalendarException(termId, request) });
     } catch (caught) {
       setExceptionError(caught instanceof Error ? caught.message : "Unable to preview the calendar exception.");
@@ -588,7 +596,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
       resetExceptionForm();
       await loadWorkspace();
     } catch (caught) {
-      setExceptionPreview(null);
+      if (caught instanceof ApiError && caught.status === 409) setExceptionPreview(null);
       setExceptionError(caught instanceof Error ? caught.message : "Unable to apply the calendar exception.");
     } finally {
       setExceptionBusy(false);

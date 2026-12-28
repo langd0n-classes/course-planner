@@ -909,13 +909,6 @@ export const createTermCalendarExceptionSchema = termCalendarExceptionFields.ref
   { message: "replace action requires calendarSlotId and either targetDate or startsAt" }
 );
 
-export const updateTermCalendarExceptionSchema = termCalendarExceptionFields.partial().refine(
-  (data) => {
-    return Object.keys(data).length > 0;
-  },
-  { message: "update must include at least one field" }
-);
-
 const termCalendarExceptionChangeSchema = z.discriminatedUnion("operation", [
   z.object({ operation: z.literal("create"), fields: createTermCalendarExceptionSchema }),
   z.object({ operation: z.literal("update"), exceptionId: z.string().uuid(), fields: createTermCalendarExceptionSchema }),
@@ -924,7 +917,6 @@ const termCalendarExceptionChangeSchema = z.discriminatedUnion("operation", [
 
 export const termCalendarExceptionPreviewSchema = z.object({
   change: termCalendarExceptionChangeSchema,
-  timeZone: z.string().refine(isValidTimeZone, "Invalid time zone").optional(),
 });
 
 export const termCalendarExceptionApplySchema = termCalendarExceptionPreviewSchema.extend({

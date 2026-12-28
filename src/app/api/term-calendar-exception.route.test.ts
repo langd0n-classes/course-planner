@@ -31,9 +31,9 @@ beforeEach(() => {
 });
 
 it("previews as a lookup-only authenticated instructor", async () => {
-  const result = { ...state, classDays: [], meetings: [], milestones: [], pastDates: [] };
+  const result = { ...state, classDays: [], meetings: [], deliveredMeetings: [], milestones: [], pastDates: [] };
   vi.mocked(previewTermCalendarException).mockResolvedValue(result);
-  const response = await preview(request({ change }), params);
+  const response = await preview(request({ change, timeZone: "Pacific/Honolulu" }), params);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual(result);
   expect(previewTermCalendarException).toHaveBeenCalledWith(expect.anything(), {
@@ -47,7 +47,7 @@ it("requires the preview token and expected state and returns conflicts as 409",
   expect(applyTermCalendarException).not.toHaveBeenCalled();
   vi.mocked(applyTermCalendarException).mockRejectedValue(new ConcurrencyConflictError("The schedule changed"));
   const input = { ...state, change, confirmPast: true };
-  expect((await apply(request(input), params)).status).toBe(409);
+  expect((await apply(request({ ...input, timeZone: "Pacific/Honolulu" }), params)).status).toBe(409);
   expect(applyTermCalendarException).toHaveBeenCalledWith(expect.anything(), {
     termId: "term-1", instructorId: "instructor-1", ...input,
   });

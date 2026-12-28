@@ -18,7 +18,6 @@ import {
   promoteDeliveryPreviewRequestSchema,
   promoteDeliveryApplyRequestSchema,
   createTermCalendarExceptionSchema,
-  updateTermCalendarExceptionSchema,
   upsertTermMeetingPatternSchema,
   termCalendarPreviewRequestSchema,
   termCalendarApplyRequestSchema,
@@ -817,13 +816,6 @@ describe("Term Calendar Exceptions", () => {
     });
     expect(result.success).toBe(false);
   });
-
-  it("accepts partial update", () => {
-    const result = updateTermCalendarExceptionSchema.safeParse({
-      reason: "Updated reason",
-    });
-    expect(result.success).toBe(true);
-  });
 });
 
 describe("Term Meeting Patterns", () => {
@@ -1119,18 +1111,6 @@ describe("Term Calendar Exception Validation", () => {
       action: "replace",
       calendarSlotId: validUUID,
       startsAt: validIsoDateTime,
-    });
-    expect(result.success).toBe(true);
-  });
-
-  it("rejects update with empty object", () => {
-    const result = updateTermCalendarExceptionSchema.safeParse({});
-    expect(result.success).toBe(false);
-  });
-
-  it("accepts update with at least one field", () => {
-    const result = updateTermCalendarExceptionSchema.safeParse({
-      reason: "Updated",
     });
     expect(result.success).toBe(true);
   });

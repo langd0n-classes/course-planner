@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- structural Prisma fixtures */
 import { expect, it, vi } from "vitest";
-import { deleteTermCalendarException, updateTermCalendarException } from "./academic-calendar-service";
 import { ConcurrencyConflictError } from "./errors";
 import { applyTermCalendarException, previewTermCalendarException } from "./term-calendar-exception-service";
 
@@ -17,13 +16,13 @@ const saved = {
   createdAt: now(), updatedAt: now(),
 };
 
-function fixture() {
+function fixture(institutionId?: string) {
   const tx = {
     $queryRaw: vi.fn(),
     term: { findUnique: vi.fn(async () => ({
       id: termId, courseId: "course", course: { instructorId: "owner" },
       status: "planned", startDate: new Date("2027-06-01"), endDate: new Date("2027-06-30"),
-      academicCalendarVersionId: null,
+      academicCalendarVersionId: null, institutionId,
     })) },
     termCalendarException: {
       findMany: vi.fn(async (): Promise<any[]> => []),
@@ -76,21 +75,6 @@ it("reports a conflict when the Term closes between preview and apply", async ()
   expect(tx.termCalendarException.create).not.toHaveBeenCalled();
 });
 
-it.each(["update", "delete"] as const)("checks the stored rule after locking for a legacy %s", async (operation) => {
-  const { db, tx } = fixture();
-  const legacy = { ...saved, term: { course: { instructorId: "owner" } } };
-  const managed = { ...legacy, provenance: { termCalendarExceptionPreview: { version: 1, baseSlots: {}, timeZone: "UTC" } } };
-  Object.assign(tx.termCalendarException, {
-    findUnique: vi.fn().mockResolvedValueOnce(legacy).mockResolvedValue(managed),
-  });
-  const write = operation === "update"
-    ? updateTermCalendarException(db, saved.id, "owner", { label: "Changed" })
-    : deleteTermCalendarException(db, saved.id, "owner");
-  await expect(write).rejects.toBeInstanceOf(ConcurrencyConflictError);
-  expect(tx.$queryRaw).toHaveBeenCalledOnce();
-  expect(tx.termCalendarException[operation]).not.toHaveBeenCalled();
-});
-
 it("requires explicit confirmation when removing a past exception", async () => {
   const { db, tx } = fixture();
   tx.termCalendarException.findMany.mockResolvedValue([saved]);
@@ -141,6 +125,34 @@ function scheduledActivities() {
     },
   }];
 }
+
+it.each(["cancel", "replace"] as const)("lists the delivered meeting targeted by %s separately", async (action) => {
+  const { db, tx } = fixture();
+  const [lecture, coursework] = scheduledActivities();
+  const deliveredRevision = { ...lecture.plannedRevision, id: "delivered", title: "Lecture as taught" };
+  tx.calendarSlot.findMany.mockResolvedValue([datedSlot(date)]);
+  tx.termActivity.findMany.mockResolvedValue([{ ...lecture, deliveredRevision, deliveredRevisionId: deliveredRevision.id }, coursework]);
+  const result = await previewTermCalendarException(db, {
+    ...input, change: { operation: "create", fields: {
+      action, calendarSlotId: `slot:${date}`, targetDate: action === "cancel" ? date : "2027-06-17",
+    } },
+  });
+  expect(result.deliveredMeetings).toEqual([{
+    label: "Lecture as taught", date, startsAt: fields.startsAt, endsAt: fields.endsAt,
+  }]);
+  expect(result.meetings.map((meeting) => meeting.label)).not.toContain("Lecture as taught");
+  expect(result.milestones).toEqual([]);
+});
+
+it("uses the saved Institution zone when the Term has no patterns", async () => {
+  const { db, tx } = fixture("institution");
+  Object.assign(tx, { institution: { findUnique: vi.fn(async () => ({ timeZone: "America/New_York" })) } });
+  const result = await previewTermCalendarException(db, {
+    ...input, now: () => new Date("2027-06-16T01:00:00Z"),
+    change: { operation: "create", fields: { action: "cancel", targetDate: date } },
+  });
+  expect(result.pastDates).toEqual([]);
+});
 
 it("previews and applies a replacement, including the following milestone, and reverses it on removal", async () => {
   const { db, tx } = fixture();

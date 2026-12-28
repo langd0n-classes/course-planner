@@ -23,10 +23,8 @@ import { applyTermCreation, createTerm } from "./term-service";
 import {
   applyTermCalendar,
   createAcademicCalendarVersion,
-  createTermCalendarException,
   listAcademicCalendarVersionsForInstructor,
   previewTermCalendar,
-  updateTermCalendarException,
 } from "./academic-calendar-service";
 
 function createTransactionalDb(tx: Record<string, any>) {
@@ -986,7 +984,6 @@ describe("versioned academic calendar services", () => {
 
   it("applies deterministic preview/apply output and term-only exception actions", async () => {
     const meetingPatternCreates: any[] = [];
-    const exceptionCreates: any[] = [];
     const calendarSlotCreates: any[] = [];
     const calendarSlotDeletes: any[] = [];
 
@@ -1024,16 +1021,6 @@ describe("versioned academic calendar services", () => {
           { id: "exception-replace", termId: "term-1", action: "replace", activityTypeVersionId: "activity-type-1", calendarSlotId: "slot-2027-03-05", targetDate: new Date("2027-03-10"), startsAt: null, endsAt: null, label: "Moved", reason: "Conference", provenance: null, createdAt: new Date("2027-01-03T00:00:00.000Z") },
           { id: "exception-modify", termId: "term-1", action: "modify", activityTypeVersionId: null, calendarSlotId: "slot-2027-03-12", targetDate: new Date("2027-03-12"), startsAt: null, endsAt: null, label: "Review Day", reason: "Compressed week", provenance: { mode: "review" }, createdAt: new Date("2027-01-04T00:00:00.000Z") },
         ],
-        create: async ({ data }: any) => {
-          exceptionCreates.push(data);
-          return { id: `exception-${exceptionCreates.length}`, ...data };
-        },
-        findUnique: async () => ({
-          id: "exception-1",
-          termId: "term-1",
-          term: { course: { instructorId: "instructor-1" } },
-        }),
-        update: async ({ data }: any) => ({ id: "exception-1", termId: "term-1", ...data }),
       },
       courseActivityTypeVersion: { findUnique: async () => ({}) },
       activityTypeVersion: {
@@ -1071,14 +1058,6 @@ describe("versioned academic calendar services", () => {
       },
     };
     const db = createTransactionalDb(tx);
-
-    await createTermCalendarException(db, "term-1", {
-      instructorId: "instructor-1",
-      action: "cancel",
-      targetDate: new Date("2027-03-04"),
-      reason: "Snow",
-    });
-    expect(exceptionCreates).toHaveLength(1);
 
     const meetingPatterns = [
       {
@@ -1121,10 +1100,6 @@ describe("versioned academic calendar services", () => {
     expect(calendarSlotDeletes).toHaveLength(0);
     expect(calendarSlotCreates).toHaveLength(0);
 
-    const updatedException = await updateTermCalendarException(db, "exception-1", "instructor-1", {
-      label: "Updated label",
-    });
-    expect(updatedException.label).toBe("Updated label");
   });
 });
 

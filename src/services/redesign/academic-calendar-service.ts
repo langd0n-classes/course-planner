@@ -11,7 +11,7 @@ import {
   termKey,
   validateVersionNamedTerms,
 } from "./institution-term-rules";
-import { assertMeetingPatternTypeVersion, getOwnedCalendarSlotForInstructor, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
+import { assertMeetingPatternTypeVersion, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import {
   addDays,
   buildBaseCalendar,
@@ -76,21 +76,6 @@ type ApplyTermCalendarInput = PreviewTermCalendarInput & {
   previewToken: string;
   expectedCurrentCalendarSlotCount: number;
 };
-
-type TermCalendarExceptionInput = {
-  instructorId: string;
-  action: "cancel" | "add" | "replace" | "modify";
-  activityTypeVersionId?: string | null;
-  calendarSlotId?: string | null;
-  targetDate?: Date | null;
-  startsAt?: Date | null;
-  endsAt?: Date | null;
-  label?: string | null;
-  reason?: string | null;
-  provenance?: unknown;
-};
-
-type UpdateTermCalendarExceptionInput = Partial<Omit<TermCalendarExceptionInput, "instructorId">>;
 
 type PreviewResult = {
   kind: "preview";
@@ -622,100 +607,6 @@ export async function listTermCalendarExceptions(db: RedesignDb, instructorId: s
       include: { activityTypeVersion: { select: { activityTypeId: true } } },
       orderBy: [{ targetDate: "asc" }, { startsAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
     });
-  });
-}
-
-export async function createTermCalendarException(
-  db: RedesignDb,
-  termId: string,
-  input: TermCalendarExceptionInput,
-) {
-  return db.$transaction(async (tx) => {
-    await getOwnedTermForInstructor(tx, input.instructorId, termId);
-    if (input.calendarSlotId) {
-      const slot = await getOwnedCalendarSlotForInstructor(tx, input.instructorId, input.calendarSlotId);
-      if (slot.termId !== termId) throw new NotFoundError("Calendar slot not found");
-    }
-    if (input.activityTypeVersionId) {
-      await assertActivityTypeVersionOwnedByInstructor(tx, input.instructorId, input.activityTypeVersionId);
-    }
-    return tx.termCalendarException.create({
-      include: { activityTypeVersion: { select: { activityTypeId: true } } },
-      data: {
-        termId,
-        action: input.action,
-        activityTypeVersionId: input.activityTypeVersionId ?? null,
-        calendarSlotId: input.calendarSlotId ?? null,
-        targetDate: input.targetDate ?? null,
-        startsAt: input.startsAt ?? null,
-        endsAt: input.endsAt ?? null,
-        label: input.label ?? null,
-        reason: input.reason ?? null,
-        provenance: input.provenance ?? null,
-      },
-    });
-  });
-}
-
-async function lockLegacyCalendarException(tx: RedesignTx, instructorId: string, exceptionId: string) {
-  const where = { id: exceptionId };
-  const existing = await tx.termCalendarException.findUnique({
-    where,
-    include: { term: { include: { course: { select: { instructorId: true } } } } },
-  });
-  if (!existing || existing.term.course.instructorId !== instructorId) {
-    throw new NotFoundError("Term calendar exception not found");
-  }
-  await lockTermRow(tx, existing.termId);
-  // Apply could have adopted the rule while the legacy request waited.
-  const current = await tx.termCalendarException.findUnique({ where });
-  if (!current || exceptionScheduleProvenance(current.provenance)) {
-    throw new ConcurrencyConflictError("Preview changes to this calendar exception before applying them.");
-  }
-  return current;
-}
-
-export async function updateTermCalendarException(
-  db: RedesignDb,
-  exceptionId: string,
-  instructorId: string,
-  input: UpdateTermCalendarExceptionInput,
-) {
-  return db.$transaction(async (tx) => {
-    const existing = await lockLegacyCalendarException(tx, instructorId, exceptionId);
-    if (input.calendarSlotId) {
-      const slot = await getOwnedCalendarSlotForInstructor(tx, instructorId, input.calendarSlotId);
-      if (slot.termId !== existing.termId) throw new NotFoundError("Calendar slot not found");
-    }
-    if (input.activityTypeVersionId) {
-      await assertActivityTypeVersionOwnedByInstructor(tx, instructorId, input.activityTypeVersionId);
-    }
-    return tx.termCalendarException.update({
-      where: { id: exceptionId },
-      include: { activityTypeVersion: { select: { activityTypeId: true } } },
-      data: {
-        action: input.action,
-        activityTypeVersionId: input.activityTypeVersionId,
-        calendarSlotId: input.calendarSlotId,
-        targetDate: input.targetDate,
-        startsAt: input.startsAt,
-        endsAt: input.endsAt,
-        label: input.label,
-        reason: input.reason,
-        provenance: input.provenance,
-      },
-    });
-  });
-}
-
-export async function deleteTermCalendarException(
-  db: RedesignDb,
-  exceptionId: string,
-  instructorId: string,
-) {
-  return db.$transaction(async (tx) => {
-    await lockLegacyCalendarException(tx, instructorId, exceptionId);
-    await tx.termCalendarException.delete({ where: { id: exceptionId } });
   });
 }
 

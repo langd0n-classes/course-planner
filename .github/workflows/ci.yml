@@ -67,6 +67,7 @@ jobs:
       - run: npx prisma migrate deploy
       - run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
       - run: npm run test:demo-db
+      - run: npm run test:calendar-exception-db
       - name: Create seed test database
         run: createdb -h 127.0.0.1 -U agent cp15
       - name: Migrate seed test database

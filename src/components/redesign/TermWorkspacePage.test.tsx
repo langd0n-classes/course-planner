@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setMockBackend } from "@/lib/redesign-api-client";
+import { ApiError, setMockBackend } from "@/lib/redesign-api-client";
 import type {
   CalendarSlotDto,
   TermActivityDto,
@@ -139,7 +139,7 @@ function buildTermWorkspaceBackend() {
     termId: string, input: TermCalendarExceptionPreviewRequest,
   ) => Promise<TermCalendarExceptionPreviewResponse>>(async () => ({
     previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
-    classDays: [], meetings: [], milestones: [],
+    classDays: [], meetings: [], deliveredMeetings: [], milestones: [],
   }));
   const applyTermCalendarException = vi.fn(async (termId: string, input: TermCalendarExceptionApplyRequest) => {
     const { change } = input;
@@ -472,6 +472,40 @@ describe("TermWorkspacePage", () => {
     await waitFor(() => expect(createTermCalendarException).toHaveBeenCalledWith("term-1", expect.objectContaining({ calendarSlotId: "warning-slot" })));
   });
 
+  it("keeps the preview for retry until apply reports a conflict", async () => {
+    const { backend, applyTermCalendarException } = buildTermWorkspaceBackend();
+    backend.previewTermCalendarException.mockResolvedValueOnce({
+      previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
+      classDays: [], meetings: [], milestones: [],
+      deliveredMeetings: [{ label: "Lecture as taught", date: "2026-02-10", startsAt: null, endsAt: null }],
+    });
+    applyTermCalendarException
+      .mockRejectedValueOnce(new ApiError(400, "Confirm changes to past dates before applying"))
+      .mockRejectedValueOnce(new Error("Network connection lost"))
+      .mockRejectedValueOnce(new ApiError(409, "The schedule changed. Preview the exception again."));
+    setMockBackend(backend);
+
+    render(<TermWorkspacePage termId="term-1" />);
+    const disclosure = await screen.findByText("Calendar exceptions", { selector: "summary" });
+    const exceptions = within(disclosure.closest("details")!);
+    fireEvent.click(disclosure);
+    fireEvent.change(exceptions.getByLabelText("Exception target date"), { target: { value: "2026-02-10" } });
+    fireEvent.click(exceptions.getByRole("button", { name: "Preview exception" }));
+    const apply = await exceptions.findByRole("button", { name: "Apply exception" });
+    expect(exceptions.getByRole("heading", { name: "Delivered, unchanged" })).toBeInTheDocument();
+    expect(exceptions.getByText(/Lecture as taught/)).toBeInTheDocument();
+
+    for (const message of ["Confirm changes to past dates before applying", "Network connection lost"]) {
+      fireEvent.click(apply);
+      expect(await exceptions.findByRole("alert")).toHaveTextContent(message);
+      expect(apply).toBeEnabled();
+    }
+    fireEvent.click(apply);
+    expect(await exceptions.findByRole("alert")).toHaveTextContent("The schedule changed. Preview the exception again.");
+    expect(apply).not.toBeInTheDocument();
+    expect(exceptions.getByLabelText("Exception target date")).toHaveValue("2026-02-10");
+  });
+
   it("creates, edits, and deletes Term calendar exceptions", async () => {
     const { backend, createTermCalendarException, updateTermCalendarException, deleteTermCalendarException, applyTermCalendarException } = buildTermWorkspaceBackend();
     setMockBackend(backend);
@@ -765,7 +799,7 @@ it("links the missing Course modules notice to the Course workspace", async () =
   expect(screen.queryByText("Active Term daily driver")).not.toBeInTheDocument();
 });
 
-it("saves a named exception Activity Type and converts Term-local dates to instants", async () => {
+it("sends a named exception Activity Type and Term-local instants without a time-zone field", async () => {
   const { backend, previewTermCalendarException } = buildTermWorkspaceBackend();
   const term = await backend.getTerm();
   const version = { id: "lecture-v1", activityTypeId: "lecture", revision: 1, label: "Lecture", description: null, changeSummary: null, publishedAt: null };
@@ -787,7 +821,6 @@ it("saves a named exception Activity Type and converts Term-local dates to insta
   fireEvent.change(screen.getByLabelText("Exception ends at"), { target: { value: "2026-02-10T11:00" } });
   fireEvent.click(screen.getByRole("button", { name: "Preview exception" }));
   await waitFor(() => expect(previewTermCalendarException).toHaveBeenCalledWith(term.id, {
-    timeZone: "America/New_York",
     change: { operation: "create", fields: expect.objectContaining({
       activityTypeVersionId: version.id, startsAt: "2026-02-10T15:00:00.000Z", endsAt: "2026-02-10T16:00:00.000Z",
     }) },

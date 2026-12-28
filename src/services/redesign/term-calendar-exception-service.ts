@@ -275,7 +275,10 @@ async function computePreview(tx: RedesignTx, input: Input, applying: boolean) {
   const slots = slotRows.map(toCalendarSlotDto);
   const slotsById = new Map(slots.map((slot) => [slot.id, slot]));
   const slotsByDate = new Map(slots.map((slot) => [slot.date, slot]));
-  const timeZone = patternRows[0]?.timeZone ?? input.timeZone ?? "UTC";
+  const institutionZone = !patternRows.length && term.institutionId
+    ? await tx.institution.findUnique({ where: { id: term.institutionId }, select: { timeZone: true } })
+    : null;
+  const timeZone = patternRows[0]?.timeZone ?? institutionZone?.timeZone ?? "UTC";
   const now = (input.now ?? (() => new Date()))();
   const today = localDate(now, timeZone)!;
   const existing = change.operation === "create" ? null : stored.find((exception) => exception.id === change.exceptionId);
@@ -284,6 +287,10 @@ async function computePreview(tx: RedesignTx, input: Input, applying: boolean) {
     throw new NotFoundError("Term calendar exception not found");
   }
   const previous = existing ? toTermCalendarExceptionDto(existing) : null;
+  const storedProvenance = existing?.provenance;
+  const customProvenance = storedProvenance && typeof storedProvenance === "object" && !Array.isArray(storedProvenance)
+    ? Object.fromEntries(Object.entries(storedProvenance).filter(([key]) => key !== "termCalendarExceptionPreview"))
+    : storedProvenance;
   let proposedRow: ExceptionRow | null = null;
   if (change.operation !== "delete") {
     const fields = change.fields;
@@ -311,7 +318,7 @@ async function computePreview(tx: RedesignTx, input: Input, applying: boolean) {
       activityTypeVersionId: fields.activityTypeVersionId ?? null, activityTypeVersion: type,
       targetDate: fields.targetDate ? fromIsoDate(fields.targetDate) : null, startsAt, endsAt,
       label: fields.label ?? null, reason: fields.reason ?? null,
-      provenance: fields.provenance ?? existing?.provenance ?? null,
+      provenance: fields.provenance ?? customProvenance ?? null,
     };
   }
   const affected = new Set<string>();
@@ -389,6 +396,16 @@ async function computePreview(tx: RedesignTx, input: Input, applying: boolean) {
   const after = buildTermCalendarModel({ ...modelInput, calendarSlots: proposedSlots, exceptions: afterExceptions });
   const proposed = proposedRow && toTermCalendarExceptionDto(proposedRow);
   const meetings = meetingImpact(before, after, previous, proposed, slotsById, timeZone);
+  const affectedMeetingRules = [previous, proposed].flatMap((rule) => {
+    if (!rule || rule.action === "add") return [];
+    const { source } = datesFor(rule, slotsById, timeZone);
+    return [{ source, typeKey: rule.activityTypeId ?? rule.activityTypeVersionId }];
+  });
+  const deliveredMeetings = before.meetings.flatMap(({ state, date, typeKey, title, startsAt, endsAt }) => (
+    state === "delivered" && affectedMeetingRules.some((rule) =>
+      rule.source === date && (rule.typeKey === null || rule.typeKey === typeKey),
+    ) ? [{ label: title, date, startsAt, endsAt }] : []
+  ));
   const milestones = milestoneImpact(before, after, modelInput);
   const classDays = classDayImpact(slots, proposedSlots, dates);
   for (const { before, after } of meetings) {
@@ -406,8 +423,8 @@ async function computePreview(tx: RedesignTx, input: Input, applying: boolean) {
   });
   const pastDates = [...pastCandidates].sort();
   const preview: TermCalendarExceptionPreviewResponse = {
-    expectedState, previewToken: hashPreview({ expectedState, change, timeZone, classDays, meetings, milestones, pastDates }),
-    classDays, meetings, milestones, pastDates,
+    expectedState, previewToken: hashPreview({ expectedState, change, timeZone, classDays, meetings, deliveredMeetings, milestones, pastDates }),
+    classDays, meetings, deliveredMeetings, milestones, pastDates,
   };
   return { preview, writes, proposedRow };
 }

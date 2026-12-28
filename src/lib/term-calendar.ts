@@ -552,7 +552,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
       if (!cancelled) undatedMeetings.push({ activity, revision });
       continue;
     }
-    const delivered = Boolean(revisions?.delivered);
+    const delivered = Boolean(revisions?.delivered) || detail.status === "delivered";
     const state: MeetingState = cancelled
       ? "cancelled"
       : delivered
@@ -579,7 +579,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
       changedFromPlan: differsFromPlan(revisions),
     };
     originalMeetings.set(activity.id, meeting);
-    if (!cancelled) {
+    if (!cancelled && !delivered) {
       for (const exception of args.exceptions) {
         if (!exceptionScheduleProvenance(exception.provenance) || exception.action === "add") continue;
         if (exception.activityTypeVersionId && typeKeyOf(exception.activityTypeVersionId) !== typeKey) continue;
@@ -598,7 +598,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
         const endsAt = exception.endsAt ?? endByDuration ?? shiftCalendarInstant(meeting.endsAt, days, zone);
         meeting = {
           ...meeting, date: nextDate, startsAt, endsAt, changedFromPlan: true,
-          state: delivered ? "delivered" : nextDate < today ? "awaiting_confirmation" : "planned",
+          state: nextDate < today ? "awaiting_confirmation" : "planned",
         };
       }
     }

@@ -1262,10 +1262,6 @@ export type CreateTermCalendarExceptionRequest = {
   provenance?: unknown;
 };
 export type ListTermCalendarExceptionsResponse = { exceptions: TermCalendarExceptionDto[] };
-export type CreateTermCalendarExceptionResponse = { exception: TermCalendarExceptionDto };
-export type UpdateTermCalendarExceptionRequest = Partial<CreateTermCalendarExceptionRequest>;
-export type UpdateTermCalendarExceptionResponse = { exception: TermCalendarExceptionDto };
-
 export type TermCalendarExceptionChange =
   | { operation: "create"; fields: CreateTermCalendarExceptionRequest }
   | { operation: "update"; exceptionId: Id; fields: CreateTermCalendarExceptionRequest }
@@ -1273,7 +1269,6 @@ export type TermCalendarExceptionChange =
 
 export type TermCalendarExceptionPreviewRequest = {
   change: TermCalendarExceptionChange;
-  timeZone?: string;
 };
 
 export type TermCalendarExceptionOccurrence = {
@@ -1293,6 +1288,7 @@ export type TermCalendarExceptionPreviewResponse = {
     before: TermCalendarExceptionOccurrence | null;
     after: TermCalendarExceptionOccurrence | null;
   }[];
+  deliveredMeetings: (TermCalendarExceptionOccurrence & { label: string })[];
   milestones: {
     label: string;
     activityTitle: string;
