@@ -43,6 +43,18 @@ describe("Term overview projection", () => {
     expect(details.meetings).toMatchObject([{ date: "2026-01-02", title: "Late lecture" }]);
   });
 
+  it("leaves a not covered Topic action out of a meeting's Topics", () => {
+    const withTopics = { ...revision("Late lecture", "2026-01-03T02:00:00Z"), topicActions: [
+      { id: "a", termActivityRevisionId: "Late lecture", topicVersionId: "t1", action: "introduced" as const, notes: null, provenance: { delivery: { coverage: "not_covered" } } },
+      { id: "b", termActivityRevisionId: "Late lecture", topicVersionId: "t2", action: "practiced" as const, notes: null, provenance: null },
+    ] };
+    const details = toOverviewTermDetails(
+      { ...input, revisionsByTermActivityId: { ...input.revisionsByTermActivityId, "Late lecture": { planned: withTopics, delivered: null } } },
+      new Map([["t1", "Sampling"], ["t2", "Inference"]]),
+    );
+    expect(details.meetings[0].topics).toEqual(["Inference"]);
+  });
+
   it("uses the calendar's planning counts", () => {
     const model = buildTermWorkspaceModel(input);
     const summary = summarizeTermPlanning(model, input.calendarSlots, input.exceptions);

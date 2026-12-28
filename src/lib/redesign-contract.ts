@@ -1181,7 +1181,13 @@ export type TermActivityRevisionPreviewRequest = {
     provenance?: unknown;
   }>;
   milestones?: UpsertTermActivityMilestoneRequest[];
+  /**
+   * Topic actions this delivered revision marks not covered, each placed as a new planned
+   * action on a later meeting in the same apply. Only a delivered correction can carry.
+   */
+  carryForward?: TermActivityCarryForward[];
 };
+export type TermActivityCarryForward = { topicVersionId: Id; action: CoverageLevel; targetTermActivityId: Id };
 export type TermActivityRevisionPreviewResponse = {
   kind: "preview";
   previewToken: string;
@@ -1203,7 +1209,25 @@ export type TermActivityRevisionApplyResponse = {
   kind: "applied";
   termActivity: TermActivityDto;
   revision: TermActivityRevisionDto;
+  /** The new planned revisions that took over carried Topic actions. */
+  carriedRevisions?: TermActivityRevisionDto[];
 };
+
+// ─── Bulk confirm as planned ───────────────────────────────────────────────
+// Confirms past meetings in a date range as delivered exactly as planned.
+export type TermBulkConfirmRequest = { from: IsoDate; to: IsoDate };
+export type TermBulkConfirmMeetingDto = { termActivityId: Id; title: string; label: string; date: IsoDate };
+export type TermBulkConfirmSkippedDto = TermBulkConfirmMeetingDto & { reason: "cancelled" | "already_delivered" | "not_yet_held" };
+export type TermBulkConfirmPreviewResponse = {
+  kind: "preview";
+  previewToken: string;
+  /** Meetings that get a delivered revision equal to the planned one. */
+  meetings: TermBulkConfirmMeetingDto[];
+  skipped: TermBulkConfirmSkippedDto[];
+  affects: TermAffectsDto;
+};
+export type TermBulkConfirmApplyRequest = TermBulkConfirmRequest & { previewToken: string };
+export type TermBulkConfirmApplyResponse = { kind: "applied"; confirmed: TermBulkConfirmMeetingDto[] };
 
 // ─── Selective delivery promotion ──────────────────────────────────────────
 // Promotion from a delivered revision creates a new Course Activity draft

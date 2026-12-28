@@ -6,6 +6,7 @@ import { formatEffortRange } from "@/lib/effort";
 import type { Id, TermActivityRevisionDto, TermCalendarExceptionDto, UpsertTermActivityMilestoneRequest } from "@/lib/redesign-contract";
 import { exceptionDates, exceptionScheduleProvenance } from "@/lib/term-calendar-exceptions";
 import { requestFromRevision } from "@/lib/term-activity-request";
+import { carriedTo, isNotCovered } from "@/lib/topic-action-delivery";
 import { isValidTimeZone } from "@/lib/time-zone";
 
 type RevisionPair = { planned: TermActivityRevisionDto; delivered: TermActivityRevisionDto };
@@ -53,7 +54,7 @@ function milestoneFields(milestone: UpsertTermActivityMilestoneRequest, timeZone
   };
 }
 
-function describeChanges({ planned, delivered }: RevisionPair, topicLabels: Map<Id, string>, timeZone: string, plannedZone: string) {
+function describeChanges({ planned, delivered }: RevisionPair, topicLabels: Map<Id, string>, timeZone: string, plannedZone: string, meetingLabels?: Map<Id, string>) {
   const title = delivered.title;
   const before = requestFromRevision(planned, "", true);
   const after = requestFromRevision(delivered, "", true);
@@ -79,6 +80,14 @@ function describeChanges({ planned, delivered }: RevisionPair, topicLabels: Map<
     }
     compare(`${label} notes`, action.notes, updated?.notes);
     if (updated && updated.notes !== action.notes) messages.push(`${label} notes updated for ${title}`);
+    if (updated && isNotCovered(updated) !== isNotCovered(action)) {
+      const target = carriedTo(updated);
+      const targetLabel = target ? meetingLabels?.get(target) ?? "a later meeting" : null;
+      messages.push(isNotCovered(updated)
+        ? `${label} not covered in ${title}${targetLabel ? `, carried to ${targetLabel}` : ""}`
+        : `${label} covered in ${title}`);
+      compare(`${label} coverage`, isNotCovered(action) ? "Not covered" : "Covered", isNotCovered(updated) ? `Not covered${targetLabel ? `, carried to ${targetLabel}` : ""}` : "Covered");
+    }
   }
   for (const action of after.topicActions ?? []) {
     if (!before.topicActions?.some((entry) => entry.topicVersionId === action.topicVersionId && entry.action === action.action)) {
@@ -155,7 +164,9 @@ function describeChanges({ planned, delivered }: RevisionPair, topicLabels: Map<
   };
 }
 
-export default function TermPlanChanges({ changes, exceptions, calendarSlots, topicLabels, timeZoneFor }: {
+export default function TermPlanChanges({ changes, exceptions, calendarSlots, topicLabels, timeZoneFor, meetingLabels }: {
+  /** Meeting names by Term Activity id, to say where a not covered action was carried. */
+  meetingLabels?: Map<Id, string>;
   changes: RevisionPair[];
   exceptions: TermCalendarExceptionDto[];
   calendarSlots: { id: string; date: string }[];
@@ -185,7 +196,7 @@ export default function TermPlanChanges({ changes, exceptions, calendarSlots, to
   const revisions = changes.map((change) => {
     const { delivered } = change;
     const zone = timeZoneFor(delivered);
-    return { ...change, zone, recordId: `term-activity-revision-${delivered.id}`, ...describeChanges(change, topicLabels, zone, timeZoneFor(change.planned)) };
+    return { ...change, zone, recordId: `term-activity-revision-${delivered.id}`, ...describeChanges(change, topicLabels, zone, timeZoneFor(change.planned), meetingLabels) };
   });
   const summaries: { key: string; recordId: string | null; text: string }[] = exceptions.flatMap((exception) => {
     const schedule = exceptionScheduleProvenance(exception.provenance);

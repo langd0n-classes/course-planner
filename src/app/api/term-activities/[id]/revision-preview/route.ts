@@ -64,6 +64,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       instructorId: instructor.id,
       termActivityId: id,
       advancePointer: parsed.data.advancePointer,
+      carryForward: parsed.data.carryForward,
       draft: {
         title: parsed.data.title,
         summary: parsed.data.summary,

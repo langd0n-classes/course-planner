@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
-import type { ArtifactDto, CalendarSlotDto, Id, TermActivityRevisionPreviewRequest } from "@/lib/redesign-contract";
+import type { ArtifactDto, CalendarSlotDto, Id, TermActivityRevisionPreviewRequest, TermAffectsDto } from "@/lib/redesign-contract";
+import { isNotCovered } from "@/lib/topic-action-delivery";
 import { requestFromRevision } from "@/lib/term-activity-request";
 import { localDate } from "@/lib/term-revision-rules";
 import {
@@ -16,6 +17,7 @@ import { formatLongDate, formatTimeRange, MeetingStateBadge } from "./TermCalend
 import InspectorDrawer from "./InspectorDrawer";
 
 import ActionNotice from "./ActionNotice";
+import TermAffectsSection from "./TermAffectsSection";
 
 export const ACTION_LABEL = { introduced: "I · Introduced", practiced: "P · Practiced", assessed: "A · Assessed" } as const;
 
@@ -42,6 +44,9 @@ type Preview = {
   expected: Id | null;
   issues: string[];
   label: string;
+  affects: TermAffectsDto | null;
+  /** The meeting has already happened and the change rewrites its record. */
+  requiresPastConfirmation: boolean;
 };
 
 /** Materials linked to the Topics a meeting covers. */
@@ -76,6 +81,7 @@ export default function MeetingInspector(props: Props) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [confirmedPast, setConfirmedPast] = useState(false);
   // Previewing replaces the controls that started it with the review panel. The panel takes focus;
   // Keep editing returns focus to the control that started the preview.
   const reviewRef = useRef<HTMLDivElement | null>(null);
@@ -118,7 +124,10 @@ export default function MeetingInspector(props: Props) {
         expected: response.expectedCurrentRevisionId,
         issues: response.impact.issues.map((issue) => issue.message),
         label,
+        affects: response.affects ?? null,
+        requiresPastConfirmation: Boolean(response.requiresPastConfirmation),
       });
+      setConfirmedPast(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Unable to preview the change.");
     } finally {
@@ -136,6 +145,7 @@ export default function MeetingInspector(props: Props) {
         previewToken: preview.token,
         expectedCurrentRevisionId: preview.expected,
         advancePointer: "delivered",
+        ...(preview.requiresPastConfirmation ? { confirmedPast: true } : {}),
       });
       await props.onApplied(`${preview.label} recorded for ${meetingSeriesLabel(meeting)}.`);
     } catch (caught) {
@@ -224,6 +234,7 @@ export default function MeetingInspector(props: Props) {
               <li key={action.id}>
                 <span className="font-mono text-xs tabular-nums text-[#50625b]">{ACTION_LABEL[action.action]}</span>{" "}
                 {props.topicLabels.get(action.topicVersionId) ?? "Topic"}
+                {isNotCovered(action) ? <span className="ml-1 text-xs text-[#50625b]">· not covered</span> : null}
               </li>
             ))}
           </ul>
@@ -301,16 +312,23 @@ export default function MeetingInspector(props: Props) {
             <p className="text-sm font-semibold text-[#5c3100]">Review {preview.label.toLowerCase()}</p>
             <p className="mt-1 text-sm text-[#5c3100]">This adds a delivered revision. The plan stays as recorded.</p>
             {preview.issues.map((issue) => <p key={issue} className="mt-1 text-sm text-[#5c3100]">{issue}</p>)}
+            {preview.affects ? <div className="mt-3"><TermAffectsSection affects={preview.affects} /></div> : null}
+            {preview.requiresPastConfirmation ? (
+              <label className="mt-3 flex items-start gap-2 text-sm text-[#5c3100]">
+                <input type="checkbox" checked={confirmedPast} onChange={(event) => setConfirmedPast(event.target.checked)} className="mt-1" />
+                <span>This changes a meeting that has already happened. I am correcting the record.</span>
+              </label>
+            ) : null}
             <div className="mt-3 flex gap-2">
-              <button type="button" disabled={busy} onClick={() => void apply()} className="rounded-lg bg-[#00362a] px-3 py-2 text-sm font-medium text-white disabled:opacity-60">Apply</button>
+              <button type="button" disabled={busy || (preview.requiresPastConfirmation && !confirmedPast)} onClick={() => void apply()} className="rounded-lg bg-[#00362a] px-3 py-2 text-sm font-medium text-white disabled:opacity-60">Apply</button>
               <button type="button" disabled={busy} onClick={keepEditing} className="rounded-lg border border-[#c0c8c4] bg-white px-3 py-2 text-sm">Keep editing</button>
             </div>
           </div>
         ) : null}
         {error ? <p role="alert" className="mt-2 text-sm text-[#ba1a1a]">{error}</p> : null}
-        {props.editable ? <ActionNotice title="Topic-action corrections"
-          {...(props.onCorrectTopicActions ? { action: { label: "Edit Topic actions in Today", onClick: props.onCorrectTopicActions } }
-            : { reason: "Today offers Topic-action corrections for the next scheduled meeting." })} /> : null}
+        {props.editable ? <ActionNotice title="Coverage and Topic-action corrections"
+          {...(props.onCorrectTopicActions ? { action: { label: "Correct this meeting in Today", onClick: props.onCorrectTopicActions } }
+            : { reason: "Today offers Topic-action and coverage corrections once the Term is active." })} /> : null}
       </section>
     </InspectorDrawer>
   );

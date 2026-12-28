@@ -67,6 +67,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       previewToken: parsed.data.previewToken,
       confirmedPast: parsed.data.confirmedPast,
       advancePointer: parsed.data.advancePointer,
+      carryForward: parsed.data.carryForward,
       draft: {
         title: parsed.data.title,
         summary: parsed.data.summary,
@@ -85,6 +86,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       kind: "applied",
       termActivity: toTermActivityDto(applied.termActivity),
       revision: toTermActivityRevisionDto(applied.revision),
+      ...(applied.carriedRevisions?.length ? { carriedRevisions: applied.carriedRevisions.map(toTermActivityRevisionDto) } : {}),
     } satisfies TermActivityRevisionApplyResponse);
   } catch (error) {
     if (error instanceof DomainInvariantError) {

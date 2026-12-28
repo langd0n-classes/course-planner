@@ -133,6 +133,8 @@ export async function calendarChangeAffects(
 export async function revisionAffects(
   tx: RedesignTx, term: TermRow, termActivityId: Id, proposed: TermActivityRevisionDto,
   advancePointer: "planned" | "delivered", now: Date,
+  /** Planned revisions that other Activities receive in the same apply, such as carried Topic actions. */
+  alsoPlanned: readonly { termActivityId: Id; proposed: TermActivityRevisionDto }[] = [],
 ): Promise<TermAffectsDto> {
   const { input, timeZone } = await loadTermCalendarState(tx, term, now);
   const pair = input.revisionsByTermActivityId[termActivityId] ?? { planned: null, delivered: null };
@@ -149,13 +151,41 @@ export async function revisionAffects(
       : input.termActivities,
     revisionsByTermActivityId: {
       ...input.revisionsByTermActivityId,
+      ...Object.fromEntries(alsoPlanned.map((entry) => [entry.termActivityId, {
+        ...(input.revisionsByTermActivityId[entry.termActivityId] ?? { planned: null, delivered: null }), planned: entry.proposed,
+      }])),
       [termActivityId]: { ...pair, [advancePointer]: proposed },
     },
   };
   // A Topic version that only the replaced revision carries still names a Topic in the current state.
   const context = await loadTermAffectsContext(
     tx, term, input.termActivities, input.revisionsByTermActivityId, timeZone,
-    (proposed.topicActions ?? []).map(({ topicVersionId }) => topicVersionId),
+    [proposed, ...alsoPlanned.map((entry) => entry.proposed)].flatMap((revision) =>
+      (revision.topicActions ?? []).map(({ topicVersionId }) => topicVersionId)),
   );
+  return computeTermAffects({ context, before: stateOf(input), after: stateOf(next) });
+}
+
+/** Affects of confirming meetings as planned: each gets a delivered revision equal to its planned one. */
+export async function confirmAsPlannedAffects(
+  tx: RedesignTx, term: TermRow, input: TermCalendarInput, timeZone: string, activityIds: readonly Id[],
+): Promise<TermAffectsDto> {
+  const confirmed = new Set(activityIds);
+  const next: TermCalendarInput = {
+    ...input,
+    termActivities: input.termActivities.map((activity) => {
+      const planned = input.revisionsByTermActivityId[activity.id]?.planned;
+      return confirmed.has(activity.id) && planned?.detail.behaviorFamily === "meeting"
+        ? { ...activity, lifecycleState: planned.detail.status ?? null } : activity;
+    }),
+    revisionsByTermActivityId: {
+      ...input.revisionsByTermActivityId,
+      ...Object.fromEntries(activityIds.map((id) => {
+        const pair = input.revisionsByTermActivityId[id];
+        return [id, { ...pair, delivered: pair.planned }];
+      })),
+    },
+  };
+  const context = await loadTermAffectsContext(tx, term, input.termActivities, input.revisionsByTermActivityId, timeZone);
   return computeTermAffects({ context, before: stateOf(input), after: stateOf(next) });
 }

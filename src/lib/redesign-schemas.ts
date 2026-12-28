@@ -843,6 +843,11 @@ export const termActivityRevisionPreviewRequestSchema = z.object({
     })
   ).optional(),
   milestones: z.array(upsertTermActivityMilestoneSchema).optional(),
+  carryForward: z.array(z.object({
+    topicVersionId: z.string().uuid(),
+    action: z.enum(["introduced", "practiced", "assessed"]),
+    targetTermActivityId: z.string().uuid(),
+  })).optional(),
 }).refine(
     (data) => {
       if (!data.topicActions) return true;
@@ -860,6 +865,11 @@ export const termActivityRevisionApplyRequestSchema = termActivityRevisionPrevie
   expectedCurrentRevisionId: z.string().uuid().nullable().optional(),
   advancePointer: z.enum(["planned", "delivered"]),
 });
+
+export const termBulkConfirmRequestSchema = z.object({ from: isoDate, to: isoDate })
+  .refine(({ from, to }) => from <= to, { message: "The range must end on or after its start" });
+export const termBulkConfirmApplyRequestSchema = z.object({ from: isoDate, to: isoDate, previewToken: z.string().min(1) })
+  .refine(({ from, to }) => from <= to, { message: "The range must end on or after its start" });
 
 export const promoteDeliveryPreviewRequestSchema = z.object({
   termActivityIds: z.array(z.string().uuid()),

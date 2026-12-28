@@ -9,6 +9,10 @@ import type { CourseEffortSizeDto, CourseEffortPartKindDto, CourseEffortSizeRequ
 // or Storybook fixtures. Production always uses real HTTP.
 
 import type {
+  TermBulkConfirmApplyRequest,
+  TermBulkConfirmApplyResponse,
+  TermBulkConfirmPreviewResponse,
+  TermBulkConfirmRequest,
   MilestoneDatingPreviewRequest,
   MilestoneDatingPreviewResponse,
   MilestoneDatingApplyRequest,
@@ -785,6 +789,12 @@ const _api = {
       `/api/term-activities/${termActivityId}/revision-apply`,
       request,
     ),
+
+  previewTermBulkConfirm: (termId: Id, request: TermBulkConfirmRequest): Promise<TermBulkConfirmPreviewResponse> =>
+    post<TermBulkConfirmPreviewResponse>(`/api/terms/${termId}/bulk-confirm/preview`, request),
+
+  applyTermBulkConfirm: (termId: Id, request: TermBulkConfirmApplyRequest): Promise<TermBulkConfirmApplyResponse> =>
+    post<TermBulkConfirmApplyResponse>(`/api/terms/${termId}/bulk-confirm/apply`, request),
 
   getTermLearningModule: (id: Id): Promise<TermLearningModuleDto> =>
     get<{ termLearningModule: TermLearningModuleDto }>(`/api/term-learning-modules/${id}`).then(

@@ -27,7 +27,7 @@ import type {
   MilestoneDatingPreviewResponse,
 } from "@/lib/redesign-contract";
 import { formatCapacitySourceLabel, formatInstructionalCapacityLabel } from "./CalendarCapacityPresentation";
-import { buildTermCalendarTimeline, buildTermDailyDriver } from "@/lib/redesign-workspace";
+import { buildTermCalendarTimeline } from "@/lib/redesign-workspace";
 import { buildTermCoverage } from "@/lib/term-coverage";
 import { formatCalendarDateTime, formatShortDate } from "@/lib/calendar-date-format";
 import { instantToZonedInput, readZonedInput } from "@/lib/zoned-time";
@@ -208,6 +208,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const datingStatusRef = useRef<HTMLParagraphElement>(null);
   const [datingFailed, setDatingFailed] = useState(false);
   const [showDateMilestones, setShowDateMilestones] = useState(step === "milestones");
+  const [correctionTargetId, setCorrectionTargetId] = useState<Id | null>(null);
   const [showPlaceMeetings, setShowPlaceMeetings] = useState(step === "meetings");
   const [showEditCalendar, setShowEditCalendar] = useState(step === "class-days");
   const [showAdoptPanel, setShowAdoptPanel] = useState(step === "activities");
@@ -485,10 +486,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     return !placementGap.typeVersionId || activity.activityTypeVersionId === placementGap.typeVersionId
       || activityTypeKey(activity.activityTypeId, activity.activityTypeVersionId) === placementGap.typeKey;
   });
-  const nextMeeting = useMemo(() => buildTermDailyDriver({
-    termActivities, revisionsByTermActivityId: activityRevisions, today: todayInTermZone, timeZone: termTimeZone, calendar: calendarModel,
-  }).nextMeeting, [termActivities, activityRevisions, todayInTermZone, termTimeZone, calendarModel]);
-
   function focusPanel(id: string) {
     requestAnimationFrame(() => {
       const panel = document.getElementById(id);
@@ -767,8 +764,10 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         onDateMilestones={term.status !== "closed" ? openDating : undefined}
         coverage={coverage}
         calendarModel={calendarModel}
-        onCorrectTopicActions={term.status === "active" && nextMeeting ? (id) =>
-          id === nextMeeting.activity.id ? () => focusPanel("today-add-topic-action") : undefined : undefined}
+        onCorrectTopicActions={term.status === "active" ? (id) => () => {
+          setCorrectionTargetId(id);
+          focusPanel("today-correct-meeting");
+        } : undefined}
         effortEditor={<TermActivityEffortList courseId={term.courseId} activities={termActivities} revisions={activityRevisions} status={term.status} onApplied={loadWorkspace} />}
         attentionExtras={calendarSlots.length || hasDatedMeetings || orderResult.undated.count || planning.unresolvedSpecialSlots.length || planning.cancelledMeetings.length ? (
           <div className="mt-3 space-y-2">
@@ -824,6 +823,8 @@ export default function TermWorkspacePage({ termId, step }: Props) {
             topicLabels={topicLabels}
             onPlaceMeetings={undatedMeetings.length ? () => openPlacement() : undefined}
             onApplied={loadWorkspace}
+            correctionTargetId={correctionTargetId}
+            onCorrectionTargetChange={setCorrectionTargetId}
           />
         ) : undefined}
         headerActions={transition ? (
