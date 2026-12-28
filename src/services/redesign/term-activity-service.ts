@@ -374,7 +374,7 @@ function milestoneData(revisionId: string, milestone: TermActivityMilestoneInput
     role: milestone.role,
     label: milestone.label,
     linkedTermActivityId: milestone.linkedTermActivityId ?? null,
-    occursAt: milestone.occursAt ?? null,
+    occursAt: milestone.occursAt == null ? null : new Date(milestone.occursAt),
     timeZone: milestone.timeZone ?? null,
     anchorPolicy: milestone.anchorPolicy,
     notes: milestone.notes ?? null,
@@ -643,13 +643,19 @@ async function buildRevisionPreview(
   await validateSnapshotMilestones(tx, { termActivityId: hydrated.id, baseActivityVersionId: hydrated.plannedActivityVersionId, milestones: draft.milestones, inheritedMilestones: current?.milestones ?? [] });
 
   const before: TermActivityMilestoneInput[] = current?.milestones ?? [];
-  const { removed, added } = draft.detail.behaviorFamily !== "meeting" && input.draft.milestones
+  const { removed, added } = input.draft.milestones
     ? changedMilestones(before, milestones)
     : { removed: [], added: [] };
   const editsMilestones = removed.length + added.length > 0;
+  // A delivered revision records what happened. Planned edits cannot alter
+  // milestones after delivery, and both paths validate newly introduced links.
+  const recordsDelivery = input.advancePointer === "delivered";
   if (editsMilestones) {
     assertWritableTerm(hydrated.term.status);
-    if (hydrated.deliveredRevisionId || input.advancePointer === "delivered") {
+    if (recordsDelivery && hydrated.term.status !== "active") {
+      throw new DomainInvariantError("Delivered revisions may only be created for active Terms");
+    }
+    if (!recordsDelivery && hydrated.deliveredRevisionId) {
       throw new DomainInvariantError("Delivered Activities cannot have their milestones edited");
     }
     const newLinks = [...new Set(added.flatMap(({ id, linkedTermActivityId }) =>
@@ -665,7 +671,7 @@ async function buildRevisionPreview(
     }
   }
   const now = Date.now();
-  const requiresPastConfirmation = [...removed, ...added].some(({ occursAt }) => occursAt != null && new Date(occursAt).getTime() < now);
+  const requiresPastConfirmation = !recordsDelivery && [...removed, ...added].some(({ occursAt }) => occursAt != null && new Date(occursAt).getTime() < now);
 
   const nextRevision = (hydrated.revisions[0]?.revision ?? 0) + 1;
   const expectedCurrentRevisionId =
@@ -1001,6 +1007,7 @@ export async function previewTermActivityRevision(
       kind: "preview" as const,
       previewToken: previewToken({
         termActivityId: input.termActivityId,
+        advancePointer: input.advancePointer ?? "delivered",
         expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
         draft: preview.draft,
         ...(preview.requiresPastConfirmation ? { requiresPastConfirmation: true } : {}),
@@ -1040,7 +1047,7 @@ export async function applyTermActivityRevision(
       if (!termActivity) {
         throw new NotFoundError("Term Activity not found");
       }
-      if (preview.editsMilestones && termActivity.deliveredRevisionId) {
+      if (input.advancePointer === "planned" && preview.editsMilestones && termActivity.deliveredRevisionId) {
         throw new ConcurrencyConflictError("The Term Activity was delivered while this edit was in progress");
       }
       if (input.advancePointer === "delivered") {
@@ -1054,6 +1061,7 @@ export async function applyTermActivityRevision(
       if (
         previewToken({
           termActivityId: input.termActivityId,
+          advancePointer: input.advancePointer,
           expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
           draft: preview.draft,
           ...(preview.requiresPastConfirmation ? { requiresPastConfirmation: true } : {}),

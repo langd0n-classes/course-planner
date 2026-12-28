@@ -16,7 +16,7 @@ const item = {
 const preview: MilestoneDatingPreviewResponse = {
   kind: "preview",
   previewToken: "token",
-  dates: [{ ...item, occursAt: "2026-03-06T14:00:00Z", timeZone: "UTC" }],
+  dates: [{ ...item, occursAt: "2020-03-06T14:00:00Z", timeZone: "UTC" }],
   creates: [{ ...item, milestoneId: null }],
   undated: [
     {
@@ -46,7 +46,7 @@ it("has a labelled region and a live region before preview resolves", async () =
   ).toBeInTheDocument();
   expect(container.querySelector('[aria-live="polite"]')).toBeInTheDocument();
 });
-it("previews on open, shows dates in the Term zone, creations, reasons and the known limit", async () => {
+it("shows historical dates in the Term zone and applies the reviewed bulk dating preview", async () => {
   const load = vi.fn(async () => preview);
   const apply = vi.fn(async () => ({
     kind: "applied" as const,

@@ -110,9 +110,10 @@ export default function MeetingInspector(props: Props) {
     setBusy(true);
     setError(null);
     try {
-      const response = await redesignApi.previewTermActivityRevision(meeting.activity.id, request);
+      const deliveryRequest = { ...request, advancePointer: "delivered" as const };
+      const response = await redesignApi.previewTermActivityRevision(meeting.activity.id, deliveryRequest);
       setPreview({
-        request,
+        request: deliveryRequest,
         token: response.previewToken,
         expected: response.expectedCurrentRevisionId,
         issues: response.impact.issues.map((issue) => issue.message),

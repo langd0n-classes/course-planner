@@ -39,11 +39,20 @@ function DetailSection({ label, children }: { label: string; children: React.Rea
 
 export function WorkItemInspector({ activity, revision, delivered, timeZone, learningModuleLabels, topicLabels, onClose, onDateMilestones, milestoneEditor }: Props) {
   const [editing, setEditing] = useState<Id>();
+  const [draftState, setDraftState] = useState({ dirty: false, busy: false });
   const addMilestone = useRef<HTMLButtonElement>(null);
 
   function closeEditor() {
     setEditing(undefined);
+    setDraftState({ dirty: false, busy: false });
     addMilestone.current?.focus();
+  }
+
+  function switchEditor(next?: Id) {
+    if (editing === next || draftState.busy) return;
+    if (draftState.dirty && !window.confirm("Discard unsaved milestone changes?")) return;
+    if (next) setEditing(next);
+    else closeEditor();
   }
 
   const { start, end, phases } = workWindowDates(revision, timeZone);
@@ -88,8 +97,8 @@ export function WorkItemInspector({ activity, revision, delivered, timeZone, lea
                     : "No date"}
                   {milestoneEditor ? <button type="button" className="ml-2 min-h-6 text-sky-800 underline"
                     aria-label={`Edit milestone ${milestone.label}`}
-                    aria-expanded={editing === milestone.id}
-                    onClick={() => setEditing(milestone.id)}>Edit</button> : null}
+                    aria-expanded={editing === milestone.id} aria-disabled={draftState.busy}
+                    onClick={() => switchEditor(milestone.id)}>Edit</button> : null}
                 </li>
               );
             })}
@@ -97,13 +106,13 @@ export function WorkItemInspector({ activity, revision, delivered, timeZone, lea
         ) : <p>No milestones recorded.</p>}
         {milestoneEditor ? <>
           <button type="button" ref={addMilestone} className="min-h-6 text-sky-800 underline"
-            aria-expanded={editing === "new-due"} onClick={() => setEditing("new-due")}>Add milestone</button>
+            aria-expanded={editing === "new-due"} aria-disabled={draftState.busy} onClick={() => switchEditor("new-due")}>Add milestone</button>
           {editing ? <div className="rounded border border-slate-200 p-3">
             <TargetedScheduleForm key={`${revision.id}:${editing}`} mode="milestone" candidates={[{ activity, revision }]}
               initialMilestoneId={editing} linkedMeetings={milestoneEditor.meetings}
-              timeZone={timeZone} todayInTermZone={milestoneEditor.today}
+              timeZone={timeZone} todayInTermZone={milestoneEditor.today} onDraftStateChange={setDraftState}
               onApplied={async () => { await milestoneEditor.onApplied(); closeEditor(); }} />
-            <button type="button" onClick={closeEditor} className="mt-2 min-h-6 text-slate-700 underline">Close editor</button>
+            <button type="button" onClick={() => switchEditor()} disabled={draftState.busy} className="mt-2 min-h-6 text-slate-700 underline">Close editor</button>
           </div> : null}
         </> : null}
       </DetailSection>

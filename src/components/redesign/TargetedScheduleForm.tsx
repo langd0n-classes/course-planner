@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { formatCalendarDateTime, formatShortDate } from "@/lib/calendar-date-format";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type { CalendarSlotDto, TermActivityDto, TermActivityRevisionDto, TermActivityRevisionPreviewRequest, TermActivityRevisionPreviewResponse, MilestoneRole } from "@/lib/redesign-contract";
@@ -24,9 +24,10 @@ type Props = {
   todayInTermZone: string;
   meetingTimeZone?: (activity: TermActivityDto) => string;
   onApplied: () => Promise<void>;
+  onDraftStateChange?: (state: { dirty: boolean; busy: boolean }) => void;
 };
 
-export default function TargetedScheduleForm({ candidates, gap, mode, initialMilestoneId, linkedMeetings, calendarSlots, timeZone: termTimeZone, todayInTermZone, meetingTimeZone, onApplied }: Props) {
+export default function TargetedScheduleForm({ candidates, gap, mode, initialMilestoneId, linkedMeetings, calendarSlots, timeZone: termTimeZone, todayInTermZone, meetingTimeZone, onApplied, onDraftStateChange }: Props) {
   const [activityId, setActivityId] = useState(candidates[0].activity.id);
   const { activity, revision } = candidates.find((item) => item.activity.id === activityId) ?? candidates[0];
   const meeting = mode === "meeting" && revision.detail.behaviorFamily === "meeting" ? revision.detail : null;
@@ -52,7 +53,14 @@ export default function TargetedScheduleForm({ candidates, gap, mode, initialMil
   ));
   const applyBlocked = busy || (isPast && !confirmedPast)
     || preview?.result.impact.issues.some(({ severity }) => severity === "error");
-  const advancePointer = activity.deliveredRevisionId === revision.id ? "delivered" : "planned";
+  const advancePointer = meeting && activity.deliveredRevisionId === revision.id ? "delivered" : "planned";
+  const labelInput = useRef<HTMLInputElement>(null);
+  const dirty = label !== (selected?.label ?? "") || role !== (selected?.role ?? "due")
+    || linkedId !== (selected?.linkedTermActivityId ?? "")
+    || when !== instantToZonedInput(selected?.occursAt, timeZone) || Boolean(preview?.remove);
+
+  useEffect(() => labelInput.current?.focus(), []);
+  useEffect(() => onDraftStateChange?.({ dirty, busy }), [onDraftStateChange, dirty, busy]);
   const editClass = "block w-full rounded border border-slate-300 p-1";
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -80,13 +88,13 @@ export default function TargetedScheduleForm({ candidates, gap, mode, initialMil
     const dateRole = milestoneId === "new-release" ? "release" : "due";
     const linkedTermActivityId = authoring ? linkedId || null : selected?.linkedTermActivityId ?? null;
     const preserveSchedule = authoring && selected && linkedTermActivityId === selected.linkedTermActivityId
-      && instant === selected.occursAt;
+      && when === instantToZonedInput(selected.occursAt, timeZone);
     const change = {
       ...selected,
       role: authoring ? role : selected?.role ?? dateRole,
       label: authoring ? label.trim() : selected?.label ?? ROLE_LABELS[dateRole],
       linkedTermActivityId,
-      occursAt: instant,
+      occursAt: preserveSchedule ? selected.occursAt : instant,
       timeZone: preserveSchedule ? selected.timeZone : timeZone,
       anchorPolicy: preserveSchedule ? selected.anchorPolicy : linkedTermActivityId ? "fixed_instant" as const : "standalone" as const,
     };
@@ -137,6 +145,10 @@ export default function TargetedScheduleForm({ candidates, gap, mode, initialMil
     }
   }
 
+  if (mode === "milestone" && activity.deliveredRevisionId) {
+    return <p className="mt-3 text-sm">Milestone dates can only be edited before delivery.</p>;
+  }
+
   return (
     <form aria-label={meeting ? "Place a meeting" : authoring ? selected ? "Edit milestone" : "Add milestone" : "Date a milestone"} onSubmit={submit} className="mt-3 space-y-2 text-sm">
       {candidates.length > 1 ? <label>Meeting<select className={editClass} value={activityId} disabled={busy}
@@ -154,7 +166,7 @@ export default function TargetedScheduleForm({ candidates, gap, mode, initialMil
       </select></label> : null}
       {authoring ? (<>
         <label>Milestone label
-          <input className={editClass} value={label} required disabled={busy}
+          <input ref={labelInput} className={editClass} value={label} required disabled={busy}
             onChange={(event) => { setLabel(event.target.value); setPreview(undefined); }} />
         </label>
         <label>Role
@@ -188,27 +200,29 @@ export default function TargetedScheduleForm({ candidates, gap, mode, initialMil
           onClick={() => void prepare(true)}>Preview removal</button> : null}
       </div>
       {error ? <p role="alert" className="text-rose-700">{error}</p> : null}
-      {preview ? <div className="space-y-2">
-        {authoring ? (
-          <div aria-live="polite">
-            <p className="font-semibold">{preview.remove ? "Remove milestone" : selected ? "Update milestone" : "Add milestone"}</p>
-            {selected ? <p>Before · {selected.label} · {ROLE_LABELS[selected.role]} · {selected.occursAt ? formatCalendarDateTime(selected.occursAt, timeZone) : "No date"}
-              {" · "}{linkedMeetings.find(({ id }) => id === selected.linkedTermActivityId)?.label ?? (selected.linkedTermActivityId ? "Current link (unavailable)" : "No linked meeting")}</p> : null}
-            {!preview.remove ? <p>After · {label.trim()} · {ROLE_LABELS[role]} · {preview.instant ? formatCalendarDateTime(preview.instant, timeZone) : "No date"}
-              {" · "}{linkedMeetings.find(({ id }) => id === linkedId)?.label ?? (linkedId ? "Current link (unavailable)" : "No linked meeting")}</p> : null}
-          </div>
-        ) : preview.instant ? <p>{formatCalendarDateTime(preview.instant, timeZone)}</p> : null}
-        {preview.result.impact.issues.map(({ message }, index) => <p key={index}>{message}</p>)}
-        {preview.result.impact.calendarConflicts.map(({ message }, index) => <p key={index}>{message}</p>)}
-        {isPast ? <>
-          <p>{meeting ? "This date is in the past. Applying records it as scheduled on that date." : "This change affects a milestone time in the past."}</p>
-          <label className="flex min-h-6 items-center gap-2">
-            <input type="checkbox" checked={confirmedPast} disabled={busy} onChange={(event) => setConfirmedPast(event.target.checked)} />
-            {meeting ? "Confirm scheduling on this past date" : "Confirm changes to past milestone dates"}
-          </label>
+      <div aria-live="polite" aria-atomic="true" className={preview ? "space-y-2" : undefined}>
+        {preview ? <>
+          {authoring ? (
+            <>
+              <p className="font-semibold">{preview.remove ? "Remove milestone" : selected ? "Update milestone" : "Add milestone"}</p>
+              {selected ? <p>Before · {selected.label} · {ROLE_LABELS[selected.role]} · {selected.occursAt ? formatCalendarDateTime(selected.occursAt, timeZone) : "No date"}
+                {" · "}{linkedMeetings.find(({ id }) => id === selected.linkedTermActivityId)?.label ?? (selected.linkedTermActivityId ? "Current link (unavailable)" : "No linked meeting")}</p> : null}
+              {!preview.remove ? <p>After · {label.trim()} · {ROLE_LABELS[role]} · {preview.instant ? formatCalendarDateTime(preview.instant, timeZone) : "No date"}
+                {" · "}{linkedMeetings.find(({ id }) => id === linkedId)?.label ?? (linkedId ? "Current link (unavailable)" : "No linked meeting")}</p> : null}
+            </>
+          ) : preview.instant ? <p>{formatCalendarDateTime(preview.instant, timeZone)}</p> : null}
+          {preview.result.impact.issues.map(({ message }, index) => <p key={index}>{message}</p>)}
+          {preview.result.impact.calendarConflicts.map(({ message }, index) => <p key={index}>{message}</p>)}
+          {isPast ? <>
+            <p>{meeting ? "This date is in the past. Applying records it as scheduled on that date." : "This change affects a milestone time in the past."}</p>
+            <label className="flex min-h-6 items-center gap-2">
+              <input type="checkbox" checked={confirmedPast} disabled={busy} onChange={(event) => setConfirmedPast(event.target.checked)} />
+              {meeting ? "Confirm scheduling on this past date" : "Confirm changes to past milestone dates"}
+            </label>
+          </> : null}
+          <button type="button" disabled={applyBlocked} onClick={() => void apply()} className="rounded bg-sky-800 px-3 py-1 text-white">{authoring ? preview.remove ? "Apply removal" : "Apply milestone" : "Apply date"}</button>
         </> : null}
-        <button type="button" disabled={applyBlocked} onClick={() => void apply()} className="rounded bg-sky-800 px-3 py-1 text-white">{authoring ? preview.remove ? "Apply removal" : "Apply milestone" : "Apply date"}</button>
-      </div> : null}
+      </div>
     </form>
   );
 }

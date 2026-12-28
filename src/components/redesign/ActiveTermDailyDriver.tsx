@@ -99,15 +99,16 @@ export default function ActiveTermDailyDriver(props: Props) {
     request: TermActivityRevisionPreviewRequest,
     label: string,
   ) {
+    const deliveryRequest = { ...request, advancePointer: "delivered" as const };
     try {
       setError(null);
       const response = await redesignApi.previewTermActivityRevision(
         activity.id,
-        request,
+        deliveryRequest,
       );
       setPreview({
         activity,
-        request,
+        request: deliveryRequest,
         token: response.previewToken,
         expected: response.expectedCurrentRevisionId,
         issues: response.impact.issues.map((issue) => issue.message),
@@ -196,14 +197,13 @@ export default function ActiveTermDailyDriver(props: Props) {
     const request = requestFromRevision(
       nextMilestone.revision,
       "Milestone anchor changed during delivery.",
-      true,
     );
     const occursAt = readZonedInput(milestoneOccursAt.value, nextMilestone.occursAt, milestoneZone);
     if (!occursAt) {
       setError(`Enter a valid milestone time in ${zoneLabel(milestoneZone, nextMilestone.occursAt)}.`);
       return;
     }
-    request.milestones = request.milestones?.map((milestone, milestoneIndex) =>
+    request.milestones = nextMilestone.revision.milestones.map((milestone, milestoneIndex) =>
       milestoneIndex === nextMilestone.milestoneIndex
         ? { ...milestone, occursAt }
         : milestone,
