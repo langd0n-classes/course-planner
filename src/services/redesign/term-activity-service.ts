@@ -4,6 +4,9 @@ import { toTermActivityRevisionDto } from "@/lib/redesign-serializers";
 import { resolveMeetingZone } from "@/lib/meeting-zone";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
 import { revisionAffects } from "./term-affects-service";
+import { markCarriedActions, resolveCarryForward, type ResolvedCarry } from "./term-carry-forward";
+import { carriedProvenance } from "@/lib/topic-action-delivery";
+import type { TermActivityCarryForward } from "@/lib/redesign-contract";
 import { keepEffortOverride } from "@/lib/effort";
 import { assertEffort } from "./effort-service";
 import { Prisma } from "@prisma/client";
@@ -566,6 +569,7 @@ async function buildRevisionPreview(
     termActivityId: string;
     draft: TermActivityRevisionDraft;
     advancePointer?: "planned" | "delivered";
+    carryForward?: TermActivityCarryForward[];
   },
 ) {
   const termActivity = await getOwnedTermActivityForInstructor(tx, input.instructorId, input.termActivityId);
@@ -642,6 +646,12 @@ async function buildRevisionPreview(
     draft.detail = { ...draft.detail, calendarSlotId: slot?.id ?? null };
   }
   await validateTermActivityDraft(tx, input.instructorId, hydrated, draft);
+  const carried = await resolveCarryForward(tx, {
+    term: hydrated.term, sourceActivityId: hydrated.id, advancePointer: input.advancePointer ?? "delivered",
+    carryForward: input.carryForward ?? [], draftTopicActions: draft.topicActions, now: new Date(),
+  });
+  // The delivered record names the meeting each carried action went to.
+  draft.topicActions = markCarriedActions(draft.topicActions, input.carryForward ?? []);
   await validateSnapshotMilestones(tx, { termActivityId: hydrated.id, baseActivityVersionId: hydrated.plannedActivityVersionId, milestones: draft.milestones, inheritedMilestones: current?.milestones ?? [] });
 
   const before: TermActivityMilestoneInput[] = current?.milestones ?? [];
@@ -673,7 +683,9 @@ async function buildRevisionPreview(
     }
   }
   const now = Date.now();
-  const requiresPastConfirmation = !recordsDelivery && [...removed, ...added].some(({ occursAt }) => occursAt != null && new Date(occursAt).getTime() < now);
+  const requiresPastConfirmation =
+    (!recordsDelivery && [...removed, ...added].some(({ occursAt }) => occursAt != null && new Date(occursAt).getTime() < now)) ||
+    (recordsDelivery && (await changesPastMeeting(tx, current, draft, now)));
 
   // A milestone that keeps its identity is the same milestone, even with a new date:
   // it keeps its saved id, so a warning that already existed is not reported as new.
@@ -771,7 +783,44 @@ async function buildRevisionPreview(
     requiresPastConfirmation,
     expectedCurrentRevisionId,
     proposedRevision,
+    carried,
   };
+}
+
+type PastCheckRevision = {
+  title: string;
+  summary: string | null;
+  meetingDetail?: { calendarSlotId: string | null; startsAt: Date | null; endsAt: Date | null; status: string | null; modality: string | null } | null;
+  topicActions: { topicVersionId: string; action: string; notes: string | null; provenance: unknown }[];
+} | null | undefined;
+
+function meetingContent(revision: { title: string; summary?: string | null; topicActions: { topicVersionId: string; action: string; notes?: string | null; provenance?: unknown }[] },
+  detail: { calendarSlotId?: string | null; startsAt?: Date | null; endsAt?: Date | null; status?: string | null; modality?: string | null } | null | undefined) {
+  return {
+    title: revision.title, summary: revision.summary ?? null,
+    detail: {
+      calendarSlotId: detail?.calendarSlotId ?? null, startsAt: detail?.startsAt?.getTime() ?? null,
+      endsAt: detail?.endsAt?.getTime() ?? null, status: detail?.status ?? null, modality: detail?.modality ?? null,
+    },
+    topicActions: revision.topicActions
+      .map((action) => ({ topicVersionId: action.topicVersionId, action: action.action, notes: action.notes ?? null, provenance: action.provenance ?? null }))
+      .sort((left, right) => `${left.topicVersionId}:${left.action}`.localeCompare(`${right.topicVersionId}:${right.action}`)),
+  };
+}
+
+/**
+ * A delivery correction that changes a meeting already held rewrites a past record, so
+ * principle 9 asks for an explicit confirmation. Confirming a meeting exactly as recorded
+ * changes nothing and needs none.
+ */
+async function changesPastMeeting(tx: RedesignTx, current: PastCheckRevision, draft: TermActivityRevisionDraft, now: number) {
+  if (!current?.meetingDetail || draft.detail.behaviorFamily !== "meeting") return false;
+  if (isDeepStrictEqual(meetingContent(current, current.meetingDetail), meetingContent({ ...draft, topicActions: draft.topicActions ?? [] }, draft.detail))) return false;
+  const saved = current.meetingDetail;
+  if (saved.startsAt) return saved.startsAt.getTime() < now;
+  if (!saved.calendarSlotId) return false;
+  const slot = await tx.calendarSlot.findUnique({ where: { id: saved.calendarSlotId }, select: { date: true } });
+  return Boolean(slot) && slot.date.getTime() + 86_400_000 <= now;
 }
 
 export async function listTermActivitiesForTerm(
@@ -1017,6 +1066,7 @@ export async function previewTermActivityRevision(
     termActivityId: string;
     draft: TermActivityRevisionDraft;
     advancePointer?: "planned" | "delivered";
+    carryForward?: TermActivityCarryForward[];
   },
 ) {
   return db.$transaction(async (tx) => {
@@ -1029,6 +1079,7 @@ export async function previewTermActivityRevision(
         expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
         draft: preview.draft,
         ...(preview.requiresPastConfirmation ? { requiresPastConfirmation: true } : {}),
+        ...carryTokenFields(preview.carried),
       }),
       requiresPastConfirmation: preview.requiresPastConfirmation,
       expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
@@ -1037,9 +1088,17 @@ export async function previewTermActivityRevision(
       affects: await revisionAffects(
         tx, preview.termActivity.term, input.termActivityId, toTermActivityRevisionDto(preview.proposedRevision),
         input.advancePointer ?? "delivered", new Date(),
+        preview.carried.map(({ target, proposed }) => ({ termActivityId: target.id, proposed })),
       ),
     };
   });
+}
+
+/** The token covers each target's planned revision, so a target that changed after the preview is stale. */
+function carryTokenFields(carried: readonly ResolvedCarry[]) {
+  return carried.length
+    ? { carry: carried.map(({ carry, target }) => ({ ...carry, plannedRevisionId: target.plannedRevisionId })) }
+    : {};
 }
 
 export async function applyTermActivityRevision(
@@ -1052,6 +1111,7 @@ export async function applyTermActivityRevision(
     confirmedPast?: boolean;
     advancePointer: "planned" | "delivered";
     draft: TermActivityRevisionDraft;
+    carryForward?: TermActivityCarryForward[];
   },
 ) {
   try {
@@ -1061,6 +1121,7 @@ export async function applyTermActivityRevision(
         termActivityId: input.termActivityId,
         draft: input.draft,
         advancePointer: input.advancePointer,
+        carryForward: input.carryForward,
       });
       const termActivity = await tx.termActivity.findUnique({
         where: { id: input.termActivityId },
@@ -1087,6 +1148,7 @@ export async function applyTermActivityRevision(
           expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
           draft: preview.draft,
           ...(preview.requiresPastConfirmation ? { requiresPastConfirmation: true } : {}),
+          ...carryTokenFields(preview.carried),
         }) !== input.previewToken
       ) {
         throw new ConcurrencyConflictError("Term Activity revision preview is stale");
@@ -1096,7 +1158,7 @@ export async function applyTermActivityRevision(
       }
 
       if (preview.requiresPastConfirmation && !input.confirmedPast) {
-        throw new DomainInvariantError("Confirm the change to a past milestone date before applying");
+        throw new DomainInvariantError("Confirm the change to a past meeting or milestone date before applying");
       }
 
       const revision = await createRevisionSnapshot(tx, {
@@ -1135,6 +1197,34 @@ export async function applyTermActivityRevision(
         throw new ConcurrencyConflictError("The Term Activity changed while this edit was in progress");
       }
 
+      // Each carried Topic action becomes a new planned action on its target, in this transaction.
+      const carriedRevisions = [];
+      for (const { target, carry } of preview.carried) {
+        const created = await createRevisionSnapshot(tx, {
+          termActivityId: target.id,
+          baseActivityVersionId: target.baseActivityVersionId,
+          revision: target.nextRevision,
+          title: target.title,
+          summary: target.summary,
+          changeReason: `Carried forward from ${input.draft.title}: not covered.`,
+          createdByInstructorId: input.instructorId,
+          detail: target.detail,
+          topicActions: target.topicActions.map((action) =>
+            action.topicVersionId === carry.topicVersionId && action.action === carry.action
+              ? { ...action, provenance: carriedProvenance(termActivity.id, revision.id) }
+              : action),
+          milestones: target.milestones,
+          inheritedMilestones: target.milestones,
+        });
+        if (!created) throw new NotFoundError("Term Activity revision not found");
+        const moved = await tx.termActivity.updateMany({
+          where: { id: target.id, plannedRevisionId: target.plannedRevisionId, deliveredRevisionId: null },
+          data: { plannedRevisionId: created.id },
+        });
+        if (moved.count !== 1) throw new ConcurrencyConflictError("The target meeting changed while this edit was in progress");
+        carriedRevisions.push(created);
+      }
+
       const updated = await tx.termActivity.findUnique({ where: { id: termActivity.id } });
       if (!updated) {
         throw new NotFoundError("Term Activity not found");
@@ -1144,6 +1234,7 @@ export async function applyTermActivityRevision(
         kind: "applied" as const,
         termActivity: updated,
         revision,
+        carriedRevisions,
       };
     });
   } catch (error) {

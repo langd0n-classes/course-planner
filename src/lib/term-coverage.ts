@@ -1,6 +1,7 @@
 import type { CoverageLevel, Id, MilestoneRole, TermActivityDto, TermActivityRevisionDto, TopicVersionDto } from "./redesign-contract";
 import type { MeetingState, TermCalendarInput, TermCalendarModel } from "./term-calendar";
 import { isTermMeetingCancelled } from "./term-calendar-exceptions";
+import { coveredActions } from "./topic-action-delivery";
 import { effectiveRevision } from "./term-revision-rules";
 
 export const COVERAGE_LABELS: Record<CoverageLevel, string> = {
@@ -98,7 +99,7 @@ export function buildTermCoverage(
     if (revision.detail.behaviorFamily === "assessment") assessments.push(activity);
     const dates = datesByActivity.get(activity.id);
     const seen = new Set<string>();
-    for (const { topicVersionId, action } of revision.topicActions) {
+    for (const { topicVersionId, action } of coveredActions(revision.topicActions)) {
       const date = dates?.[action];
       if (!date) continue;
       const id = topicIdByVersion.get(topicVersionId);

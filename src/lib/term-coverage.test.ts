@@ -127,3 +127,25 @@ it("uses the first release without a dated deadline across 64 Topics", () => {
   expect(coverage.topics.map(({ events }) => events.map(({ date }) => date)))
     .toEqual(topics.map(() => ["2027-01-23"]));
 });
+
+it("does not count a Topic action that the delivered record marks not covered", () => {
+  const meeting = createTermActivity({ id: "meeting" });
+  const planned = createTermActivityRevision({
+    detail: createMeetingRevisionDetail(),
+    topicActions: [createTermActivityRevisionTopicAction({ topicVersionId: "v1", action: "introduced" })],
+  });
+  const delivered = createTermActivityRevision({
+    detail: createMeetingRevisionDetail(),
+    topicActions: [createTermActivityRevisionTopicAction({
+      topicVersionId: "v1", action: "introduced", provenance: { delivery: { coverage: "not_covered" } },
+    })],
+  });
+  const revisions = { meeting: { planned, delivered } };
+  const model = buildTermWorkspaceModel({
+    term: { startDate: "2027-01-01", endDate: "2027-05-01" }, today: "2027-01-19",
+    timeZone: "America/New_York", calendarSlots: [], exceptions: [], termActivities: [meeting],
+    revisionsByTermActivityId: revisions,
+  });
+  const coverage = buildTermCoverage(model, [meeting], revisions, [{ topicId: "topic", title: "Sampling" }], new Map([["v1", "topic"]]));
+  expect(coverage.topics[0]).toMatchObject({ events: [], gaps: ["No coverage"] });
+});

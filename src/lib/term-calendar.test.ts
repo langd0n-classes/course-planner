@@ -422,6 +422,15 @@ describe("meeting state", () => {
     expect(flags).toEqual({ same: false, changed: true });
   });
 
+  it("shows a not covered Topic action in the delivered record as a change from the plan", () => {
+    const missed = meeting({ id: "missed", typeId: LECTURE, label: "Lecture", ordinal: 1, date: "2026-02-03", delivered: true });
+    const action = { id: "a", termActivityRevisionId: "r", topicVersionId: "v", action: "introduced" as const, notes: null, provenance: null };
+    missed.pair.planned = { ...missed.pair.planned!, topicActions: [action] };
+    missed.pair.delivered = { ...missed.pair.delivered!, topicActions: [{ ...action, provenance: { delivery: { coverage: "not_covered" } } }] };
+    const model = build({ today: "2026-02-10", meetings: [missed] });
+    expect(model.meetings[0].changedFromPlan).toBe(true);
+  });
+
   it("keeps undated meetings reachable instead of dropping them", () => {
     const undated = meeting({ id: "u", typeId: LECTURE, label: "Lecture", ordinal: 1, date: "2026-02-03" });
     undated.pair.planned = { ...undated.pair.planned!, detail: createMeetingRevisionDetail({ startsAt: null, endsAt: null, calendarSlotId: null }) };

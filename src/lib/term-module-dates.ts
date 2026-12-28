@@ -1,3 +1,4 @@
+import { coveredActions } from "./topic-action-delivery";
 import type { CoverageLevel, Id, TermActivityDto, TopicVersionDto } from "./redesign-contract";
 import type { TermCalendarInput, TermCalendarModel } from "./term-calendar";
 import { contributesTermCoverage, calendarActivityDates, moduleActivityDate } from "./term-coverage";
@@ -40,7 +41,7 @@ export function buildTermModuleDates(
     else group.undated.push(row);
 
     if (row.cancelled) continue;
-    for (const { topicVersionId, action } of revision?.topicActions ?? []) {
+    for (const { topicVersionId, action } of coveredActions(revision?.topicActions ?? [])) {
       const topic = topicsByVersion.get(topicVersionId);
       const topicId = topic?.topicId ?? null;
       const coverage = group.topics.get(topicId) ?? {

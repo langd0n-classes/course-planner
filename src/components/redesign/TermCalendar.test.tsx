@@ -316,6 +316,25 @@ describe("TermCalendar", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("holds Apply on a past meeting change until it is confirmed, and shows what the change affects", async () => {
+    const preview = vi.fn(async () => ({
+      previewToken: "tok", expectedCurrentRevisionId: null, requiresPastConfirmation: true, impact: { issues: [], topicActionDuplicates: [] },
+      affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+    }));
+    const apply = vi.fn(async () => ({}));
+    setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []), previewTermActivityRevision: preview as never, applyTermActivityRevision: apply as never });
+    await renderCalendar({ today: "2026-02-04" });
+    fireEvent.click(within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: /Lecture 06/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Mark cancelled" }));
+    await screen.findByText(/adds a delivered revision/i);
+    expect(screen.getByText("Nothing in the teaching plan is affected.")).toBeTruthy();
+    const applyButton = screen.getByRole("button", { name: "Apply" });
+    expect((applyButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /already happened/ }));
+    fireEvent.click(applyButton);
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("l6", expect.objectContaining({ confirmedPast: true, previewToken: "tok" })));
+  });
+
   it("surfaces the next meeting with its notes and controls for phones", async () => {
     await renderCalendar({ today: "2026-02-04" });
     const card = screen.getByRole("region", { name: "Today or next meeting" });

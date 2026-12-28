@@ -1,4 +1,5 @@
 import { termActivityDates } from "./term-coverage";
+import { coveredActions } from "./topic-action-delivery";
 import { effectiveRevision, localDate } from "./term-revision-rules";
 import { isTermMeetingCancelled } from "./term-calendar-exceptions";
 import type {
@@ -129,7 +130,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
     for (const [index, milestone] of (revision?.milestones ?? []).entries()) {
       if (!points[index].date) items.push({ termActivityId: activity.id, milestoneId: milestone.id });
     }
-    for (const action of revision?.topicActions ?? []) {
+    for (const action of coveredActions(revision?.topicActions ?? [])) {
       const topicId = topicIds.get(action.topicVersionId);
       // A version without its identity mapping cannot safely be compared as a stable Topic.
       if (!topicId) {

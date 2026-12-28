@@ -1,3 +1,4 @@
+import { isNotCovered } from "./topic-action-delivery";
 import { effectiveEffort, type EffortRange } from "@/lib/effort";
 import type {
   CalendarSlotDto,
@@ -294,7 +295,7 @@ function differsFromPlan(revisions: RevisionPair | undefined): boolean {
       revision.title,
       revision.summary,
       revision.detail,
-      revision.topicActions.map((action) => [action.topicVersionId, action.action]),
+      revision.topicActions.map((action) => [action.topicVersionId, action.action, isNotCovered(action)]),
     ]);
   return content(planned) !== content(delivered);
 }
