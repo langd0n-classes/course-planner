@@ -4,8 +4,16 @@ import Link from "next/link";
 import { useEffect, useEffectEvent, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type { Id } from "@/lib/redesign-contract";
-import type { TopicBrowserEntry } from "@/lib/redesign-workspace";
+import {
+  buildActivityBoardColumns,
+  buildTopicFlow,
+  moveScopedToCrossCutting,
+  type TopicBrowserEntry,
+  type TopicFlowOccurrence,
+} from "@/lib/redesign-workspace";
+import { checkTopicFlow } from "@/lib/topic-flow-checks";
 import TopicEditor, { type TopicSaveResult } from "./TopicEditor";
+import TopicPlacements from "./TopicPlacements";
 
 type Props = { courseId: Id; topicId: Id };
 
@@ -13,6 +21,49 @@ export default function TopicWorkspacePage({ courseId, topicId }: Props) {
   const [entries, setEntries] = useState<TopicBrowserEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const [occurrences, setOccurrences] = useState<TopicFlowOccurrence[] | null>(null);
+  const [placementError, setPlacementError] = useState<string | null>(null);
+
+  // Placements are secondary to editing: a failure here never blocks the form.
+  async function loadPlacements() {
+    setPlacementError(null);
+    try {
+      const [board, learningModules] = await Promise.all([
+        redesignApi.getCourseActivityBoard(courseId),
+        redesignApi.listLearningModules(courseId),
+      ]);
+      const details = await Promise.all(learningModules.map((learningModule) => redesignApi.getLearningModule(learningModule.id)));
+      const activities = board.activities.map(({ activity }) => activity);
+      const versions = new Map(board.activities.map(({ activity, currentVersion }) => [activity.id, currentVersion]));
+      const scoped = new Set(board.activities.flatMap(({ currentVersion, learningModuleScopes }) =>
+        currentVersion && learningModuleScopes.length ? [currentVersion.id] : []));
+      const columns = moveScopedToCrossCutting(buildActivityBoardColumns({
+        learningModules,
+        currentVersionsByLearningModuleId: new Map(details.map((detail) => [detail.learningModule.id, detail.currentVersion])),
+        activities,
+        currentVersionsByActivityId: versions,
+      }), scoped);
+      const flow = buildTopicFlow({
+        columns, activities, versionsByActivityId: versions,
+        actionsByActivityVersionId: new Map(board.activities.flatMap(({ currentVersion, topicActions }) =>
+          currentVersion ? [[currentVersion.id, topicActions] as const] : [])),
+      });
+      // A Topic's earlier versions still count: the board maps every pinned version to its Topic.
+      const mine = [...flow].filter(([topicVersionId]) => board.topicIdsByVersionId[topicVersionId] === topicId);
+      setOccurrences(mine.flatMap(([, items]) => items).sort((left, right) =>
+        Number(left.moduleSequence === null) - Number(right.moduleSequence === null)
+        || (left.moduleSequence ?? 0) - (right.moduleSequence ?? 0)
+        || (left.activitySequence ?? 0) - (right.activitySequence ?? 0)));
+    } catch (caught) {
+      setPlacementError(caught instanceof Error ? caught.message : "Unknown error.");
+    }
+  }
+  const loadPlacementsFromEffect = useEffectEvent(loadPlacements);
+  useEffect(() => {
+    setOccurrences(null);
+    void loadPlacementsFromEffect();
+  }, [courseId, topicId]);
 
   async function loadTopic(showLoading = true) {
     if (showLoading) setLoading(true);
@@ -130,6 +181,7 @@ export default function TopicWorkspacePage({ courseId, topicId }: Props) {
           </button>
         </div>
       ) : (
+        <>
         <TopicEditor
           key={topicId}
           topicId={topicId}
@@ -145,6 +197,15 @@ export default function TopicWorkspacePage({ courseId, topicId }: Props) {
           onSaveTopic={saveTopic}
           onReloadTopic={() => loadTopic(false)}
         />
+        <TopicPlacements
+          courseId={courseId}
+          topicTitle={entries.find((entry) => entry.topic.id === topicId)?.currentVersion?.title ?? "This Topic"}
+          occurrences={occurrences}
+          findings={occurrences ? checkTopicFlow(occurrences) : []}
+          error={placementError}
+          onRetry={() => { setOccurrences(null); void loadPlacements(); }}
+        />
+        </>
       )}
     </div>
   );
