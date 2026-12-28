@@ -847,6 +847,7 @@ export const termActivityRevisionPreviewRequestSchema = z.object({
   );
 
 export const termActivityRevisionApplyRequestSchema = termActivityRevisionPreviewRequestSchema.safeExtend({
+  confirmedPast: z.boolean().optional(),
   previewToken: z.string().min(1),
   expectedCurrentRevisionId: z.string().uuid().nullable().optional(),
   advancePointer: z.enum(["planned", "delivered"]),

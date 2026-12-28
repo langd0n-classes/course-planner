@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { redesignApi, setMockBackend } from "@/lib/redesign-api-client";
-import { createCourseworkActivityVersion } from "@/lib/redesign-fixtures";
+import { createCourseworkActivityVersion, createTermActivityMilestone } from "@/lib/redesign-fixtures";
 import CourseEffortSettings from "./CourseEffortSettings";
 import ActivityEffortEditor from "./ActivityEffortEditor";
 import TermEffortEditor from "./TermEffortEditor";
@@ -175,7 +175,7 @@ describe("effort controls", () => {
         effortMaxMinutes: 45,
       },
       topicActions: [],
-      milestones: [],
+      milestones: [createTermActivityMilestone()],
       baseEffort: { effortMinMinutes: 60, effortMaxMinutes: 90 },
     };
     const preview = vi.fn(async () => ({
@@ -213,6 +213,8 @@ describe("effort controls", () => {
       screen.getByRole("button", { name: "Apply effort override" }),
     );
     await waitFor(() => expect(apply).toHaveBeenCalled());
+    expect(preview).toHaveBeenCalledWith("ta", expect.not.objectContaining({ milestones: expect.anything() }));
+    expect(apply).toHaveBeenCalledWith("ta", expect.not.objectContaining({ milestones: expect.anything() }));
     fireEvent.click(screen.getByLabelText("Override student effort"));
     fireEvent.click(
       screen.getByRole("button", { name: "Preview effort override" }),

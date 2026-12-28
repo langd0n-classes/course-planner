@@ -1153,9 +1153,11 @@ export type TermActivityRevisionPreviewResponse = {
   previewToken: string;
   expectedCurrentRevisionId: Id | null;
   proposedRevision: TermActivityRevisionDto;
+  requiresPastConfirmation?: boolean;
   impact: PreviewImpactDto;
 };
 export type TermActivityRevisionApplyRequest = TermActivityRevisionPreviewRequest & {
+  confirmedPast?: boolean;
   previewToken: string;
   expectedCurrentRevisionId: Id | null;
   // Which TermActivity pointer this revision becomes current for.

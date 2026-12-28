@@ -50,9 +50,9 @@ function createOptionCapturingDb(tx: Record<string, any>, captured: { options?: 
   };
 }
 
-function revisionPreviewToken(termActivityId: string, expectedCurrentRevisionId: string | null, draft: unknown) {
+function revisionPreviewToken(termActivityId: string, expectedCurrentRevisionId: string | null, draft: unknown, advancePointer = "delivered") {
   return createHash("sha256")
-    .update(JSON.stringify({ termActivityId, expectedCurrentRevisionId, draft }))
+    .update(JSON.stringify({ termActivityId, advancePointer, expectedCurrentRevisionId, draft }))
     .digest("hex")
     .slice(0, 16);
 }
@@ -407,6 +407,7 @@ describe("Term Activity revisions", () => {
     const tx = {
       term: { findUniqueOrThrow: async () => ({ id: "t", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null }) },
       termActivity: {
+        count: vi.fn(async () => 1),
         findUnique: async () => ({
           id: "ta-1",
           termId: "term-1",
@@ -547,6 +548,10 @@ describe("Term Activity revisions", () => {
     });
 
     expect(applied.kind).not.toBe("conflict");
+    expect(tx.termActivity.count).toHaveBeenCalledWith({ where: {
+      id: { in: ["ta-other"] }, termId: "term-1", archivedAt: null,
+      activityTypeVersion: { activityType: { behaviorFamily: "meeting" } },
+    } });
     expect(milestoneCreates).toEqual([
       expect.objectContaining({
         label: "Due",
@@ -704,7 +709,7 @@ describe("Term Activity revisions", () => {
         instructorId: "instructor-1",
         termActivityId: "ta-1",
         expectedCurrentRevisionId: "tar-1",
-        previewToken: revisionPreviewToken("ta-1", "tar-1", draft),
+        previewToken: revisionPreviewToken("ta-1", "tar-1", draft, "planned"),
         advancePointer: "planned",
         draft,
       }),

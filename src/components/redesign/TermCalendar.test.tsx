@@ -286,17 +286,20 @@ describe("TermCalendar", () => {
   });
 
   it("confirms delivery through preview and apply, as a delivered revision", async () => {
-    const preview = vi.fn(async () => ({ previewToken: "tok", expectedCurrentRevisionId: "l6-p", impact: { issues: [], topicActionDuplicates: [] } }));
+    const preview = vi.fn(async () => ({ previewToken: "tok", expectedCurrentRevisionId: null, impact: { issues: [], topicActionDuplicates: [] } }));
     const apply = vi.fn(async () => ({}));
     setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []), previewTermActivityRevision: preview as never, applyTermActivityRevision: apply as never });
     const onApplied = vi.fn(async () => {});
-    await renderCalendar({ today: "2026-02-04", onApplied });
+    const meetings = defaultMeetings();
+    meetings[0].pair.planned.milestones = [createTermActivityMilestone()];
+    await renderCalendar({ today: "2026-02-04", onApplied, meetings });
     fireEvent.click(within(screen.getByRole("region", { name: "Tue, Feb 3" })).getByRole("button", { name: /Lecture 06/ }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm delivery" }));
     await screen.findByText(/adds a delivered revision/i);
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     await waitFor(() => expect(apply).toHaveBeenCalled());
-    expect(apply).toHaveBeenCalledWith("l6", expect.objectContaining({ advancePointer: "delivered", previewToken: "tok" }));
+    expect(preview).toHaveBeenCalledWith("l6", expect.objectContaining({ advancePointer: "delivered", milestones: undefined }));
+    expect(apply).toHaveBeenCalledWith("l6", expect.objectContaining({ advancePointer: "delivered", previewToken: "tok", milestones: undefined }));
     await waitFor(() => expect(onApplied).toHaveBeenCalled());
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });

@@ -56,7 +56,6 @@ export default function TermEffortEditor({
           effortMaxMinutes: range?.maxMinutes ?? null,
         },
         topicActions: revision.topicActions,
-        milestones: revision.milestones,
         advancePointer,
       };
       const response = await redesignApi.previewTermActivityRevision(

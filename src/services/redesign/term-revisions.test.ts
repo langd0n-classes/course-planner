@@ -17,6 +17,8 @@ function fixture() {
     activityVersionMilestoneTemplate: { findUnique: vi.fn(async () => null) },
     termActivityRevision: { create: vi.fn(async () => ({ id: "new" })), findUnique: vi.fn(async () => ({ id: "new" })) },
     termMeetingActivityRevision: { create: vi.fn() },
+    termCourseworkActivityRevision: { create: vi.fn() },
+    termAssessmentActivityRevision: { create: vi.fn() },
     termActivityRevisionTopicAction: { create: vi.fn() }, termActivityMilestone: { create: vi.fn() },
   };
   const db = { $transaction: async (fn: any) => fn(tx) };
@@ -36,6 +38,7 @@ describe("revision corrections", () => {
   });
   it("explicit empty lists remove both collections", async () => {
     const f = fixture();
+    Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
     f.input.draft = { ...f.input.draft, ...{ milestones: [], topicActions: [] } };
     const p = await previewTermActivityRevision(f.db, f.input);
     expect(p.proposedRevision.milestones).toEqual([]);
@@ -160,7 +163,8 @@ it.each(["relabeled", "duplicated", "given another id"])("rejects an inherited l
 it("accepts a new date and zone on an inherited legacy self-link, as milestone dating and daily-driver corrections send", async () => {
   const f = fixture();
   Object.assign(f.milestone, { id: "legacy", linkedTermActivityId: "a", anchorPolicy: "follow_activity", occursAt: null, timeZone: null });
-  const dated = { ...f.milestone, occursAt: "2026-11-24T17:00:00.000Z", timeZone: "America/New_York" };
+  Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
+  const dated = { ...f.milestone, occursAt: "2099-11-24T17:00:00.000Z", timeZone: "America/New_York" };
   const input = { ...f.input, draft: { ...f.input.draft, milestones: [dated as any] } };
   const preview = await previewTermActivityRevision(f.db, input);
   await applyTermActivityRevision(f.db, { ...input, previewToken: preview.previewToken, expectedCurrentRevisionId: "p" });
@@ -176,4 +180,126 @@ it.each(["own", "fallback", "UTC"])("normalizes slots using the %s pattern zone"
   f.tx.calendarSlot = { findMany: async () => [], findFirst: vi.fn(async () => null) };
   await previewTermActivityRevision(f.db, { ...f.input, draft: { title: "Move", detail: { behaviorFamily: "meeting", startsAt: new Date("2026-11-19T01:00Z") } } });
   expect(f.tx.calendarSlot.findFirst).toHaveBeenCalledWith({ where: { termId: "t", date: new Date(mode === "fallback" ? "2026-11-18T00:00Z" : "2026-11-19T00:00Z") } });
+});
+
+it.each(["meeting", "coursework", "assessment"] as const)("requires confirmation before removing a past %s milestone", async (behaviorFamily) => {
+  const f = fixture();
+  Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-27T22:00:00Z"));
+  f.milestone.occursAt = new Date("2026-12-27T21:00:00Z");
+  const input = {
+    ...f.input,
+    draft: { title: "Edit", detail: { behaviorFamily }, milestones: [] },
+  };
+  try {
+    const preview = await previewTermActivityRevision(f.db, input);
+    expect(preview.requiresPastConfirmation).toBe(true);
+    const apply = { ...input, previewToken: preview.previewToken, expectedCurrentRevisionId: "p" };
+    await expect(applyTermActivityRevision(f.db, apply)).rejects.toThrow(/confirm/i);
+    expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
+    await applyTermActivityRevision(f.db, { ...apply, confirmedPast: true });
+    expect(f.tx.termActivityRevision.create).toHaveBeenCalledOnce();
+    expect(f.tx.termActivityMilestone.create).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it.each(["meeting", "coursework", "assessment"] as const)(
+  "rejects planned %s milestone edits after delivery or Term closure",
+  async (behaviorFamily) => {
+    const f = fixture();
+    const input = {
+      ...f.input,
+      draft: { title: "Edit", detail: { behaviorFamily }, milestones: [] },
+    };
+    await expect(previewTermActivityRevision(f.db, input)).rejects.toThrow(/delivered/i);
+    Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
+    f.row.term.status = "closed";
+    await expect(previewTermActivityRevision(f.db, input)).rejects.toThrow(/closed/i);
+    expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["meeting", "coursework", "assessment"] as const)(
+  "records a past %s milestone correction in a delivered revision without confirmation",
+  async (behaviorFamily) => {
+    const f = fixture();
+    Object.assign(f.row.deliveredRevision, { milestones: [f.milestone] });
+    const occursAt = new Date("2000-01-01T12:00Z");
+    const input = {
+      ...f.input,
+      advancePointer: "delivered" as const,
+      draft: { title: "Record delivery", detail: { behaviorFamily }, milestones: [
+        { ...f.milestone, role: "due" as const, anchorPolicy: "standalone" as const, occursAt },
+      ] },
+    };
+    const preview = await previewTermActivityRevision(f.db, input);
+    expect(preview.requiresPastConfirmation).toBe(false);
+    await applyTermActivityRevision(f.db, { ...input, previewToken: preview.previewToken, expectedCurrentRevisionId: "d" });
+    expect(f.tx.termActivityMilestone.create).toHaveBeenCalledWith({ data: expect.objectContaining({ occursAt }) });
+    expect(f.tx.termActivity.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ deliveredRevisionId: "new" }),
+    }));
+    expect(f.tx.termActivity.updateMany.mock.calls[0][0].data).not.toHaveProperty("plannedRevisionId");
+  },
+);
+
+it.each([
+  ["meeting", "another Term", "other-term", null, "meeting"],
+  ["meeting", "archived", "t", new Date(), "meeting"],
+  ["coursework", "non-meeting", "t", null, "assessment"],
+] as const)("rejects a %s milestone link to an invalid target (%s)", async (behaviorFamily, _reason, termId, archivedAt, linkedFamily) => {
+  const f = fixture();
+  Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
+  const linked = { id: "linked", termId, archivedAt, activityTypeVersion: { activityType: { behaviorFamily: linkedFamily } } };
+  f.tx.termActivity.findUnique.mockImplementation(async ({ where }: any) => where.id === linked.id ? linked : f.row);
+  f.tx.termActivity.count = vi.fn(async ({ where }: any) => Number(
+    where.id.in.includes(linked.id) && where.termId === linked.termId && where.archivedAt === linked.archivedAt &&
+    where.activityTypeVersion.activityType.behaviorFamily === linked.activityTypeVersion.activityType.behaviorFamily,
+  ));
+  const input = {
+    ...f.input,
+    draft: { title: "Edit", detail: { behaviorFamily }, milestones: [
+      { role: "due" as const, label: "Linked deadline", linkedTermActivityId: linked.id, anchorPolicy: "follow_activity" as const },
+    ] },
+  };
+  await expect(previewTermActivityRevision(f.db, input)).rejects.toBeInstanceOf(DomainInvariantError);
+  expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
+});
+
+it("requires a fresh preview when a milestone becomes past before apply", async () => {
+  const f = fixture();
+  Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-20T11:59:00Z"));
+  const input = {
+    ...f.input,
+    draft: { ...f.input.draft, milestones: [{ ...f.milestone, role: "due" as const, anchorPolicy: "standalone" as const, label: "Updated" }] },
+  };
+  try {
+    const preview = await previewTermActivityRevision(f.db, input);
+    expect(preview.requiresPastConfirmation).toBe(false);
+    now.mockReturnValue(Date.parse("2026-11-20T12:01:00Z"));
+    await expect(applyTermActivityRevision(f.db, {
+      ...input, previewToken: preview.previewToken, expectedCurrentRevisionId: "p", confirmedPast: true,
+    })).rejects.toBeInstanceOf(ConcurrencyConflictError);
+    expect((await previewTermActivityRevision(f.db, input)).requiresPastConfirmation).toBe(true);
+    expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("binds a milestone preview to the pointer even when both pointers are empty", async () => {
+  const f = fixture();
+  Object.assign(f.row, { plannedRevisionId: null, plannedRevision: null, deliveredRevisionId: null, deliveredRevision: null });
+  const input = {
+    ...f.input,
+    draft: { ...f.input.draft, milestones: [{ role: "due" as const, label: "Due", anchorPolicy: "standalone" as const, occursAt: new Date("2099-01-01") }] },
+  };
+  const preview = await previewTermActivityRevision(f.db, input);
+  await expect(applyTermActivityRevision(f.db, {
+    ...input, advancePointer: "delivered", previewToken: preview.previewToken, expectedCurrentRevisionId: null,
+  })).rejects.toBeInstanceOf(ConcurrencyConflictError);
+  expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
 });

@@ -605,3 +605,41 @@ it("does not offer placement for archived or canceled meetings", () => {
   render(<ActiveTermDailyDriver termActivities={[activity("canceled"), { ...activity("archived"), archivedAt: "2026-01-01T00:00:00Z" }]} revisionsByTermActivityId={{ canceled: { planned: canceled, delivered: null }, archived: { planned: archived, delivered: null } }} today="2026-02-10" learningModuleLabels={new Map()} topicLabels={new Map()} onApplied={vi.fn()} onPlaceMeetings={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "Place meetings on the calendar" })).not.toBeInTheDocument();
 });
+
+it("records a past milestone time through delivery correction without a confirmation checkbox", async () => {
+  const preview = vi.fn(async () => ({
+    kind: "preview" as const,
+    previewToken: "milestone-correction",
+    expectedCurrentRevisionId: null,
+    requiresPastConfirmation: false,
+    proposedRevision: revision("work"),
+    impact: { issues: [], topicActionDuplicates: [], calendarConflicts: [] },
+  }));
+  const apply = vi.fn(async () => ({
+    kind: "applied" as const, termActivity: activity("work"), revision: revision("work"),
+  }));
+  setMockBackend({ previewTermActivityRevision: preview, applyTermActivityRevision: apply });
+  const planned = revision("work");
+  planned.detail = {
+    behaviorFamily: "coursework", effortMinMinutes: null, effortMaxMinutes: null,
+    lifecycleState: null, deliveryNotes: null,
+  };
+  planned.milestones[0] = { ...planned.milestones[0], linkedTermActivityId: null, anchorPolicy: "standalone" };
+  const onApplied = vi.fn();
+  render(<ActiveTermDailyDriver termActivities={[activity("work")]}
+    revisionsByTermActivityId={{ work: { planned, delivered: null } }} today="2026-02-09" timeZone="UTC"
+    learningModuleLabels={new Map()} topicLabels={new Map()} onApplied={onApplied} />);
+  fireEvent.change(screen.getByLabelText("Milestone time"), { target: { value: "2026-02-08T17:30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Preview milestone change" }));
+  const button = await screen.findByRole("button", { name: "Apply correction" });
+  const change = expect.objectContaining({
+    advancePointer: "delivered",
+    milestones: [expect.objectContaining({ id: "milestone", occursAt: "2026-02-08T17:30:00.000Z" })],
+  });
+  expect(preview).toHaveBeenCalledWith("work", change);
+  expect(screen.queryByRole("checkbox", { name: /confirm/i })).toBeNull();
+  fireEvent.click(button);
+  await waitFor(() => expect(onApplied).toHaveBeenCalledOnce());
+  expect(apply).toHaveBeenCalledWith("work", change);
+  expect(apply).not.toHaveBeenCalledWith("work", expect.objectContaining({ confirmedPast: expect.anything() }));
+});

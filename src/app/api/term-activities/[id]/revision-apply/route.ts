@@ -65,6 +65,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       termActivityId: id,
       expectedCurrentRevisionId: parsed.data.expectedCurrentRevisionId ?? null,
       previewToken: parsed.data.previewToken,
+      confirmedPast: parsed.data.confirmedPast,
       advancePointer: parsed.data.advancePointer,
       draft: {
         title: parsed.data.title,
