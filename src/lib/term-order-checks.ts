@@ -109,6 +109,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
   const topics = new Map<Id, Map<string, Occurrence[]>>();
   for (const { activity, revision } of effective) {
     let date: string | null = null;
+    let workStart: string | null = null;
     if (revision?.detail.behaviorFamily === "meeting") {
       // Match the daily driver: a delivered revision may retain its old slot.
       date = projected?.get(activity.id)?.date ??
@@ -117,15 +118,17 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
           : day(slots.get(revision.detail.calendarSlotId ?? "")));
       meetings.set(activity.id, { id: activity.id, date });
     } else if (revision) {
-      const indexed = revision.milestones.map((m, index) => ({ m, index }));
-      const due = indexed.filter(({ m }) => m.role === "due");
-      const dated = (due.length ? due : indexed)
-        .flatMap(
-          ({ m, index }) =>
-            day(instantOf(activity.id, index, m), m.timeZone ?? args.timeZone, args.timeZone) ?? [],
-        )
-        .sort();
-      date = dated.at(-1) ?? null;
+      const points = revision.milestones.map((milestone, index) => ({
+        role: milestone.role,
+        date: day(instantOf(activity.id, index, milestone), milestone.timeZone ?? args.timeZone, args.timeZone),
+      }));
+      const due = points.filter(point => point.role === "due");
+      const dates = (due.length ? due : points).flatMap(point => point.date ?? []).sort();
+      date = dates.at(-1) ?? null;
+      workStart = points
+        .filter(point => point.role === "release" || point.role === "work")
+        .flatMap(point => point.date ?? [])
+        .sort()[0] ?? null;
     }
     if (!date) items.push({ termActivityId: activity.id, milestoneId: null });
     for (const [index, milestone] of (revision?.milestones ?? []).entries()) {
@@ -148,7 +151,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
       const actions = topics.get(topicId) ?? new Map<string, Occurrence[]>();
       actions.set(action.action, [
         ...(actions.get(action.action) ?? []),
-        { id: activity.id, date },
+        { id: activity.id, date: action.action === "assessed" ? date : workStart ?? date },
       ]);
       topics.set(topicId, actions);
     }

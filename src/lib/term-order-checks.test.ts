@@ -98,6 +98,22 @@ function milestone(
 }
 
 describe("checkTermOrder", () => {
+  it("dates introductions and practice at the start of work and assessments at the last due date", () => {
+    const work = meeting("work", null);
+    work.revision.detail = { behaviorFamily: "coursework", lifecycleState: null, deliveryNotes: null };
+    work.revision.milestones = [
+      milestone("2026-02-20"),
+      { ...milestone("2026-02-01", "release"), id: "release" },
+      { ...milestone("2026-02-05"), id: "first-due" },
+    ];
+    const practice = meeting("practice", "2026-02-10", "practiced");
+    expect(checkTermOrder(args(work, practice)).findings).toEqual([]);
+    work.revision.topicActions[0].action = "practiced";
+    const intro = meeting("intro", "2026-02-10");
+    expect(checkTermOrder(args(work, intro)).findings[0].dates).toEqual(["2026-02-01", "2026-02-10"]);
+    work.revision.topicActions[0].action = "assessed";
+    expect(checkTermOrder(args(work, intro)).findings).toEqual([]);
+  });
   it.each([
     ["assessed", "assessed_before_introduced"],
     ["practiced", "practiced_before_introduced"],

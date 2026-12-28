@@ -54,7 +54,7 @@ export default function TermOrderFindingsPanel({
                   id === null ? null : (
                     <span key={side}>
                       {side > 0 ? "; " : ""}
-                      {activityLabels[id] ?? id}
+                      {activityTitles?.[id]?.trim() || activityLabels[id] || id}
                       {finding.dates[side] ? (
                         <>
                           {" "}

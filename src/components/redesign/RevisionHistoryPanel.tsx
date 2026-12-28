@@ -66,10 +66,10 @@ export default function RevisionHistoryPanel({
         <div>
           <h2 className="text-lg font-semibold text-slate-900">Revision History</h2>
           <p className="mt-1 text-sm text-slate-600">
-            Compare immutable learning module revisions before restoring older curriculum decisions as a new revision.
+            Compare saved versions of a Learning Module. Restoring an earlier version saves a new revision and keeps the full history.
           </p>
         </div>
-        <label className="text-sm text-slate-700">
+        <label className="max-w-full text-sm text-slate-700">
           <span className="mr-2 font-medium">Learning module</span>
           <select
             value={selectedLearningModuleId}
@@ -77,7 +77,7 @@ export default function RevisionHistoryPanel({
               setSelectedLearningModuleId(event.target.value);
               setCompareVersionId("");
             }}
-            className="rounded-lg border border-slate-300 px-3 py-2"
+            className="max-w-full rounded-lg border border-slate-300 px-3 py-2"
           >
             {learningModules.map((learningModule) => (
               <option key={learningModule.id} value={learningModule.id}>
@@ -95,12 +95,12 @@ export default function RevisionHistoryPanel({
       ) : (
         <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)]">
           <div>
-            <div className="mb-3 flex items-center justify-between gap-3">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <h3 className="font-medium text-slate-900">Published revisions</h3>
               <select
                 value={compareVersionId}
                 onChange={(event) => setCompareVersionId(event.target.value)}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                className="max-w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               >
                 <option value="">Compare current version to itself</option>
                 {selectedVersions.map((version) => (

@@ -22,7 +22,7 @@ describe("TermOrderFindingsPanel", () => {
   it("lists two findings with sentences, Activity labels, and dates", () => {
     render(
       <TermOrderFindingsPanel
-        activityLabels={{ a: "Workshop", b: "Introduction" }}
+        activityTitles={{ a: "Sketch a map" }} activityLabels={{ a: "Workshop", b: "Introduction" }}
         result={{
           ...empty,
           findings: [
@@ -52,7 +52,7 @@ describe("TermOrderFindingsPanel", () => {
         "Topic t is practiced before it is introduced.",
       ),
     ).toBeTruthy();
-    expect(rows[0].textContent).toContain("Workshop");
+    expect(rows[0].textContent).toContain("Sketch a map (2026-02-01)");
     expect(rows[0].textContent).toContain("Introduction");
     expect(rows[0].querySelectorAll("time")).toHaveLength(2);
     expect(rows[1].textContent).not.toContain("null");

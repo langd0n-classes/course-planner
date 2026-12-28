@@ -9,8 +9,8 @@ const TRANSITION_COPY: Record<
   activate: {
     heading: "Activate this term?",
     consequence:
-      "The term becomes active. Instructors can record in-term delivery changes as immutable revision history. " +
-      "Planned content remains pinned; in-term edits create new delivered revisions without altering the plan. " +
+      "The Term becomes active. Each change to what you teach saves a new version in the Term history. " +
+      "The original plan stays available for comparison. " +
       "You can close the term later when the semester ends.",
     confirmLabel: "Activate term",
     tone: "warn",

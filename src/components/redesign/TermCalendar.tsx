@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useNarrowWorkspace } from "./useNarrowWorkspace";
 import { Fragment, useImperativeHandle, useMemo, useState, type ReactNode, type Ref } from "react";
 import type {
   CalendarSlotDto,
@@ -251,7 +252,9 @@ function WorkWindows({ windows, dates, itemControl }: {
 export default function TermCalendar(props: Props) {
   const { term, today, timeZone } = props;
   const [highlightedModule, setHighlightedModule] = useState<Id>();
-  const [view, setView] = useState<CalendarView>(() => defaultCalendarView(term.status));
+  const [chosenView, setView] = useState<CalendarView | null>(null);
+  const narrow = useNarrowWorkspace();
+  const view = chosenView ?? (narrow ? "work_week" : defaultCalendarView(term.status));
   const [anchor, setAnchor] = useState(() => clamp(today, term.startDate, term.endDate));
   const [rollingDays, setRollingDays] = useState<number>(DEFAULT_ROLLING_DAYS);
   const [overlay, setOverlay] = useState<"workload" | "coverage" | null>(null);
@@ -357,7 +360,7 @@ export default function TermCalendar(props: Props) {
   function selectDate(date: string) {
     setAnchor(date);
     setExplicitDate(true);
-    setView((current) => (current === "whole_term" ? "work_week" : current));
+    setView(view === "whole_term" ? "work_week" : view);
     setAnnouncement(`Showing the week of ${formatLongDate(date)}.`);
   }
 
