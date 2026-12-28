@@ -13,7 +13,10 @@ import type {
 import { isUndatedMeeting, localDate } from "@/lib/term-revision-rules";
 import { buildTermDailyDriver } from "@/lib/redesign-workspace";
 import { requestFromRevision } from "@/lib/term-activity-request";
+import { isValidTimeZone } from "@/lib/time-zone";
 import { instantToZonedInput, readZonedInput, zoneLabel } from "@/lib/zoned-time";
+
+import TermPlanChanges from "./TermPlanChanges";
 
 type Props = {
   onPlaceMeetings?: () => void;
@@ -59,12 +62,17 @@ export default function ActiveTermDailyDriver(props: Props) {
   const meeting = driver.nextMeeting;
   const nextMilestone = driver.nextMilestone;
   const fallbackZone = props.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const changes = driver.changedActivityIds.flatMap((id) => {
+    const { planned, delivered } = props.revisionsByTermActivityId[id];
+    return planned && delivered ? [{ planned, delivered }] : [];
+  });
   const meetingStartsAt = meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.startsAt : null;
   // The saved slot's date decides between patterns that both fit the start instant, as the calendar does.
   const savedSlotId = meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail.calendarSlotId : null;
   const savedSlotDate = savedSlotId ? (props.calendarSlots?.find((slot) => slot.id === savedSlotId)?.date.slice(0, 10) ?? null) : null;
   const meetingZone = meeting ? (props.meetingTimeZone?.(meeting.activity, { startsAt: meetingStartsAt, preferDate: savedSlotDate }) ?? fallbackZone) : fallbackZone;
-  const milestoneZone = nextMilestone?.revision.milestones[nextMilestone.milestoneIndex]?.timeZone ?? fallbackZone;
+  const savedMilestoneZone = nextMilestone?.revision.milestones[nextMilestone.milestoneIndex]?.timeZone;
+  const milestoneZone = savedMilestoneZone && isValidTimeZone(savedMilestoneZone) ? savedMilestoneZone : fallbackZone;
   const meetingDetail = meeting?.revision.detail.behaviorFamily === "meeting" ? meeting.revision.detail : null;
   const [preview, setPreview] = useState<Preview | null>(null);
   // The Apply and Keep editing buttons leave the page with the review panel; focus goes to the heading.
@@ -253,7 +261,7 @@ export default function ActiveTermDailyDriver(props: Props) {
 
   return (
     <section
-      className="rounded-3xl border border-sky-200 bg-white p-6 shadow-sm"
+      className="rounded-2xl border border-sky-200 bg-white p-4 shadow-sm"
       aria-labelledby="daily-driver-heading"
     >
       <p aria-live="polite" className="sr-only">
@@ -261,9 +269,6 @@ export default function ActiveTermDailyDriver(props: Props) {
       </p>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-medium text-sky-700">
-            Today’s teaching run
-          </p>
           <h2
             id="daily-driver-heading"
             ref={headingRef}
@@ -279,7 +284,7 @@ export default function ActiveTermDailyDriver(props: Props) {
           </span>
         ) : null}
       </div>
-      <div className="mt-5 grid gap-4 lg:grid-cols-3">
+      <div className="mt-3 grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-[1.2fr_1.2fr_1fr_1fr]">
         <div className="rounded-2xl bg-sky-50 p-4">
           <p className="text-xs font-medium uppercase tracking-wide text-sky-800">
             Next meeting
@@ -298,124 +303,6 @@ export default function ActiveTermDailyDriver(props: Props) {
               <p className="mt-2 text-sm text-slate-700">
                 {meeting.revision.summary || "No preparation notes recorded."}
               </p>
-              {props.editable ? (
-                <div className="mt-3 space-y-2">
-                  <button
-                    type="button"
-                    onClick={previewCancellation}
-                    className="text-sm font-medium text-sky-800 underline"
-                  >
-                    Preview cancellation
-                  </button>
-                  <label className="block text-xs text-slate-600">
-                    Current Topic action
-                    <select
-                      aria-label="Current Topic action"
-                      value={selectedTopicActionEntry?.id ?? ""}
-                      onChange={(event) => {
-                        const selected = meeting.revision.topicActions.find((action) => action.id === event.target.value);
-                        if (selected) {
-                          setSelectedTopicActionVersionId(selected.topicVersionId);
-                          setSelectedTopicAction(selected.action);
-                        }
-                      }}
-                      className="ml-2 rounded border border-slate-300 p-1"
-                    >
-                      {meeting.revision.topicActions.map((action) => (
-                        <option key={action.id} value={action.id}>
-                          {props.topicLabels.get(action.topicVersionId) ?? action.topicVersionId} ({action.action})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="block text-xs text-slate-600">
-                    Move start
-                    <input
-                      aria-label="Move meeting start"
-                      type="datetime-local"
-                      value={moveStartsAt.value}
-                      onChange={(event) => setMoveStartsAt({ targetId: meetingTargetId, value: event.target.value })}
-                      className="ml-2 rounded border border-slate-300 p-1"
-                    />
-                    <span data-testid="move-start-zone" className="ml-2 tabular-nums">{zoneLabel(meetingZone, meetingDetail?.startsAt)}</span>
-                  </label>
-                  <label className="block text-xs text-slate-600">
-                    Move end
-                    <input
-                      aria-label="Move meeting end"
-                      type="datetime-local"
-                      value={moveEndsAt.value}
-                      onChange={(event) => setMoveEndsAt({ targetId: meetingTargetId, value: event.target.value })}
-                      className="ml-2 rounded border border-slate-300 p-1"
-                    />
-                    <span data-testid="move-end-zone" className="ml-2 tabular-nums">{zoneLabel(meetingZone, meetingDetail?.endsAt ?? meetingDetail?.startsAt)}</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={previewMove}
-                    className="text-sm font-medium text-sky-800 underline"
-                  >
-                    Preview move
-                  </button>
-                  <label className="block text-xs text-slate-600">
-                    Delivered Topic action
-                    <select
-                      aria-label="Delivered Topic action"
-                      value={topicAction}
-                      onChange={(event) =>
-                        setTopicAction(event.target.value as typeof topicAction)
-                      }
-                      className="ml-2 rounded border border-slate-300 p-1"
-                    >
-                      <option value="introduced">Introduced</option>
-                      <option value="practiced">Practiced</option>
-                      <option value="assessed">Assessed</option>
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => previewTopicChange()}
-                    disabled={!meeting.revision.topicActions.length}
-                    className="text-sm font-medium text-sky-800 underline"
-                  >
-                    Preview Topic action
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => previewTopicChange(true)}
-                    disabled={!meeting.revision.topicActions.length}
-                    className="text-sm font-medium text-sky-800 underline"
-                  >
-                    Preview remove Topic action
-                  </button>
-                  <label className="block text-xs text-slate-600">
-                    Add Topic action
-                    <select
-                      id="today-add-topic-action"
-                      aria-label="Add Topic action"
-                      value={topicVersionId}
-                      onChange={(event) =>
-                        setTopicVersionId(event.target.value)
-                      }
-                      className="ml-2 rounded border border-slate-300 p-1"
-                    >
-                      <option value="">Choose a Topic</option>
-                      {[...props.topicLabels.entries()].map(([id, label]) => (
-                        <option key={id} value={id}>
-                          {label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={previewTopicAddition}
-                    className="text-sm font-medium text-sky-800 underline"
-                  >
-                    Preview add Topic action
-                  </button>
-                </div>
-              ) : null}
             </>
           ) : (
             <p className="mt-2 text-sm text-slate-600">
@@ -427,6 +314,13 @@ export default function ActiveTermDailyDriver(props: Props) {
             </p>
           )}
         </div>
+        <TermPlanChanges changes={changes} topicLabels={props.topicLabels} timeZoneFor={(revision) => {
+          const activity = props.termActivities.find(({ id }) => id === revision.termActivityId);
+          if (!activity || revision.detail.behaviorFamily !== "meeting") return fallbackZone;
+          const detail = revision.detail;
+          const slotDate = props.calendarSlots?.find(({ id }) => id === detail.calendarSlotId)?.date.slice(0, 10);
+          return props.meetingTimeZone?.(activity, { startsAt: detail.startsAt, preferDate: slotDate }) ?? fallbackZone;
+        }} />
         <div className="rounded-2xl bg-slate-50 p-4">
           <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
             Next due or release
@@ -437,28 +331,6 @@ export default function ActiveTermDailyDriver(props: Props) {
                 {nextMilestone.label}
               </p>
               <p className="text-sm text-slate-600">{formatCalendarDateTime(nextMilestone.occursAt, milestoneZone)}</p>
-              {props.editable ? (
-                <>
-                  <label className="mt-3 block text-xs text-slate-600">
-                    Milestone time
-                    <input
-                      aria-label="Milestone time"
-                      type="datetime-local"
-                      value={milestoneOccursAt.value}
-                      onChange={(event) => setMilestoneOccursAt({ targetId: milestoneTargetId, value: event.target.value })}
-                      className="ml-2 rounded border border-slate-300 p-1"
-                    />
-                    <span data-testid="milestone-zone" className="ml-2 tabular-nums">{zoneLabel(milestoneZone, nextMilestone.occursAt)}</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={previewMilestoneChange}
-                    className="mt-2 text-sm font-medium text-sky-800 underline"
-                  >
-                    Preview milestone change
-                  </button>
-                </>
-              ) : null}
             </>
           ) : (
             <p className="mt-2 text-sm text-slate-600">
@@ -480,22 +352,163 @@ export default function ActiveTermDailyDriver(props: Props) {
           <p className="mt-4 text-xs font-medium uppercase tracking-wide text-slate-500">
             Active topics
           </p>
-          <p className="mt-1 text-sm text-slate-700">
-            {driver.activeTopicVersionIds.length
-              ? driver.activeTopicVersionIds
-                  .map((id) => props.topicLabels.get(id) ?? id)
-                  .join(", ")
-              : "No Topic actions recorded."}
-          </p>
+          {meeting?.revision.topicActions.length ? (
+            <ul className="mt-1 space-y-1 text-sm text-slate-700">
+              {meeting.revision.topicActions.map(({ id, topicVersionId, action }) => (
+                <li key={id}><p>{props.topicLabels.get(topicVersionId) ?? topicVersionId} · {action}</p></li>
+              ))}
+            </ul>
+          ) : <p className="mt-1 text-sm text-slate-700">No Topic actions recorded.</p>}
         </div>
       </div>
-      {driver.changedActivityIds.length ? (
-        <p className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-          {driver.changedActivityIds.length === 1
-            ? "One activity has"
-            : `${driver.changedActivityIds.length} activities have`}{" "}
-          changed from plan; delivery history is shown in the revision record.
-        </p>
+      {props.editable && (meeting || nextMilestone) ? (
+        <div className="mt-4 border-t border-slate-200 pt-3">
+          <h3 className="text-sm font-semibold text-slate-900">Delivery corrections</h3>
+          <div className="mt-2 grid gap-4 md:grid-cols-2">
+            {meeting ? (
+              <div className="min-w-0 space-y-2">
+                <h4 className="text-sm font-medium text-slate-900">Meeting</h4>
+                <button
+                  type="button"
+                  onClick={previewCancellation}
+                  className="text-sm font-medium text-sky-800 underline"
+                >
+                  Preview cancellation
+                </button>
+                <label className="block text-xs text-slate-600">
+                  Current Topic action
+                  <select
+                    aria-label="Current Topic action"
+                    value={selectedTopicActionEntry?.id ?? ""}
+                    onChange={(event) => {
+                      const selected = meeting.revision.topicActions.find((action) => action.id === event.target.value);
+                      if (selected) {
+                        setSelectedTopicActionVersionId(selected.topicVersionId);
+                        setSelectedTopicAction(selected.action);
+                      }
+                    }}
+                    className="mt-1 block max-w-full rounded border border-slate-300 p-1 sm:ml-2 sm:mt-0 sm:inline-block"
+                  >
+                    {meeting.revision.topicActions.map((action) => (
+                      <option key={action.id} value={action.id}>
+                        {props.topicLabels.get(action.topicVersionId) ?? action.topicVersionId} ({action.action})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-xs text-slate-600">
+                  Move start
+                  <input
+                    aria-label="Move meeting start"
+                    type="datetime-local"
+                    value={moveStartsAt.value}
+                    onChange={(event) => setMoveStartsAt({ targetId: meetingTargetId, value: event.target.value })}
+                    className="mt-1 block max-w-full rounded border border-slate-300 p-1 sm:ml-2 sm:mt-0 sm:inline-block"
+                  />
+                  <span data-testid="move-start-zone" className="ml-2 tabular-nums">{zoneLabel(meetingZone, meetingDetail?.startsAt)}</span>
+                </label>
+                <label className="block text-xs text-slate-600">
+                  Move end
+                  <input
+                    aria-label="Move meeting end"
+                    type="datetime-local"
+                    value={moveEndsAt.value}
+                    onChange={(event) => setMoveEndsAt({ targetId: meetingTargetId, value: event.target.value })}
+                    className="mt-1 block max-w-full rounded border border-slate-300 p-1 sm:ml-2 sm:mt-0 sm:inline-block"
+                  />
+                  <span data-testid="move-end-zone" className="ml-2 tabular-nums">{zoneLabel(meetingZone, meetingDetail?.endsAt ?? meetingDetail?.startsAt)}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={previewMove}
+                  className="text-sm font-medium text-sky-800 underline"
+                >
+                  Preview move
+                </button>
+                <label className="block text-xs text-slate-600">
+                  Delivered Topic action
+                  <select
+                    aria-label="Delivered Topic action"
+                    value={topicAction}
+                    onChange={(event) =>
+                      setTopicAction(event.target.value as typeof topicAction)
+                    }
+                    className="mt-1 block max-w-full rounded border border-slate-300 p-1 sm:ml-2 sm:mt-0 sm:inline-block"
+                  >
+                    <option value="introduced">Introduced</option>
+                    <option value="practiced">Practiced</option>
+                    <option value="assessed">Assessed</option>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => previewTopicChange()}
+                  disabled={!meeting.revision.topicActions.length}
+                  className="text-sm font-medium text-sky-800 underline"
+                >
+                  Preview Topic action
+                </button>
+                <button
+                  type="button"
+                  onClick={() => previewTopicChange(true)}
+                  disabled={!meeting.revision.topicActions.length}
+                  className="text-sm font-medium text-sky-800 underline"
+                >
+                  Preview remove Topic action
+                </button>
+                <label className="block text-xs text-slate-600">
+                  Add Topic action
+                  <select
+                    id="today-add-topic-action"
+                    aria-label="Add Topic action"
+                    value={topicVersionId}
+                    onChange={(event) =>
+                      setTopicVersionId(event.target.value)
+                    }
+                    className="mt-1 block max-w-full rounded border border-slate-300 p-1 sm:ml-2 sm:mt-0 sm:inline-block"
+                  >
+                    <option value="">Choose a Topic</option>
+                    {[...props.topicLabels.entries()].map(([id, label]) => (
+                      <option key={id} value={id}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={previewTopicAddition}
+                  className="text-sm font-medium text-sky-800 underline"
+                >
+                  Preview add Topic action
+                </button>
+              </div>
+            ) : null}
+            {nextMilestone ? (
+              <div>
+                <h4 className="text-sm font-medium text-slate-900">Milestone</h4>
+                <label className="mt-3 block text-xs text-slate-600">
+                  Milestone time
+                  <input
+                    aria-label="Milestone time"
+                    type="datetime-local"
+                    value={milestoneOccursAt.value}
+                    onChange={(event) => setMilestoneOccursAt({ targetId: milestoneTargetId, value: event.target.value })}
+                    className="ml-2 rounded border border-slate-300 p-1"
+                  />
+                  <span data-testid="milestone-zone" className="ml-2 tabular-nums">{zoneLabel(milestoneZone, nextMilestone.occursAt)}</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={previewMilestoneChange}
+                  className="mt-2 text-sm font-medium text-sky-800 underline"
+                >
+                  Preview milestone change
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </div>
       ) : null}
       {error ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
       {preview ? (

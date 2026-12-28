@@ -75,6 +75,7 @@ type Props = {
   topicLabels: Map<Id, string>;
   /** Setup, adoption, placement, and lifecycle controls rendered beside the calendar title. */
   headerActions?: React.ReactNode;
+  todayPanel?: ReactNode;
   onPlaceMeetings?: (gap?: CalendarGap) => void;
   onDateMilestones?: (activityId?: Id, milestoneId?: Id) => void;
   coverage?: TermCoverage;
@@ -431,6 +432,8 @@ export default function TermCalendar(props: Props) {
           </div>
         </div>
       </header>
+
+      {props.todayPanel}
 
       <MobileNextMeeting
         meetings={focusTarget.meetings}

@@ -90,7 +90,7 @@ function renderDriver(
     });
   }
   const delivered = options.changed
-    ? { ...planned, id: "delivered", revision: 2 }
+    ? { ...planned, id: "delivered", revision: 2, topicActions: [] }
     : null;
   return render(
     <ActiveTermDailyDriver
@@ -248,7 +248,7 @@ describe("ActiveTermDailyDriver", () => {
     expect(screen.getByText("Prepare the sampling demo.")).toBeInTheDocument();
     expect(screen.getByText("Problem set due")).toBeInTheDocument();
     expect(screen.getByText("Probability")).toBeInTheDocument();
-    expect(screen.getAllByText("Random variables")).toHaveLength(2);
+    expect(screen.getByText("Random variables · introduced")).toBeVisible();
     renderDriver({ empty: true });
     expect(
       screen.getByText("No future meeting is scheduled."),
@@ -370,19 +370,62 @@ describe("ActiveTermDailyDriver", () => {
     );
   });
 
-  it("shows preview and apply failures, read-only gating, and singular delivery delta", async () => {
-    const previewTermActivityRevision = vi.fn(async () => {
-      throw new Error("Preview failed");
-    });
-    setMockBackend({ previewTermActivityRevision });
+  it("names a removed Topic action and links to its delivered revision", () => {
     renderDriver({ changed: true, editable: false });
     expect(screen.getByText("Read-only Term")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("button", { name: "Preview cancellation" }),
-    ).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/One activity has changed from plan/),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Preview cancellation" })).not.toBeInTheDocument();
+    const change = screen.getByRole("link", {
+      name: "Random variables introduction removed from Probability workshop",
+    });
+    expect(change).toHaveAttribute("href", "#term-activity-revision-delivered");
+    expect(document.getElementById("term-activity-revision-delivered")).toHaveTextContent("Delivered revision 2");
+  });
+
+  it("shows a moved milestone in the Term zone when its saved zone is invalid", () => {
+    const planned = revision("meeting");
+    const delivered = {
+      ...planned,
+      id: "delivered",
+      revision: 2,
+      milestones: [{
+        ...planned.milestones[0],
+        occursAt: "2026-02-12T23:00:00Z",
+        timeZone: "Invalid/Zone",
+      }],
+    };
+    render(<ActiveTermDailyDriver
+      termActivities={[activity("meeting")]}
+      revisionsByTermActivityId={{ meeting: { planned, delivered } }}
+      today="2026-02-09"
+      timeZone="America/New_York"
+      learningModuleLabels={new Map()}
+      topicLabels={new Map()}
+      editable={false}
+      onApplied={vi.fn()}
+    />);
+    expect(screen.getByRole("link", {
+      name: /Problem set due moved to Feb 12.*18:00 EST for Probability workshop/,
+    })).toBeVisible();
+  });
+
+  it("shows three changes and links to the rest, including changes on the same Activity", () => {
+    const ids = ["first", "second"];
+    render(<ActiveTermDailyDriver
+      termActivities={ids.map((id) => activity(id))}
+      revisionsByTermActivityId={Object.fromEntries(ids.map((id) => {
+        const planned = { ...revision(id), title: id };
+        return [id, { planned, delivered: { ...planned, id: `delivered-${id}`, revision: 2, summary: "Updated preparation", topicActions: [] } }];
+      }))}
+      today="2026-02-09"
+      learningModuleLabels={new Map()}
+      topicLabels={new Map()}
+      editable={false}
+      onApplied={vi.fn()}
+    />);
+    expect(screen.getByRole("link", { name: "Topic introduction removed from second" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Preparation updated for second" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("link", { name: "See 1 more change" }));
+    expect(screen.getByRole("link", { name: "Preparation updated for second" })).toBeVisible();
   });
 
   it("keeps the correction panel available when apply fails", async () => {
