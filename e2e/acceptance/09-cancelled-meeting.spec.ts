@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
-import type { ListTermActivitiesResponse } from "../../src/lib/redesign-contract";
+import type { GetTermResponse, ListTermActivitiesResponse } from "../../src/lib/redesign-contract";
+import { localDate } from "../../src/lib/term-revision-rules";
+import { zonedInputToInstant } from "../../src/lib/zoned-time";
 import { demoTermCard, loadDemo } from "./workspace";
 
 test("Today advances after cancelling the next meeting and lists the exception", async ({ page }, info) => {
@@ -15,6 +17,10 @@ test("Today advances after cancelling the next meeting and lists the exception",
   const today = page.getByRole("region", { name: "Today", exact: true });
   await expect(today).toBeVisible();
   const termId = new URL(page.url()).pathname.split("/").at(-1);
+  const termResponse = await page.request.get(`/api/terms/${termId}`);
+  expect(termResponse.ok()).toBeTruthy();
+  const { term }: GetTermResponse = await termResponse.json();
+  const timeZone = term.meetingPatterns?.[0]?.timeZone ?? await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   const response = await page.request.get(`/api/terms/${termId}/activities?include=revisions`);
   expect(response.ok()).toBeTruthy();
   const { revisionsByTermActivityId }: ListTermActivitiesResponse = await response.json();
@@ -23,8 +29,8 @@ test("Today advances after cancelling the next meeting and lists the exception",
     return [{ title: planned.title, startsAt: planned.detail.startsAt }];
   }).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
   const [first, next] = meetings;
-  const date = first.startsAt.slice(0, 10);
-  await page.clock.setFixedTime(new Date(`${date}T12:00:00Z`));
+  const date = localDate(first.startsAt, timeZone)!;
+  await page.clock.setFixedTime(new Date(zonedInputToInstant(`${date}T12:00`, timeZone)!));
   await page.reload();
   const nextMeeting = today.getByText("Next meeting", { exact: true }).locator("..");
   await expect(nextMeeting).toContainText(first.title);

@@ -584,7 +584,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
         if (exception.activityTypeVersionId && typeKeyOf(exception.activityTypeVersionId) !== typeKey) continue;
         const { source, target } = ruleDates(exception);
         if (source !== meeting.date || meeting.state === "cancelled") continue;
-        if (isTermMeetingCancelled(activity, revision, { exception, delivered })) {
+        if (exception.action === "cancel") {
           meeting = { ...meeting, state: "cancelled", changedFromPlan: true };
           continue;
         }
