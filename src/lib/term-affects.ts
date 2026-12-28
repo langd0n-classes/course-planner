@@ -3,7 +3,7 @@ import type {
   TopicVersionDto,
 } from "./redesign-contract";
 import type { TermCalendarModel } from "./term-calendar";
-import { buildTermCoverage, contributesTermCoverage, termActivityDates } from "./term-coverage";
+import { buildTermCoverage, contributesTermCoverage, calendarActivityDates, moduleActivityDate } from "./term-coverage";
 import { buildTermModuleDates, type ModuleDates } from "./term-module-dates";
 import { checkTermOrder } from "./term-order-checks";
 import { effectiveRevision } from "./term-revision-rules";
@@ -51,12 +51,12 @@ function analyze(context: TermAffectsContext, state: TermAffectsState) {
     calendar, topicVersions: [...topicVersions], prerequisites: [...context.prerequisites], timeZone: context.timeZone,
     topicLabels: Object.fromEntries(topicVersions.map(({ topicId, title }) => [topicId, title])),
   });
-  const dates = termActivityDates(calendar, revisions);
+  const dates = calendarActivityDates(calendar, revisions);
   // One entry per Activity: whether it counts, and where it sits. A change to either moves its module.
   const placement = new Map(termActivities.map((activity) => {
     const revision = effectiveRevision(revisions[activity.id]);
     const live = Boolean(revision && contributesTermCoverage(activity, revision, calendar.meetingsByActivityId.get(activity.id)?.state));
-    return [activity.id, `${live}|${dates.get(activity.id) ?? ""}|${revision?.id ?? ""}`] as const;
+    return [activity.id, `${live}|${moduleActivityDate(dates.get(activity.id), revision) ?? ""}|${revision?.id ?? ""}`] as const;
   }));
   return { coverage, modules, order, placement };
 }

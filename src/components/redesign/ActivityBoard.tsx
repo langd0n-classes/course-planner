@@ -127,12 +127,9 @@ export default function ActivityBoard(props: Props) {
   useLayoutEffect(() => {
     const versionId = moveControlToRestoreRef.current;
     if (!versionId) return;
-    const control = moveControlRefs.current.get(versionId);
-    if (control) {
-      control.focus();
-      moveControlToRestoreRef.current = null;
-    }
-  }, [displayColumns, currentColumn]);
+    moveControlToRestoreRef.current = null;
+    moveControlRefs.current.get(versionId)?.focus();
+  }, [pendingMoves]);
   useEffect(() => {
     if (focusDetailOnSelectRef.current && selected) {
       detailHeadingRef.current?.focus();
@@ -287,7 +284,7 @@ export default function ActivityBoard(props: Props) {
                   else moveControlRefs.current.delete(versionId);
                 }}
                 aria-label={`Move ${version.title} to`}
-                className="mt-1 block w-full rounded border border-slate-300 p-1"
+                className="mt-1 block w-full rounded border border-slate-300 min-h-11 px-2 py-3"
                 value={column.key}
                 onChange={event => void move(versionId, event.target.value, true)}
               >
@@ -316,7 +313,7 @@ export default function ActivityBoard(props: Props) {
                   <button key={action} type="button" aria-label={label} title={label}
                     aria-pressed={occurrences.some(entry => entry.action === action)}
                     onClick={() => void saveTopicAction(topicVersionId, action)}
-                    className="rounded border border-slate-300 px-2 py-1 text-xs aria-pressed:bg-slate-900 aria-pressed:text-white">
+                    className="rounded border border-slate-300 min-h-11 px-3 py-3 text-xs aria-pressed:bg-slate-900 aria-pressed:text-white">
                     {actionLabels[action]}
                   </button>
                 );

@@ -549,6 +549,7 @@ describe("TermWorkspacePage", () => {
     const target = screen.getByLabelText("Exception target date");
     expect(target).toHaveFocus();
     expect(target).toHaveAttribute("aria-invalid", "true");
+    expect(target).toHaveClass("text-base", "md:text-sm");
     expect(previewTermCalendarException).not.toHaveBeenCalled();
     fireEvent.change(target, { target: { value: "2026-02-10" } });
     fireEvent.change(screen.getByLabelText("Exception label"), { target: { value: "Weather" } });
@@ -558,7 +559,28 @@ describe("TermWorkspacePage", () => {
     render(<TermWorkspacePage termId="term-1" />);
     expect(await screen.findByRole("textbox", { name: "Exception label" })).toHaveValue("Weather");
     expect(screen.queryByRole("button", { name: "Apply exception" })).toBeNull();
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toContain("Weather");
     fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toBeNull();
+  });
+
+  it("blocks preview of a restored edit when the exception has been removed", async () => {
+    const { backend, createTermCalendarException, deleteTermCalendarException, previewTermCalendarException } = buildTermWorkspaceBackend();
+    const exception = await createTermCalendarException("term-1", { action: "modify", targetDate: "2026-02-10", label: "Weather" });
+    setMockBackend(backend);
+    const first = render(<TermWorkspacePage termId="term-1" />);
+    const disclosure = await screen.findByText("Calendar exceptions", { selector: "summary" });
+    fireEvent.click(disclosure);
+    fireEvent.click(within(disclosure.closest("details")!).getByRole("button", { name: "Edit" }));
+    first.unmount();
+    await deleteTermCalendarException("term-1", exception.id);
+    render(<TermWorkspacePage termId="term-1" />);
+    expect(await screen.findByRole("textbox", { name: "Exception label" })).toHaveValue("Weather");
+    fireEvent.click(screen.getByRole("button", { name: "Preview exception" }));
+    expect(screen.getByText(/This exception was removed/)).toBeInTheDocument();
+    expect(previewTermCalendarException).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toBeNull();
   });
 
   it("creates, edits, and deletes Term calendar exceptions", async () => {
@@ -582,6 +604,7 @@ describe("TermWorkspacePage", () => {
 
     await waitFor(() => expect(createTermCalendarException).toHaveBeenCalled());
     expect(await exceptions.findByText(/Makeup class/)).toBeInTheDocument();
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toBeNull();
     expect(applyTermCalendarException).toHaveBeenCalledWith("term-1", expect.objectContaining({
       previewToken: "preview-token", expectedState: "expected-state",
     }));

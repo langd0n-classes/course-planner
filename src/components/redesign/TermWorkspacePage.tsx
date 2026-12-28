@@ -48,6 +48,7 @@ import TermActivityEffortList from "./TermActivityEffortList";
 import ActiveTermDailyDriver from "./ActiveTermDailyDriver";
 import TermCalendar, { type ModuleCalendarControls } from "./TermCalendar";
 import TermModuleSchedule from "./TermModuleSchedule";
+import { exceptionDraftKey } from "@/lib/exception-drafts";
 import { buildTermModuleDates } from "@/lib/term-module-dates";
 import { InstitutionTermSource } from "./InstitutionTermPicker";
 import { activityTypeKey, buildTermWorkspaceModel, meetingZoneResolver, summarizeTermPlanning, type CalendarGap } from "@/lib/term-calendar";
@@ -65,10 +66,6 @@ const emptyDraft = {
   editingId: "",
 };
 type ExceptionDraft = typeof emptyDraft;
-
-function exceptionDraftKey(instructorId: Id, termId: Id) {
-  return `calendar-exception:${instructorId}:${termId}`;
-}
 
 function readDraft(key: string): ExceptionDraft | null {
   try {
@@ -602,7 +599,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
       name: field,
       "aria-invalid": fieldError?.field === field || undefined,
       "aria-describedby": fieldError?.field === field ? "exception-field-error" : undefined,
-      className: "mt-1 block w-full min-w-0 rounded-md border border-slate-300 p-2 aria-invalid:border-rose-700",
+      className: "mt-1 block w-full min-w-0 rounded-md border border-slate-300 p-2 text-base md:text-sm aria-invalid:border-rose-700",
     };
   }
 

@@ -1,6 +1,6 @@
 import type { CoverageLevel, Id, TermActivityDto, TopicVersionDto } from "./redesign-contract";
 import type { TermCalendarInput, TermCalendarModel } from "./term-calendar";
-import { contributesTermCoverage, termActivityDates } from "./term-coverage";
+import { contributesTermCoverage, calendarActivityDates, moduleActivityDate } from "./term-coverage";
 import { effectiveRevision } from "./term-revision-rules";
 
 type ModuleActivity = { id: Id; title: string; ordinal: number | null; cancelled: boolean; hasRevision: boolean; meeting: boolean };
@@ -17,7 +17,7 @@ export function buildTermModuleDates(
   courseTopics: readonly TopicVersionDto[],
   topicsByVersion: ReadonlyMap<Id, TopicVersionDto>,
 ) {
-  const dates = termActivityDates(calendar, revisions);
+  const dates = calendarActivityDates(calendar, revisions);
   const courseTopicTitles = new Map(courseTopics.map(({ topicId, title }) => [topicId, title]));
   const byModule = new Map<Id, ModuleDates>();
 
@@ -35,7 +35,7 @@ export function buildTermModuleDates(
       hasRevision: Boolean(revision),
       meeting: revision?.detail.behaviorFamily === "meeting",
     };
-    const date = dates.get(activity.id);
+    const date = moduleActivityDate(dates.get(activity.id), revision);
     if (date) group.dated.push({ ...row, date });
     else group.undated.push(row);
 

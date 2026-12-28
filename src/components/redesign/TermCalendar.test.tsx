@@ -206,7 +206,7 @@ describe("Topics link, weekend dates, and focus after delivery", () => {
 
 describe("TermCalendar", () => {
   it("starts on Work week on a phone and respects an explicit Whole term choice", async () => {
-    vi.stubGlobal("matchMedia", () => ({ matches: true }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 47.99rem)" }));
     try {
       await renderCalendar({ today: "2026-01-10", term: term({ status: "planned" }) });
       expect(screen.getByRole("button", { name: "Work week", pressed: true })).toBeTruthy();

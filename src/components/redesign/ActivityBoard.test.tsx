@@ -23,13 +23,14 @@ function renderBoard(onMove = vi.fn(async () => {}), initialScopes: ActivityVers
     listCourseEffortPartKinds: vi.fn(async () => []),
     replaceActivityLmScope, replaceActivityTopicActions: vi.fn(async () => []),
   });
-  render(<ActivityBoard courseId="course-1" learningModules={learningModules} currentVersionsByLearningModuleId={new Map(learningModules.map((module, index) => [module.id, { id: module.currentVersionId!, learningModuleId: module.id, revision: 1, title: module.id === "lm-1" ? "Probability" : "Statistics", description: null, studentDescription: null, learningObjectives: [], notes: null, defaultSequence: index + 1, changeSummary: null, publishedAt: null, topics: [] }]))} topics={[{ id: "topic-1", courseId: "course-1", stableCode: "P1", currentVersionId: "tv-1", archivedAt: null }]} currentVersionsByTopicId={new Map([["topic-1", { id: "tv-1", topicId: "topic-1", revision: 1, title: "Random variables", category: null, description: null, changeSummary: null, publishedAt: null }]])} onMove={onMove} />);
-  return onMove;
+  const board = (courseId: string) => <ActivityBoard courseId={courseId} learningModules={learningModules} currentVersionsByLearningModuleId={new Map(learningModules.map((module, index) => [module.id, { id: module.currentVersionId!, learningModuleId: module.id, revision: 1, title: module.id === "lm-1" ? "Probability" : "Statistics", description: null, studentDescription: null, learningObjectives: [], notes: null, defaultSequence: index + 1, changeSummary: null, publishedAt: null, topics: [] }]))} topics={[{ id: "topic-1", courseId: "course-1", stableCode: "P1", currentVersionId: "tv-1", archivedAt: null }]} currentVersionsByTopicId={new Map([["topic-1", { id: "tv-1", topicId: "topic-1", revision: 1, title: "Random variables", category: null, description: null, changeSummary: null, publishedAt: null }]])} onMove={onMove} />;
+  const view = render(board("course-1"));
+  return { onMove, switchCourse: (id: string) => view.rerender(board(id)) };
 }
 
 describe("ActivityBoard", () => {
   it("uses the shared move action for keyboard move controls", async () => {
-    const onMove = renderBoard();
+    const { onMove } = renderBoard();
     const control = await screen.findByLabelText("Move Probability workshop to");
     expect(screen.getByRole("region", { name: "Probability" })).toHaveAttribute("tabindex", "0");
     fireEvent.change(control, { target: { value: "lm-1" } });
@@ -38,7 +39,7 @@ describe("ActivityBoard", () => {
   });
 
   it("keeps the pointer move control reachable and operable from the keyboard", async () => {
-    const onMove = renderBoard();
+    const { onMove } = renderBoard();
     const control = await screen.findByLabelText("Move Probability workshop to");
     control.focus();
     fireEvent.keyDown(control, { key: "ArrowDown" });
@@ -47,8 +48,25 @@ describe("ActivityBoard", () => {
     expect(screen.getByLabelText("Move Probability workshop to")).toHaveFocus();
   });
 
+  it("does not steal focus when a move control returns after a missed restore", async () => {
+    const save = Promise.withResolvers<void>();
+    const { switchCourse } = renderBoard(vi.fn(() => save.promise));
+    const control = await screen.findByLabelText("Move Probability workshop to");
+    fireEvent.change(control, { target: { value: "lm-1" } });
+    const load = Promise.withResolvers<CourseActivityBoardResponse>();
+    setMockBackend({ getCourseActivityBoard: () => load.promise });
+    switchCourse("other");
+    expect(control).not.toBeInTheDocument();
+    await act(async () => save.resolve());
+    await act(async () => load.resolve({
+      activities: [{ activity, currentVersion: version, topicActions: [], learningModuleScopes: [] }],
+      effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {},
+    }));
+    expect(screen.getByLabelText("Move Probability workshop to")).not.toHaveFocus();
+  });
+
   it("uses the same move action for pointer drop and exposes topic-action duplicate navigation", async () => {
-    const onMove = renderBoard();
+    const { onMove } = renderBoard();
     const card = await screen.findByText("Probability workshop");
     fireEvent.dragStart(card.closest("article")!);
     fireEvent.drop(screen.getAllByText("Probability").find((element) => element.tagName === "P")!.parentElement!);
@@ -136,7 +154,7 @@ it("keeps Topic gaps hidden until the board loads and opens the selected Topic a
   fireEvent.click(await screen.findByRole("button", { name: "No activity placement" }));
   fireEvent.change(screen.getByLabelText("Activity for Random variables"), { target: { value: "av-1" } });
   expect(screen.getByRole("heading", { name: "Probability workshop" })).toHaveFocus();
-  expect(screen.getByRole("button", { name: "Introduce Random variables" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Introduce Random variables" })).toHaveClass("min-h-11");
   expect(load).toHaveBeenCalledTimes(2);
   setMockBackend(null);
 });

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 // Match the workspace's Tailwind md breakpoint.
-const query = "(width < 48rem)";
+const query = "(max-width: 47.99rem)";
 
 function subscribe(update: () => void) {
   const media = window.matchMedia?.(query);
