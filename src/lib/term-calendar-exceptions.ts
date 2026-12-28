@@ -1,6 +1,20 @@
-import type { CalendarSlotDto, TermCalendarExceptionDto } from "@/lib/redesign-contract";
+import type { CalendarSlotDto, TermActivityDto, TermActivityRevisionDto, TermCalendarExceptionDto } from "@/lib/redesign-contract";
 import { localDate } from "@/lib/term-revision-rules";
 import { instantToZonedInput, zonedInputToInstant } from "@/lib/zoned-time";
+
+// The calendar matches the rule to the meeting's current local date and type
+// in schedule order. A saved cancellation can itself be a delivery correction.
+export function isTermMeetingCancelled(
+  activity: TermActivityDto,
+  revision: TermActivityRevisionDto,
+  match?: { exception: TermCalendarExceptionDto; delivered: boolean },
+): boolean {
+  if (revision.detail.behaviorFamily !== "meeting") return false;
+  const cancelled = /^(canceled|cancelled)$/i;
+  if (cancelled.test(revision.detail.status ?? "") || cancelled.test(activity.lifecycleState ?? "")) return true;
+  return Boolean(match && !match.delivered && revision.detail.status !== "delivered" &&
+    match.exception.action === "cancel" && exceptionScheduleProvenance(match.exception.provenance));
+}
 
 export function exceptionDates(exception: TermCalendarExceptionDto, slotDate: string | null, timeZone: string) {
   const startDate = localDate(exception.startsAt, timeZone);

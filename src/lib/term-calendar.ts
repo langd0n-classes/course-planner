@@ -15,7 +15,7 @@ import { formatSeriesLabel, planSeriesNumbers, type SeriesMeetingInput } from "@
 import { resolveMeetingZone, type ZonePattern } from "@/lib/meeting-zone";
 import { effectiveRevision, localDate } from "@/lib/term-revision-rules";
 import { instantToZonedInput } from "@/lib/zoned-time";
-import { calendarDateDifference, exceptionDates as scheduleExceptionDates, exceptionScheduleProvenance, shiftCalendarInstant } from "@/lib/term-calendar-exceptions";
+import { calendarDateDifference, exceptionDates as scheduleExceptionDates, exceptionScheduleProvenance, isTermMeetingCancelled, shiftCalendarInstant } from "@/lib/term-calendar-exceptions";
 
 // ─── Date helpers (calendar dates are `YYYY-MM-DD` strings; no clock reads) ───
 
@@ -231,6 +231,7 @@ export function clipWorkWindows(
 export type TermCalendarModel = {
   entriesByDate: Map<string, CalendarEntry[]>;
   meetings: CalendarMeeting[];
+  meetingsByActivityId: ReadonlyMap<Id, CalendarMeeting>;
   gaps: CalendarGap[];
   awaitingConfirmation: CalendarMeeting[];
   /** Planned meetings with neither a date nor a slot; reachable from the attention list. */
@@ -240,8 +241,6 @@ export type TermCalendarModel = {
   incompleteWorkWindows: IncompleteWorkWindow[];
   workWithoutWindow: CalendarWorkWithoutWindow[];
 };
-
-const CANCELED = /^(canceled|cancelled)$/i;
 
 const ENTRY_ORDER: Record<CalendarEntry["kind"], number> = {
   holiday: 0,
@@ -542,7 +541,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
 
     if (revision.detail.behaviorFamily !== "meeting") continue;
     const detail = revision.detail;
-    const cancelled = CANCELED.test(detail.status ?? "") || CANCELED.test(activity.lifecycleState ?? "");
+    const cancelled = isTermMeetingCancelled(activity, revision);
     const typeKey = typeKeyOf(activity.activityTypeVersionId)!;
     const slotDate = detail.calendarSlotId ? (slotsById.get(detail.calendarSlotId)?.date ?? null) : null;
     const resolved = resolveMeetingZone({ typeKey, patterns: zonePatternList, termTimeZone: timeZone, startsAt: detail.startsAt, date: slotDate, effectiveWeekdays, preferDate: slotDate });
@@ -585,7 +584,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
         if (exception.activityTypeVersionId && typeKeyOf(exception.activityTypeVersionId) !== typeKey) continue;
         const { source, target } = ruleDates(exception);
         if (source !== meeting.date || meeting.state === "cancelled") continue;
-        if (exception.action === "cancel") {
+        if (isTermMeetingCancelled(activity, revision, { exception, delivered })) {
           meeting = { ...meeting, state: "cancelled", changedFromPlan: true };
           continue;
         }
@@ -799,6 +798,7 @@ export function buildTermCalendarModel(args: TermCalendarInput): TermCalendarMod
   return {
     entriesByDate,
     meetings: meetingRows,
+    meetingsByActivityId,
     gaps,
     awaitingConfirmation: meetingRows.filter((meeting) => meeting.state === "awaiting_confirmation"),
     undatedMeetings,

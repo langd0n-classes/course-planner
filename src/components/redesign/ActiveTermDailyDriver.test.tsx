@@ -8,6 +8,26 @@ import type {
   TermActivityRevisionPreviewRequest,
 } from "@/lib/redesign-contract";
 import ActiveTermDailyDriver from "./ActiveTermDailyDriver";
+import { createTermCalendarException } from "@/lib/redesign-fixtures";
+
+it("lists each applied exception by action and local date without inventing a delivery record", () => {
+  const provenance = { termCalendarExceptionPreview: { version: 1, baseSlots: {}, timeZone: "America/New_York" } };
+  const exceptions = [
+    createTermCalendarException({ id: "cancel", targetDate: "2026-02-10", provenance }),
+    createTermCalendarException({ id: "add", action: "add", targetDate: null, startsAt: "2026-02-12T01:00:00Z", provenance }),
+    createTermCalendarException({ id: "modify", action: "modify", targetDate: null, calendarSlotId: "slot", provenance }),
+    createTermCalendarException({ id: "replace", action: "replace", targetDate: "2026-02-15", calendarSlotId: "slot", provenance }),
+  ];
+  render(<ActiveTermDailyDriver termActivities={[]} revisionsByTermActivityId={{}} today="2026-02-09"
+    calendarSlots={[{ id: "slot", date: "2026-02-13" }]} exceptions={exceptions}
+    learningModuleLabels={new Map()} topicLabels={new Map()} onApplied={vi.fn()} />);
+  expect(screen.getByText("Cancel · 2026-02-10")).toBeVisible();
+  expect(screen.getByText("Add · 2026-02-11")).toBeVisible();
+  expect(screen.getByText("Modify · 2026-02-13")).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "See 1 more change" }));
+  expect(screen.getByText("Replace · 2026-02-13 → 2026-02-15")).toHaveFocus();
+  expect(screen.queryByText("No changes recorded.")).toBeNull();
+});
 
 const activity = (
   id: string,

@@ -1,4 +1,6 @@
 import { effectiveRevision, localDate } from "./term-revision-rules";
+import { isTermMeetingCancelled } from "./term-calendar-exceptions";
+import type { TermCalendarModel } from "./term-calendar";
 import type {
   ActivityDto,
   ActivityVersionDto,
@@ -74,6 +76,7 @@ export function buildTermDailyDriver(args: {
   >;
   today: string;
   timeZone?: string | null;
+  calendar?: Pick<TermCalendarModel, "meetingsByActivityId">;
 }): TermDailyDriver {
   const timeZone = args.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const milestoneDate = (value: string, zone: string | null) => {
@@ -90,8 +93,10 @@ export function buildTermDailyDriver(args: {
       ? [{ activity, revision, planned: revisions?.planned ?? null }]
       : [];
   });
+  const projected = args.calendar?.meetingsByActivityId;
   const meetings = effective
-    .filter(({ activity, revision }) => revision.detail.behaviorFamily === "meeting" && !/^(canceled|cancelled)$/i.test(revision.detail.status ?? "") && !/^(canceled|cancelled)$/i.test(activity.lifecycleState ?? ""))
+    .filter(({ activity, revision }) => revision.detail.behaviorFamily === "meeting" &&
+      (projected?.get(activity.id)?.state !== "cancelled" && !isTermMeetingCancelled(activity, revision)))
     .sort((left, right) => {
       if (
         left.revision.detail.behaviorFamily !== "meeting" ||
@@ -103,13 +108,11 @@ export function buildTermDailyDriver(args: {
       );
     });
   const futureMeetings = meetings
-    .filter(({ revision }) => {
+    .filter(({ activity, revision }) => {
       if (revision.detail.behaviorFamily !== "meeting") return false;
-      return (
-        Boolean(revision.detail.startsAt) &&
-        localDate(revision.detail.startsAt!, timeZone)! >= localDate(args.today, timeZone)! &&
-        revision.detail.status !== "canceled"
-      );
+      const meeting = projected?.get(activity.id);
+      if (meeting) return Boolean(meeting.startsAt) && meeting.date >= args.today;
+      return Boolean(revision.detail.startsAt) && localDate(revision.detail.startsAt!, timeZone)! >= localDate(args.today, timeZone)!;
     })
     .map((meeting) => ({
       ...meeting,

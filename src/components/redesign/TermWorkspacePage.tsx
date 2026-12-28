@@ -209,17 +209,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     () => meetingZoneResolver({ termActivities, meetingPatterns: term?.meetingPatterns ?? [], exceptions: calendarExceptions, calendarSlots, teachingDaySwaps, timeZone: termTimeZone }),
     [termActivities, term?.meetingPatterns, calendarExceptions, calendarSlots, teachingDaySwaps, termTimeZone],
   );
-  const orderResult = useMemo(() => checkTermOrder({
-    termActivities, revisionsByTermActivityId: activityRevisions, calendarSlots,
-    topicVersions: [...topicVersionsById.values()], prerequisites,
-    topicLabels: Object.fromEntries([...topicVersionsById.values()].map(topic => [topic.topicId, topic.title])),
-    timeZone: termTimeZone,
-  }), [termActivities, activityRevisions, calendarSlots, topicVersionsById, prerequisites, termTimeZone]);
-  const hasDatedMeetings = termActivities.some(activity => {
-    const revisions = activityRevisions[activity.id];
-    const revision = effectiveRevision(revisions);
-    return !activity.archivedAt && revision?.detail.behaviorFamily === "meeting" && Boolean(revision.detail.startsAt || revision.detail.calendarSlotId);
-  });
   const datingCount = datingPreview ? countMilestoneDatingChanges(datingPreview) : 0;
   const blockedDatingCount = datingPreview?.undated.length ?? 0;
   useEffect(() => {
@@ -428,6 +417,13 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     }),
     [term, todayInTermZone, termTimeZone, calendarSlots, teachingDaySwaps, calendarExceptions, termActivities, activityRevisions, learningModuleSequences],
   );
+  const orderResult = useMemo(() => checkTermOrder({
+    termActivities, revisionsByTermActivityId: activityRevisions, calendarSlots, calendar: calendarModel,
+    topicVersions: [...topicVersionsById.values()], prerequisites,
+    topicLabels: Object.fromEntries([...topicVersionsById.values()].map(topic => [topic.topicId, topic.title])),
+    timeZone: termTimeZone,
+  }), [termActivities, activityRevisions, calendarSlots, calendarModel, topicVersionsById, prerequisites, termTimeZone]);
+  const hasDatedMeetings = calendarModel.meetings.length > 0;
   const planning = useMemo(
     () => summarizeTermPlanning(calendarModel, calendarSlots, calendarExceptions),
     [calendarModel, calendarSlots, calendarExceptions],
@@ -455,8 +451,8 @@ export default function TermWorkspacePage({ termId, step }: Props) {
       || activityTypeKey(activity.activityTypeId, activity.activityTypeVersionId) === placementGap.typeKey;
   });
   const nextMeeting = useMemo(() => buildTermDailyDriver({
-    termActivities, revisionsByTermActivityId: activityRevisions, today: todayInTermZone, timeZone: termTimeZone,
-  }).nextMeeting, [termActivities, activityRevisions, todayInTermZone, termTimeZone]);
+    termActivities, revisionsByTermActivityId: activityRevisions, today: todayInTermZone, timeZone: termTimeZone, calendar: calendarModel,
+  }).nextMeeting, [termActivities, activityRevisions, todayInTermZone, termTimeZone, calendarModel]);
 
   function focusPanel(id: string) {
     requestAnimationFrame(() => {
@@ -713,6 +709,8 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         onApplied={loadWorkspace}
         todayPanel={term.status === "active" ? (
           <ActiveTermDailyDriver
+            calendar={calendarModel}
+            exceptions={calendarExceptions}
             termActivities={termActivities}
             revisionsByTermActivityId={activityRevisions}
             today={todayInTermZone}

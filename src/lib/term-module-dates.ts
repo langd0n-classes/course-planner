@@ -31,7 +31,7 @@ export function buildTermModuleDates(
       id: activity.id,
       title: revision?.title || activity.adoptedLabel,
       ordinal: activity.ordinal,
-      cancelled: Boolean(revision && !contributesTermCoverage(activity, revision)),
+      cancelled: Boolean(revision && !contributesTermCoverage(activity, revision, calendar.meetingsByActivityId.get(activity.id)?.state)),
       hasRevision: Boolean(revision),
       meeting: revision?.detail.behaviorFamily === "meeting",
     };

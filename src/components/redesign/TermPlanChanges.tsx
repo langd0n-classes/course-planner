@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { formatCalendarDateTime } from "@/lib/calendar-date-format";
 import { formatEffortRange } from "@/lib/effort";
-import type { Id, TermActivityRevisionDto, UpsertTermActivityMilestoneRequest } from "@/lib/redesign-contract";
+import type { Id, TermActivityRevisionDto, TermCalendarExceptionDto, UpsertTermActivityMilestoneRequest } from "@/lib/redesign-contract";
+import { exceptionDates, exceptionScheduleProvenance } from "@/lib/term-calendar-exceptions";
 import { requestFromRevision } from "@/lib/term-activity-request";
 import { isValidTimeZone } from "@/lib/time-zone";
 
@@ -154,14 +155,16 @@ function describeChanges({ planned, delivered }: RevisionPair, topicLabels: Map<
   };
 }
 
-export default function TermPlanChanges({ changes, topicLabels, timeZoneFor }: {
+export default function TermPlanChanges({ changes, exceptions, calendarSlots, topicLabels, timeZoneFor }: {
   changes: RevisionPair[];
+  exceptions: TermCalendarExceptionDto[];
+  calendarSlots: { id: string; date: string }[];
   topicLabels: Map<Id, string>;
   timeZoneFor: (revision: TermActivityRevisionDto) => string;
 }) {
   const [showRemaining, setShowRemaining] = useState(false);
   const [openRecordId, setOpenRecordId] = useState<string | null>(null);
-  const firstRevealedRef = useRef<HTMLButtonElement>(null);
+  const firstRevealedRef = useRef<HTMLElement>(null);
   const moreButtonRef = useRef<HTMLButtonElement>(null);
   const openRecordRef = useRef<HTMLElement>(null);
   const recordTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -184,9 +187,18 @@ export default function TermPlanChanges({ changes, topicLabels, timeZoneFor }: {
     const zone = timeZoneFor(delivered);
     return { ...change, zone, recordId: `term-activity-revision-${delivered.id}`, ...describeChanges(change, topicLabels, zone, timeZoneFor(change.planned)) };
   });
-  const summaries = revisions.flatMap(({ recordId, descriptions }) =>
-    descriptions.map((text) => ({ recordId, text })),
-  );
+  const summaries: { key: string; recordId: string | null; text: string }[] = exceptions.flatMap((exception) => {
+    const schedule = exceptionScheduleProvenance(exception.provenance);
+    if (!schedule) return [];
+    const slotDate = calendarSlots.find(({ id }) => id === exception.calendarSlotId)?.date ?? null;
+    const { source, target } = exceptionDates(exception, slotDate, schedule.timeZone);
+    const date = source && target && source !== target ? `${source} → ${target}` : target ?? source;
+    const action = exception.action[0].toUpperCase() + exception.action.slice(1);
+    return [{ key: exception.id, recordId: null, text: `${action} · ${date ?? "No date"}` }];
+  });
+  for (const { recordId, descriptions } of revisions) {
+    descriptions.forEach((text, index) => summaries.push({ key: `${recordId}-${index}`, recordId, text }));
+  }
   const remainingCount = summaries.length - 3;
 
   return (
@@ -195,24 +207,28 @@ export default function TermPlanChanges({ changes, topicLabels, timeZoneFor }: {
       {summaries.length ? (
         <>
           <ul className="mt-2 space-y-2">
-            {(showRemaining ? summaries : summaries.slice(0, 3)).map(({ recordId, text }, index) => (
-              <li key={`${recordId}-${index}`}>
-                <button
-                  type="button"
-                  ref={index === 3 ? firstRevealedRef : undefined}
-                  aria-expanded={openRecordId === recordId}
-                  aria-controls={recordId}
-                  className="break-words text-left underline"
-                  onClick={(event) => {
-                    if (openRecordId === recordId) closeRecord(event.currentTarget);
-                    else {
-                      recordTriggerRef.current = event.currentTarget;
-                      setOpenRecordId(recordId);
-                    }
-                  }}
-                >
-                  {text}
-                </button>
+            {(showRemaining ? summaries : summaries.slice(0, 3)).map(({ key, recordId, text }, index) => (
+              <li key={key}>
+                {recordId ? (
+                  <button
+                    type="button"
+                    ref={index === 3 ? (element) => { firstRevealedRef.current = element; } : undefined}
+                    aria-expanded={openRecordId === recordId}
+                    aria-controls={recordId}
+                    className="break-words text-left underline"
+                    onClick={(event) => {
+                      if (openRecordId === recordId) closeRecord(event.currentTarget);
+                      else {
+                        recordTriggerRef.current = event.currentTarget;
+                        setOpenRecordId(recordId);
+                      }
+                    }}
+                  >
+                    {text}
+                  </button>
+                ) : (
+                  <span ref={index === 3 ? (element) => { firstRevealedRef.current = element; } : undefined} tabIndex={-1}>{text}</span>
+                )}
               </li>
             ))}
           </ul>
