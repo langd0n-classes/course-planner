@@ -68,6 +68,7 @@ jobs:
       - run: npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
       - run: npm run test:demo-db
       - run: npm run test:calendar-exception-db
+      - run: npm run test:institution-isolation-db
       - run: npm run test:term-start-db
       - run: npm run test:delivery-corrections-db
       - run: npm run test:term-preview-affects-db

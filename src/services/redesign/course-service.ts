@@ -1,4 +1,4 @@
-import { DomainInvariantError, InstitutionNameConflictError } from "./errors";
+import { DomainInvariantError } from "./errors";
 import type { RedesignDb, RedesignTx } from "./types";
 import type { AcademicCalendar, Course, CourseInstitution, Institution } from "@prisma/client";
 
@@ -131,19 +131,11 @@ export async function createInstitution(db: RedesignDb, input: CreateInstitution
   assertNonblank(input.name, "Institution name");
 
   return db.$transaction(async (tx) => {
-    const name = input.name.trim().replace(/\s+/g, " ");
-    // Serialize creation by normalized name, including differently cased requests.
-    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(lower(${name}), 0))`;
-    const existing = await tx.institution.findFirst({
-      // Prisma uses ILIKE for insensitive equality; escape its pattern characters.
-      where: { name: { equals: name.replace(/[\\%_]/g, "\\$&"), mode: "insensitive" } },
-      orderBy: { createdAt: "asc" },
-    });
-    if (existing?.archivedAt) throw new InstitutionNameConflictError();
-
-    const institution = existing ?? await tx.institution.create({
+    // Each call makes a new row. The creator is its only member; an existing
+    // Institution is never joined, whatever its name.
+    const institution = await tx.institution.create({
       data: {
-        name,
+        name: input.name.trim().replace(/\s+/g, " "),
         shortName: input.shortName ?? null,
         canonicalUri: input.canonicalUri ?? null,
       },
@@ -152,18 +144,16 @@ export async function createInstitution(db: RedesignDb, input: CreateInstitution
       where: { instructorId: input.instructorId, status: "active" },
     });
 
-    await tx.instructorInstitution.upsert({
-      where: { instructorId_institutionId: { instructorId: input.instructorId, institutionId: institution.id } },
-      create: {
+    await tx.instructorInstitution.create({
+      data: {
         instructorId: input.instructorId,
         institutionId: institution.id,
         status: "active",
         isDefault: existingMembershipCount === 0,
       },
-      update: { status: "active" },
     });
 
-    return { ...institution, created: !existing };
+    return { ...institution, created: true };
   });
 }
 

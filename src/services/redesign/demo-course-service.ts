@@ -424,7 +424,12 @@ export async function loadDemoCourse(
       // A repeat load adds the current and next Term when time has moved past
       // the Terms of the first load. It changes nothing else in the Course.
       const link = await tx.courseInstitution.findFirst({
-        where: { courseId: existing.id, institution: { name: institutionName } },
+        // Find the Institution by this Instructor's membership; another
+        // Instructor may now hold an Institution with the same name.
+        where: {
+          courseId: existing.id,
+          institution: { name: institutionName, instructors: { some: { instructorId, status: "active" } } },
+        },
         select: { institutionId: true },
       });
       if (!link) return { courseId: existing.id, created: false };

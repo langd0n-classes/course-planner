@@ -29,6 +29,7 @@
     "test:calendar-exception-db": "TERM_CALENDAR_EXCEPTION_DB_TEST=1 vitest run scripts/term-calendar-exception-db.test.ts",
     "test:delivery-corrections-db": "TERM_DELIVERY_CORRECTIONS_DB_TEST=1 vitest run scripts/term-delivery-corrections-db.test.ts",
     "test:term-preview-affects-db": "TERM_PREVIEW_AFFECTS_DB_TEST=1 vitest run scripts/term-preview-affects-db.test.ts",
+    "test:institution-isolation-db": "INSTITUTION_ISOLATION_DB_TEST=1 vitest run scripts/institution-isolation-db.test.ts",
     "test:term-start-db": "TERM_START_DB_TEST=1 vitest run scripts/term-start-db.test.ts",
     "test:swap-exception-db": "SWAP_EXCEPTION_DB_TEST=1 vitest run scripts/swap-exception-placement-db.test.ts"
   },

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
 import { displayInstitutionName } from "@/lib/display-institution-name";
 import type {
@@ -146,6 +146,7 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
     new Map<Id, ActivityTypeVersionDto[]>(),
   );
 
+  const createdInstitutionRef = useRef<{ id: Id; name: string; shortName: string | null } | null>(null);
   const [institutionForm, setInstitutionForm] = useState<InstitutionFormState>({ open: false });
   const [calendarForm, setCalendarForm] = useState<CalendarFormState>({ open: false });
   const [linkInstForm, setLinkInstForm] = useState<LinkInstitutionState>({ open: false });
@@ -330,12 +331,19 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
     if (!institutionForm.open) return;
     setInstitutionForm({ ...institutionForm, submitting: true, error: null });
     try {
-      const institution = await redesignApi.createInstitution({
-        name: institutionForm.name,
-        shortName: institutionForm.shortName || null,
-      });
+      const shortName = institutionForm.shortName || null;
+      // A retry after a failed link reuses the Institution the first attempt
+      // created, so each submission makes at most one row.
+      let institutionId = createdInstitutionRef.current?.id;
+      if (!institutionId || createdInstitutionRef.current?.name !== institutionForm.name
+        || createdInstitutionRef.current.shortName !== shortName) {
+        const institution = await redesignApi.createInstitution({ name: institutionForm.name, shortName });
+        institutionId = institution.id;
+        createdInstitutionRef.current = { id: institution.id, name: institutionForm.name, shortName };
+      }
       const currentIds = institutions.map((item) => item.id);
-      await redesignApi.replaceCourseInstitutions(courseId, [...currentIds, institution.id]);
+      await redesignApi.replaceCourseInstitutions(courseId, [...currentIds, institutionId]);
+      createdInstitutionRef.current = null;
       setInstitutionForm({ open: false });
       await loadWorkspace();
     } catch (err) {
