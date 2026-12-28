@@ -3,6 +3,7 @@
 import { useId } from "react";
 import type { Id } from "@/lib/redesign-contract";
 import ActionNotice from "./ActionNotice";
+import TermActivityLink from "./TermActivityLink";
 import type { TermOrderResult, UndatedTermOrderItem } from "@/lib/term-order-checks";
 
 export type TermOrderFindingsPanelProps = {
@@ -54,7 +55,7 @@ export default function TermOrderFindingsPanel({
                   id === null ? null : (
                     <span key={side}>
                       {side > 0 ? "; " : ""}
-                      {activityTitles?.[id]?.trim() || activityLabels[id] || id}
+                      <TermActivityLink termActivityId={id} title={activityTitles?.[id]?.trim() || activityLabels[id] || id} />
                       {finding.dates[side] ? (
                         <>
                           {" "}

@@ -1140,7 +1140,7 @@ export function toCourseEffortPartKindDto(row: Omit<CourseEffortPartKindDto, "cr
 }
 
 export function toMilestoneDatingPreviewDto(
-  result: Awaited<ReturnType<typeof import("@/services/redesign/milestone-dating-service").previewMilestoneDating>>,
+  result: Awaited<ReturnType<typeof import("@/services/redesign/milestone-dating-service").previewMilestoneDatingWithAffects>>,
 ): import("./redesign-contract").MilestoneDatingPreviewResponse {
   const item = (m: import("./redesign-contract").MilestoneDatingItemDto) => ({
     termActivityId: m.termActivityId, adoptedLabel: m.adoptedLabel,
@@ -1149,5 +1149,6 @@ export function toMilestoneDatingPreviewDto(
   });
   return { kind: "preview", previewToken: result.previewToken, alreadyDatedCount: result.alreadyDatedCount,
     dates: result.dates.map(m => ({ ...item(m), occursAt: m.occursAt.toISOString(), timeZone: m.timeZone })),
-    creates: result.creates.map(item), undated: result.undated.map(m => ({ ...item(m), reason: m.reason })) };
+    creates: result.creates.map(item), undated: result.undated.map(m => ({ ...item(m), reason: m.reason })),
+    affects: result.affects };
 }

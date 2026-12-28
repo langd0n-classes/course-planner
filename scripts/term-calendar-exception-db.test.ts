@@ -179,11 +179,24 @@ describe.skipIf(process.env.TERM_CALENDAR_EXCEPTION_DB_TEST !== "1")("Term calen
     const before = await schedule();
     const result = await previewChange(change);
     expect(result.affects.lostTopicActions).toEqual([{ topicId: topic.id, title: "Sampling", actions: ["introduced"] }]);
-    expect(result.affects.orderFindings).toMatchObject([{ kind: "never_introduced", topicId: topic.id }]);
+    expect(result.affects.orderFindings).toMatchObject([{
+      kind: "never_introduced", topicId: topic.id, topicTitle: "Sampling", activityTitles: ["affects-practice", null],
+    }]);
+    expect(result.affects.resolvedOrderFindings).toEqual([]);
     expect(result.affects.modules).toEqual([{ termLearningModuleId: termModule.id, title: "Foundations", meetingsBefore: 2, meetingsAfter: 1 }]);
     expect(await schedule()).toEqual(before);
     // The section informs; it does not block Apply.
     expect((await applyChange(change, result)).status).toBe(200);
+  });
+
+  it("lists the findings that removing a cancellation resolves (preview only, nothing written)", async () => {
+    const created = await db.termCalendarException.findFirstOrThrow({ where: { termId, targetDate: new Date("2020-02-18T00:00:00.000Z") } });
+    const change: TermCalendarExceptionChange = { operation: "delete", exceptionId: created.id };
+    const result = await previewChange(change);
+    expect(result.affects.orderFindings).toEqual([]);
+    expect(result.affects.resolvedOrderFindings).toMatchObject([{
+      kind: "never_introduced", topicTitle: "Sampling", activityTitles: ["affects-practice", null],
+    }]);
   });
 
   it("shows the teaching effect of a delivery correction from the same states", async () => {

@@ -26,6 +26,7 @@ const preview: MeetingPlacementPreviewResponse = {
     { termActivityId: "c", adoptedLabel: "Seminar", reason: "no_slot_left" },
   ],
   emptySlots: [{ calendarSlotId: "e", date: "2026-03-09" }],
+  affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
 };
 afterEach(() => setMockBackend(null));
 it("previews on open, shows pairings and gaps, then applies and refreshes", async () => {
@@ -123,4 +124,18 @@ it("shows preview errors and permits retry", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Preview again" }));
   await screen.findByText("No meetings ready to place.");
   expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+});
+const finding = {
+  kind: "assessed_before_introduced", topicId: "t", topicTitle: "Sampling", termActivityIds: ["exam", "intro"] as [string, string],
+  activityTitles: ["Exam", "Lecture"] as [string, string], dates: ["2026-03-02", "2026-03-06"] as [string, string],
+  sentence: "Sampling is assessed before it is introduced.",
+};
+it("shows the order findings the placement adds", async () => {
+  setMockBackend({ previewMeetingPlacement: async () => ({
+    ...preview, affects: { lostTopicActions: [], orderFindings: [finding], resolvedOrderFindings: [], modules: [] },
+  }) });
+  render(<PlaceMeetingsPanel termId="term" onApplied={vi.fn()} />);
+  const section = await screen.findByRole("region", { name: "Affects" });
+  expect(section).toHaveTextContent("Sampling is assessed before it is introduced.");
+  expect(section).toHaveTextContent("Topic: Sampling");
 });

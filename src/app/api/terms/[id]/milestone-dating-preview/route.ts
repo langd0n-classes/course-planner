@@ -14,7 +14,7 @@ import { milestoneDatingPreviewRequestSchema } from "@/lib/redesign-schemas";
 import {
   ConcurrencyConflictError,
   DomainInvariantError,
-  previewMilestoneDating,
+  previewMilestoneDatingWithAffects,
 } from "@/services/redesign";
 import type {
   MilestoneDatingPreviewRequest,
@@ -35,7 +35,7 @@ export async function POST(
   if (!parsed.success)
     return badRequest("Invalid request", parsed.error.flatten().fieldErrors);
   try {
-    const result = await previewMilestoneDating(prisma, {
+    const result = await previewMilestoneDatingWithAffects(prisma, {
       instructorId: instructor.id,
       termId: id,
       ...parsed.data,

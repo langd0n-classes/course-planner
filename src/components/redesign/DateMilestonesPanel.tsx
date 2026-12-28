@@ -11,6 +11,7 @@ import type {
 
 import ActionNotice from "./ActionNotice";
 import { formatCalendarDateTime } from "@/lib/calendar-date-format";
+import TermAffectsSection from "./TermAffectsSection";
 
 const reasons: Record<MilestoneDatingReason, string> = {
   invalid_time_zone: "The template has an invalid time zone.",
@@ -181,7 +182,7 @@ export default function DateMilestonesPanel({
           ) : null}
           {!preview.dates.length && !preview.creates.length ? (
             <p>No milestones ready to date or create.</p>
-          ) : null}
+          ) : <TermAffectsSection affects={preview.affects} />}
         </>
       ) : null}
       <button

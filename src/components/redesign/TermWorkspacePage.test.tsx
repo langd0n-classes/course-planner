@@ -146,7 +146,7 @@ function buildTermWorkspaceBackend() {
   ) => Promise<TermCalendarExceptionPreviewResponse>>(async () => ({
     previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
     classDays: [], meetings: [], deliveredMeetings: [], milestones: [],
-    affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+    affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
   }));
   const applyTermCalendarException = vi.fn(async (termId: string, input: TermCalendarExceptionApplyRequest) => {
     const { change } = input;
@@ -195,7 +195,7 @@ function buildTermWorkspaceBackend() {
   );
 
   const backend = {
-    previewMilestoneDating: vi.fn(async () => ({ kind: "preview" as const, previewToken: "empty", dates: [], creates: [], undated: [], alreadyDatedCount: 0 })),
+    previewMilestoneDating: vi.fn(async () => ({ kind: "preview" as const, previewToken: "empty", dates: [], creates: [], undated: [], alreadyDatedCount: 0, affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] } })),
     listTopicPrerequisites: vi.fn(async (): Promise<import("@/lib/redesign-contract").TopicPrerequisiteDto[]> => []),
     getTerm: vi.fn(async () => term),
     getCourse: vi.fn(async () => course),
@@ -484,7 +484,7 @@ describe("TermWorkspacePage", () => {
     const { backend, applyTermCalendarException } = buildTermWorkspaceBackend();
     backend.previewTermCalendarException.mockResolvedValueOnce({
       previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
-      classDays: [], meetings: [], milestones: [], affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+      classDays: [], meetings: [], milestones: [], affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
       deliveredMeetings: [{ label: "Lecture as taught", date: "2026-02-10", startsAt: null, endsAt: null }],
     });
     applyTermCalendarException
@@ -521,7 +521,7 @@ describe("TermWorkspacePage", () => {
       classDays: [], meetings: [], milestones: [], deliveredMeetings: [],
       affects: {
         lostTopicActions: [{ topicId: "t", title: "Sampling", actions: ["introduced"] }],
-        orderFindings: [], modules: [{ termLearningModuleId: "m", title: "Foundations", meetingsBefore: 3, meetingsAfter: 2 }],
+        orderFindings: [], resolvedOrderFindings: [], modules: [{ termLearningModuleId: "m", title: "Foundations", meetingsBefore: 3, meetingsAfter: 2 }],
       },
     });
     setMockBackend(backend);
@@ -630,7 +630,7 @@ const undatedRevision: TermActivityRevisionDto = { id: "revision", termActivityI
 it("opens placement from the undated-meeting notice and reloads after apply", async () => {
   const { backend } = buildTermWorkspaceBackend();
   backend.listTermActivitiesWithRevisions.mockResolvedValue({ termActivities: [undatedMeeting], revisionsByTermActivityId: { meeting: { planned: undatedRevision, delivered: null } } });
-  const previewMeetingPlacement = vi.fn(async () => ({ kind: "preview" as const, previewToken: "token", placements: [{ termActivityId: "meeting", adoptedLabel: "Lecture", expectedPlannedRevisionId: "revision", calendarSlotId: "slot", date: "2026-03-06", startsAt: "2026-03-06T14:00:00Z", endsAt: null, timeZone: "UTC" }], unplacedMeetings: [], emptySlots: [], alreadyDatedCount: 0, missingMeetingTime: false }));
+  const previewMeetingPlacement = vi.fn(async () => ({ kind: "preview" as const, previewToken: "token", placements: [{ termActivityId: "meeting", adoptedLabel: "Lecture", expectedPlannedRevisionId: "revision", calendarSlotId: "slot", date: "2026-03-06", startsAt: "2026-03-06T14:00:00Z", endsAt: null, timeZone: "UTC" }], unplacedMeetings: [], emptySlots: [], alreadyDatedCount: 0, missingMeetingTime: false, affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] } }));
   const applyMeetingPlacement = vi.fn(async () => { backend.listTermActivitiesWithRevisions.mockResolvedValue({ termActivities: [], revisionsByTermActivityId: {} }); return { kind: "applied" as const, placedCount: 1, storedMeetingPatternCount: 0 }; });
   setMockBackend({ ...backend, previewMeetingPlacement, applyMeetingPlacement });
   render(<TermWorkspacePage termId="term-1" />);
@@ -711,7 +711,7 @@ it("keeps the workspace and other checks when prerequisite loading fails", async
 it("offers milestone dating and reloads after apply", async () => {
   const { backend } = withDatedMeeting();
   const item = { termActivityId: "work", adoptedLabel: "Practice", milestoneId: null, sourceTemplateId: "t", label: "Due", linkedTermActivityId: "meeting", linkedMeetingLabel: "Lecture", occursAt: "2026-02-10T14:00:00Z", timeZone: "UTC" };
-  const preview = { kind: "preview" as const, previewToken: "token", dates: [item], creates: [item], undated: [], alreadyDatedCount: 0 };
+  const preview = { kind: "preview" as const, previewToken: "token", dates: [item], creates: [item], undated: [], alreadyDatedCount: 0, affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] } };
   const load = vi.fn(async () => preview);
   const apply = vi.fn(async () => { load.mockResolvedValue({ ...preview, dates: [], creates: [] }); return { kind: "applied" as const, datedCount: 1, createdCount: 0 }; });
   setMockBackend({ ...backend, previewMilestoneDating: load, applyMilestoneDating: apply }); render(<TermWorkspacePage termId="term-1" />);
@@ -774,7 +774,7 @@ describe("Edit calendar entry point", () => {
     const backend = await pinned();
     const previewTermCalendar = vi.fn(async () => ({
       kind: "preview" as const, affectedMeetingCount: 0, previewToken: "tok", expectedCurrentCalendarSlotCount: 18,
-      calendarSlotCandidates: [], conflicts: [], warnings: [], scheduleEffects: [],
+      calendarSlotCandidates: [], conflicts: [], warnings: [], scheduleEffects: [], affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
     }));
     const applyTermCalendar = vi.fn(async () => ({ kind: "applied" as const, calendarSlotCount: 20, warnings: [] }));
     setMockBackend({
@@ -881,7 +881,7 @@ describe("linked setup step", () => {
     const blocked = { termActivityId: "meeting", adoptedLabel: "Essay", linkedTermActivityId: null, linkedMeetingLabel: null, milestoneId: "due", sourceTemplateId: null, label: "Essay due", reason: "invalid_time_zone" as const };
     setMockBackend({
       ...backend,
-      previewMilestoneDating: async () => ({ kind: "preview" as const, previewToken: "token", dates: [], creates: [], undated: [blocked], alreadyDatedCount: 0 }),
+      previewMilestoneDating: async () => ({ kind: "preview" as const, previewToken: "token", dates: [], creates: [], undated: [blocked], alreadyDatedCount: 0, affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] } }),
     });
     render(<TermWorkspacePage termId="term-1" step="milestones" />);
     expect(await screen.findByText(/Essay due: The template has an invalid time zone/)).toBeVisible();

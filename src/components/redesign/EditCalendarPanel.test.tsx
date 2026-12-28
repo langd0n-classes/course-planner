@@ -23,6 +23,7 @@ const term: TermDto = {
 const preview = (overrides: Partial<TermCalendarPreviewResponse> = {}): TermCalendarPreviewResponse => ({
   kind: "preview", affectedMeetingCount: 0, previewToken: "token-1", expectedCurrentCalendarSlotCount: 20,
   calendarSlotCandidates: [], conflicts: [], warnings: [],
+  affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
   scheduleEffects: [{ date: "2027-02-16", label: "Monday schedule", actualWeekday: 2, effectiveWeekday: 1, meets: ["Lecture"], gained: ["Lecture"], skipped: ["Lab"], blockedBy: null }],
   ...overrides,
 });
@@ -91,6 +92,19 @@ describe("EditCalendarPanel", () => {
       ["p1"],
     ));
     expect(await screen.findByText(/Mon 09:00 \(America\/New_York\)/)).toBeInTheDocument();
+  });
+
+  it("shows what the change does to the Term's date order", async () => {
+    const { previewTermCalendar } = backend();
+    previewTermCalendar.mockResolvedValue(preview({ affects: { lostTopicActions: [], resolvedOrderFindings: [], modules: [], orderFindings: [{
+      kind: "assessed_before_introduced", topicId: "t", topicTitle: "Sampling", termActivityIds: ["exam", "intro"], activityTitles: ["Exam", "Lecture"],
+      dates: ["2027-02-15", "2027-02-22"], sentence: "Sampling is assessed before it is introduced.",
+    }] } }));
+    await open();
+    fireEvent.click(screen.getByLabelText("Lecture Wed"));
+    fireEvent.click(previewButton());
+    const result = await screen.findByRole("region", { name: "Calendar change preview" });
+    expect(within(within(result).getByRole("region", { name: "Affects" })).getByText("Sampling is assessed before it is introduced.")).toBeInTheDocument();
   });
 
   it("previews only the edited pattern, shows swap effects, then applies the previewed patterns and refreshes", async () => {

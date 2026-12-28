@@ -157,3 +157,30 @@ it("applies a manually dated milestone after confirming its past time", async ()
     milestones: [expect.objectContaining({ occursAt: "2026-11-01T14:00:00.000Z" })],
   })));
 });
+
+it("shows what a date change adds and removes, and keeps Apply available", async () => {
+  const revision = createTermActivityRevision({ title: "Lab", detail: createMeetingRevisionDetail() });
+  const activity = createTermActivity({ id: "lab" });
+  const finding = (sentence: string) => ({
+    kind: "practiced_before_introduced", topicId: "t", topicTitle: "Sampling",
+    termActivityIds: ["lab", "lecture"] as [string, string], activityTitles: ["Lab", "Lecture 3"] as [string, string],
+    dates: ["2026-02-01", "2026-02-05"] as [string, string], sentence,
+  });
+  vi.spyOn(redesignApi, "previewTermActivityRevision").mockResolvedValue({
+    kind: "preview", proposedRevision: revision, previewToken: "token", expectedCurrentRevisionId: revision.id,
+    impact: { issues: [], topicActionDuplicates: [], calendarConflicts: [] },
+    affects: {
+      lostTopicActions: [], modules: [], orderFindings: [finding("Sampling is practiced before it is introduced.")],
+      resolvedOrderFindings: [finding("Sampling is assessed before it is introduced.")],
+    },
+  });
+  render(<TargetedScheduleForm candidates={[{ activity, revision }]} mode="meeting" timeZone="America/New_York"
+    todayInTermZone="2026-02-03" onApplied={async () => {}} />);
+  fireEvent.change(screen.getByLabelText(/Starts at/), { target: { value: "2026-02-04T10:00" } });
+  fireEvent.click(screen.getByRole("button", { name: "Preview date" }));
+  const section = await screen.findByRole("region", { name: "Affects" });
+  expect(section).toHaveTextContent("Sampling is practiced before it is introduced.");
+  expect(section).toHaveTextContent("No longer reported");
+  expect(section).toHaveTextContent("Sampling is assessed before it is introduced.");
+  expect(screen.getByRole("button", { name: "Apply date" })).toBeEnabled();
+});

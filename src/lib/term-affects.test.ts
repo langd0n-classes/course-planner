@@ -5,7 +5,7 @@ import {
 } from "./redesign-fixtures";
 import { buildTermWorkspaceModel } from "./term-calendar";
 import type { TermActivityDto } from "./redesign-contract";
-import { computeTermAffects, noTermAffects } from "./term-affects";
+import { computeTermAffects, describeOrderFinding, hasTermAffects, noTermAffects } from "./term-affects";
 
 const topic = (id: string, topicId: string, title: string) => ({
   id, topicId, title, revision: 1, description: null, category: null, changeSummary: null, publishedAt: null,
@@ -147,4 +147,33 @@ it("lists a new deadline warning even when another deadline on the same coursewo
     context: { ...context, termActivities: before.activities, topicVersions: [] }, before, after,
   });
   expect(result.orderFindings).toMatchObject([{ kind: "due_before_linked_meeting", milestoneId: "d2" }]);
+});
+
+it("lists the order findings the change removes, with the Topic and Activity names", () => {
+  const result = computeTermAffects({ context, before: state([cancelIntro]), after: state() });
+  expect(result.orderFindings).toEqual([]);
+  expect(result.resolvedOrderFindings).toMatchObject([{
+    kind: "never_introduced", topicId: "sampling", topicTitle: "Sampling",
+    termActivityIds: ["practice", null], activityTitles: ["practice", null],
+  }]);
+});
+
+it("names the Topic and both Activities of an added finding", () => {
+  const { orderFindings, resolvedOrderFindings } = computeTermAffects({ context, before: state(), after: state([cancelIntro]) });
+  expect(resolvedOrderFindings).toEqual([]);
+  expect(orderFindings[0]).toMatchObject({ topicTitle: "Sampling", activityTitles: ["practice", null] });
+});
+
+it("counts removed findings as an effect, so the section is not empty", () => {
+  expect(hasTermAffects({ ...noTermAffects(), resolvedOrderFindings: [{
+    kind: "never_introduced", topicId: "t", topicTitle: "T", termActivityIds: ["a", null], activityTitles: ["A", null],
+    dates: ["2026-02-01", null], sentence: "x",
+  }] })).toBe(true);
+});
+
+it("names an Activity without a title as 'an Activity', never by its ID", () => {
+  const finding = describeOrderFinding({
+    kind: "assessed_before_introduced", topicId: "sampling", termActivityIds: ["row-1", "row-2"], dates: ["2026-02-01", "2026-02-02"], sentence: "x",
+  } as never, new Map(), new Map());
+  expect(finding.activityTitles).toEqual(["an Activity", "an Activity"]);
 });

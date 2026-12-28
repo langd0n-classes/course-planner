@@ -6,6 +6,7 @@ import { redesignApi } from "@/lib/redesign-api-client";
 import type { CalendarSlotDto, TermActivityDto, TermActivityRevisionDto, TermActivityRevisionPreviewRequest, TermActivityRevisionPreviewResponse, MilestoneRole } from "@/lib/redesign-contract";
 import type { CalendarGap } from "@/lib/term-calendar";
 import { requestFromRevision } from "@/lib/term-activity-request";
+import TermAffectsSection from "./TermAffectsSection";
 import { instantToZonedInput, readZonedInput, zonedInputToInstant } from "@/lib/zoned-time";
 
 const ROLE_LABELS: Record<MilestoneRole, string> = {
@@ -213,6 +214,7 @@ export default function TargetedScheduleForm({ candidates, gap, mode, initialMil
           ) : preview.instant ? <p>{formatCalendarDateTime(preview.instant, timeZone)}</p> : null}
           {preview.result.impact.issues.map(({ message }, index) => <p key={index}>{message}</p>)}
           {preview.result.impact.calendarConflicts.map(({ message }, index) => <p key={index}>{message}</p>)}
+          {preview.result.affects ? <TermAffectsSection affects={preview.result.affects} /> : null}
           {isPast ? <>
             <p>{meeting ? "This date is in the past. Applying records it as scheduled on that date." : "This change affects a milestone time in the past."}</p>
             <label className="flex min-h-6 items-center gap-2">

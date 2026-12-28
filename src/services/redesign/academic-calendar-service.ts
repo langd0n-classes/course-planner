@@ -24,6 +24,7 @@ import {
   type CalendarSlotCandidate,
   type SwapScheduleEffect,
 } from "./calendar-day-map";
+import { changedStateAffects } from "./term-affects-service";
 import type { RedesignDb, RedesignTx } from "./types";
 
 type AcademicCalendarVersionEventInput = {
@@ -87,6 +88,9 @@ type PreviewResult = {
   conflicts: CalendarConflict[];
   warnings: string[];
   scheduleEffects: SwapScheduleEffect[];
+  /** The patterns the Term will have, for the preview's Affects. Not part of the token. */
+  resultingPatterns?: ReturnType<typeof normalizeMeetingPatterns>;
+  term?: Awaited<ReturnType<typeof getOwnedTermForInstructor>>;
 };
 
 function normalizeMeetingPatterns(patterns: UpsertTermMeetingPatternInput[]) {
@@ -480,6 +484,8 @@ async function computeTermCalendarPreview(tx: RedesignTx, input: PreviewTermCale
     conflicts: sortedConflicts,
     warnings: sortedWarnings,
     scheduleEffects,
+    resultingPatterns: normalizedPatterns,
+    term,
   };
 }
 
@@ -615,7 +621,53 @@ export async function previewTermCalendar(
   db: RedesignDb,
   input: PreviewTermCalendarInput,
 ) {
-  return db.$transaction((tx) => computeTermCalendarPreview(tx, input));
+  return db.$transaction(async (tx) => {
+    const { resultingPatterns, term, ...preview } = await computeTermCalendarPreview(tx, input);
+    void resultingPatterns; void term;
+    return preview;
+  });
+}
+
+/** The preview with what the new patterns and dates do to the Term's date order, for the Term workspace. */
+export async function previewTermCalendarWithAffects(
+  db: RedesignDb,
+  input: PreviewTermCalendarInput,
+) {
+  return db.$transaction(async (tx) => {
+    const { resultingPatterns, term, ...preview } = await computeTermCalendarPreview(tx, input);
+    // The new patterns and slots change which days meetings fall on: show the order findings that adds or removes.
+    const typeIds = new Map<string, string>((await tx.activityTypeVersion.findMany({
+      where: { id: { in: [...new Set(resultingPatterns!.map((pattern) => pattern.activityTypeVersionId))] } },
+      select: { id: true, activityTypeId: true }, orderBy: { id: "asc" },
+    })).map((row: { id: string; activityTypeId: string }) => [row.id, row.activityTypeId]));
+    const affects = await changedStateAffects(tx, term!, new Date(), (state) => {
+      const slotByDate = new Map(state.calendarSlots.map((slot) => [slot.date, slot]));
+      const patterns = resultingPatterns!.map((pattern, index) => ({
+        id: `proposed:${index}`, termId: term!.id, activityTypeVersionId: pattern.activityTypeVersionId,
+        activityTypeId: typeIds.get(pattern.activityTypeVersionId) ?? null, label: pattern.label ?? null,
+        daysOfWeek: pattern.daysOfWeek, startTimeLocal: pattern.startTimeLocal, endTimeLocal: pattern.endTimeLocal ?? null,
+        timeZone: pattern.timeZone, startsOn: pattern.startsOn, endsOn: pattern.endsOn,
+      }));
+      return {
+        ...state,
+        timeZone: [...patterns].sort((a, b) => a.startsOn.localeCompare(b.startsOn) || a.id.localeCompare(b.id))[0]?.timeZone ?? state.timeZone,
+        meetingPatterns: patterns,
+        // A kept date keeps its slot (and so its meetings); a new date gets a placeholder slot.
+        calendarSlots: preview.calendarSlotCandidates.map((candidate) => {
+          const kept = slotByDate.get(candidate.date);
+          return {
+            id: kept?.id ?? `proposed:${candidate.date}`, termId: term!.id,
+            academicCalendarEventId: candidate.academicCalendarEventId, date: candidate.date,
+            effectiveWeekday: kept?.effectiveWeekday, teachingDaySwap: kept?.teachingDaySwap ?? null,
+            slotType: candidate.slotType, label: candidate.label, source: candidate.source,
+            instructionalCapacity: candidate.instructionalCapacity, capacitySource: candidate.capacitySource,
+            capacityReason: candidate.capacityReason,
+          };
+        }),
+      };
+    });
+    return { ...preview, affects };
+  });
 }
 
 export async function applyTermCalendar(

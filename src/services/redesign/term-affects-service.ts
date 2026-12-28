@@ -189,3 +189,30 @@ export async function confirmAsPlannedAffects(
   const context = await loadTermAffectsContext(tx, term, input.termActivities, input.revisionsByTermActivityId, timeZone);
   return computeTermAffects({ context, before: stateOf(input), after: stateOf(next) });
 }
+
+/**
+ * Affects of a change that rewrites planned data in bulk (placement, milestone dating, the calendar
+ * editor). `change` returns the Term's calendar input as it will stand once the change is applied.
+ */
+export async function changedStateAffects(
+  tx: RedesignTx, term: TermRow, now: Date,
+  change: (input: TermCalendarInput) => TermCalendarInput | Promise<TermCalendarInput>,
+): Promise<TermAffectsDto> {
+  const { input, timeZone } = await loadTermCalendarState(tx, term, now);
+  const next = await change(input);
+  const context = await loadTermAffectsContext(tx, term, input.termActivities, input.revisionsByTermActivityId, timeZone);
+  return computeTermAffects({ context, before: stateOf(input), after: stateOf(next) });
+}
+
+/** The same input with these planned revisions in place of the Activities' current ones. */
+export function withPlannedRevisions(
+  input: TermCalendarInput, changes: ReadonlyMap<Id, (current: TermActivityRevisionDto) => TermActivityRevisionDto>,
+): TermCalendarInput {
+  return {
+    ...input,
+    revisionsByTermActivityId: Object.fromEntries(Object.entries(input.revisionsByTermActivityId).map(([id, pair]) => {
+      const edit = changes.get(id);
+      return [id, edit && pair.planned ? { ...pair, planned: edit(pair.planned) } : pair];
+    })),
+  };
+}

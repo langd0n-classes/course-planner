@@ -319,7 +319,7 @@ describe("TermCalendar", () => {
   it("holds Apply on a past meeting change until it is confirmed, and shows what the change affects", async () => {
     const preview = vi.fn(async () => ({
       previewToken: "tok", expectedCurrentRevisionId: null, requiresPastConfirmation: true, impact: { issues: [], topicActionDuplicates: [] },
-      affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+      affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
     }));
     const apply = vi.fn(async () => ({}));
     setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []), previewTermActivityRevision: preview as never, applyTermActivityRevision: apply as never });

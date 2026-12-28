@@ -36,6 +36,7 @@ import { checkTermOrder } from "@/lib/term-order-checks";
 import { workspaceTermZone } from "@/lib/term-zone";
 import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
 import TermAffectsSection from "./TermAffectsSection";
+import { TermActivityLinkProvider } from "./TermActivityLink";
 import DateMilestonesPanel from "./DateMilestonesPanel";
 import PlaceMeetingsPanel from "./PlaceMeetingsPanel";
 import EditCalendarPanel from "./EditCalendarPanel";
@@ -737,6 +738,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
     !moduleWorkspaces.some(({ termLearningModule }) => termLearningModule.deliveredLearningModuleVersionId);
 
   return (
+    <TermActivityLinkProvider open={(id, trigger) => moduleCalendarRef.current?.openItem(id, trigger)}>
     <div className="space-y-8">
       <p role="status" aria-label="Milestone dating result" aria-live="polite" tabIndex={-1} ref={datingStatusRef}>{datingAnnouncement}</p>
       <TermCalendar
@@ -1285,5 +1287,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
         </section>
       </section>
     </div>
+    </TermActivityLinkProvider>
   );
 }

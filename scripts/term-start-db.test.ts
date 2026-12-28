@@ -174,6 +174,7 @@ describe.skipIf(process.env.TERM_START_DB_TEST !== "1")("Term starting plans in 
   it("applies Topic actions consistent with the carried module and leaves the source intact", async () => {
     const before = await sourceSnapshot();
     const { startingPlan } = await previewTermCreation(db, input);
+    expect(startingPlan?.orderFindings).toEqual([]);
     const dropped = startingPlan?.activities[0].droppedTopicActions;
     expect(dropped).toHaveLength(2);
     expect(dropped).toEqual(expect.arrayContaining([
@@ -192,6 +193,44 @@ describe.skipIf(process.env.TERM_START_DB_TEST !== "1")("Term starting plans in 
     ]);
     expect(target.activities[0].deliveredRevisionId).toBeNull();
     expect(await sourceSnapshot()).toEqual(before);
+  });
+
+  it("names a Topic in the plan's order findings by its current title, not the source version's", async () => {
+    const calendar = await db.academicCalendar.findUniqueOrThrow({ where: { id: input.academicCalendarId } });
+    const course = await createCourse(db, {
+      instructorId: input.instructorId, title: "Current titles", number: "103", institutionIds: [calendar.institutionId],
+    });
+    const term = await db.term.create({ data: {
+      courseId: course.id, institutionId: calendar.institutionId, academicCalendarId: calendar.id, code: "TITLES", name: "TITLES",
+      startDate: new Date("2025-09-01"), endDate: new Date("2025-09-30"),
+    } });
+    const topic = await db.topic.create({ data: { courseId: course.id, stableCode: "solo" } });
+    const old = await db.topicVersion.create({ data: { topicId: topic.id, revision: 1, title: "Old title", createdByInstructorId: input.instructorId } });
+    const current = await db.topicVersion.create({ data: { topicId: topic.id, revision: 2, title: "Current title", createdByInstructorId: input.instructorId } });
+    await db.topic.update({ where: { id: topic.id }, data: { currentVersionId: current.id } });
+    const learningModule = await db.learningModule.create({ data: { courseId: course.id, stableCode: "solo-module" } });
+    const moduleVersion = await db.learningModuleVersion.create({ data: {
+      learningModuleId: learningModule.id, revision: 1, title: "Solo module", createdByInstructorId: input.instructorId,
+      topics: { create: { sequence: 1, topicVersionId: current.id } },
+    } });
+    const offering = await db.termLearningModule.create({ data: {
+      termId: term.id, courseId: course.id, learningModuleId: learningModule.id, sequence: 1, learningModuleVersionId: moduleVersion.id,
+    } });
+    const type = await db.activityType.create({ data: { instructorId: input.instructorId, behaviorFamily: "meeting" } });
+    const typeVersion = await db.activityTypeVersion.create({ data: { activityTypeId: type.id, revision: 1, label: "Lecture", createdByInstructorId: input.instructorId } });
+    const activity = await db.activity.create({ data: { courseId: course.id, stableCode: "solo-lecture" } });
+    // Practiced and never introduced: the plan reports it, and the source version still says "Old title".
+    const version = await db.activityVersion.create({ data: {
+      activityId: activity.id, revision: 1, title: "Lecture", activityTypeVersionId: typeVersion.id, createdByInstructorId: input.instructorId,
+      meetingDetail: { create: {} }, topicActions: { create: { topicVersionId: old.id, action: "practiced" } },
+    } });
+    await db.termActivity.create({ data: {
+      termId: term.id, courseId: course.id, activityId: activity.id, plannedActivityVersionId: version.id,
+      activityTypeVersionId: typeVersion.id, adoptedLabel: version.title, ordinal: 1, termLearningModuleId: offering.id,
+    } });
+    const { startingPlan } = await previewTermCreation(db, { ...input, courseId: course.id, code: "TITLES-NEXT", startFrom: { kind: "earlier", sourceTermId: term.id } });
+    expect(startingPlan?.orderFindings).toMatchObject([{ kind: "never_introduced", topicTitle: "Current title" }]);
+    expect(startingPlan?.orderFindings[0].sentence).toContain("Current title");
   });
 
   it("rejects deletion of an active Term", async () => {
