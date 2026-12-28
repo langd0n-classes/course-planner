@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { setMockBackend } from "@/lib/redesign-api-client";
+import { redesignApi, setMockBackend } from "@/lib/redesign-api-client";
+import { createCourseworkActivityVersion } from "@/lib/redesign-fixtures";
 import type { ActivityVersionDto, CourseActivityBoardResponse, TopicDto } from "@/lib/redesign-contract";
 import ActivityBoard from "./ActivityBoard";
 
-afterEach(() => setMockBackend(null));
+afterEach(() => { setMockBackend(null); vi.restoreAllMocks(); });
 
 const mkVersion = (id: string, title: string): ActivityVersionDto => ({ id: `av-${id}`, activityId: `a-${id}`, revision: 1, title, summary: null, activityTypeVersionId: "type-1", changeSummary: null, publishedAt: null, detail: { behaviorFamily: "meeting", defaultDurationMinutes: null, modality: null, preparationNotes: null, authoringNotes: null }, milestoneTemplates: [] });
 const mkActivity = (id: string) => ({ id: `a-${id}`, courseId: "course-1", stableCode: id.toUpperCase(), currentVersionId: `av-${id}`, archivedAt: null });
@@ -144,5 +145,27 @@ describe("Course flow ordering and placement (#166 review)", () => {
       "Foundations: Join quiz (A)", "Advanced: Join lecture (I)", "Capstone: Join quiz (A)",
     ]);
     expect(repeated).toHaveTextContent("Join quiz (Foundations) before it is introduced");
+  });
+
+  it("passes the saved version's Activity to the next move", async () => {
+    const onMove = vi.fn(async (..._args: unknown[]) => {});
+    const coursework = createCourseworkActivityVersion();
+    vi.spyOn(redesignApi, "createActivityVersion").mockResolvedValue({ ...mkVersion("quiz", "Join quiz"), detail: coursework.detail, id: "av-quiz-2", revision: 2 });
+    const quiz = { ...mkVersion("quiz", "Join quiz"), detail: coursework.detail };
+    renderBoard({ onMove }, { ...board, activities: board.activities.map((entry) => entry.activity.id === "a-quiz" ? { ...entry, currentVersion: quiz } : entry) });
+    fireEvent.click(await screen.findByRole("button", { name: /Join quiz/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Save effort draft|Publish effort/ }));
+    await screen.findByText("Effort saved in a new Activity version.");
+    fireEvent.change(screen.getByLabelText("Move Join quiz to"), { target: { value: "lm-two" } });
+    await waitFor(() => expect(onMove).toHaveBeenCalled());
+    expect(onMove.mock.calls[0]![2]).toMatchObject({ "av-quiz-2": "a-quiz" });
+  });
+
+  it("renders one flow row per Module when the same quiz is in two Modules", async () => {
+    const again = [module("one", "Foundations", 1, ["quiz"]), module("two", "Advanced", 2, ["lecture"]), module("three", "Capstone", 3, ["quiz"])];
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    renderBoard({}, { ...board, activities: board.activities.slice(0, 2) }, again);
+    await screen.findByRole("listitem", { name: "Joins" });
+    expect(error.mock.calls.flat().join(" ")).not.toContain("same key");
   });
 });
