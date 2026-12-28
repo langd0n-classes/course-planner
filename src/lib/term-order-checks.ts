@@ -1,5 +1,5 @@
 import { termActivityDates } from "./term-coverage";
-import { coveredActions } from "./topic-action-delivery";
+import { isNotCovered } from "./topic-action-delivery";
 import { effectiveRevision, localDate } from "./term-revision-rules";
 import { isTermMeetingCancelled } from "./term-calendar-exceptions";
 import type {
@@ -25,7 +25,9 @@ export type TermOrderFindingKind =
   | "practiced_before_introduced"
   | "never_introduced"
   | "prerequisite_after_dependent"
-  | "due_before_linked_meeting";
+  | "due_before_linked_meeting"
+  /** #98: an Assessed action whose introduction was recorded as not covered, or never delivered. */
+  | "assessed_after_uncovered_introduction";
 export type TermOrderFinding = {
   kind: TermOrderFindingKind;
   /** Null for a linked milestone check, which need not involve a Topic. */
@@ -63,7 +65,7 @@ export type CheckTermOrderArgs = Pick<
    */
   timeZone?: string | null;
 };
-type Occurrence = { id: Id; date: string | null };
+type Occurrence = { id: Id; date: string | null; delivered?: boolean };
 
 const compare = (a: string | null, b: string | null): number =>
   a === b ? 0 : a === null ? -1 : b === null ? 1 : a < b ? -1 : 1;
@@ -111,6 +113,9 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
   });
   const meetings = new Map<Id, Occurrence>();
   const topics = new Map<Id, Map<string, Occurrence[]>>();
+  // Introduced actions that a delivered revision records as not taught (#164). They count for
+  // nothing elsewhere; here they explain why a later assessment has no introduction.
+  const uncoveredIntros = new Map<Id, Occurrence[]>();
   for (const { activity, revision } of effective) {
     const points = (revision?.milestones ?? []).map((milestone, index) => ({
       role: milestone.role,
@@ -130,8 +135,15 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
     for (const [index, milestone] of (revision?.milestones ?? []).entries()) {
       if (!points[index].date) items.push({ termActivityId: activity.id, milestoneId: milestone.id });
     }
-    for (const action of coveredActions(revision?.topicActions ?? [])) {
+    const delivered = Boolean(args.revisionsByTermActivityId[activity.id]?.delivered);
+    for (const action of revision?.topicActions ?? []) {
       const topicId = topicIds.get(action.topicVersionId);
+      if (isNotCovered(action)) {
+        if (topicId && action.action === "introduced" && dates.introduced) {
+          uncoveredIntros.set(topicId, [...(uncoveredIntros.get(topicId) ?? []), { id: activity.id, date: dates.introduced, delivered }]);
+        }
+        continue;
+      }
       // A version without its identity mapping cannot safely be compared as a stable Topic.
       if (!topicId) {
         unmappedActionCount++;
@@ -140,7 +152,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
       const actions = topics.get(topicId) ?? new Map<string, Occurrence[]>();
       actions.set(action.action, [
         ...(actions.get(action.action) ?? []),
-        { id: activity.id, date: dates[action.action] },
+        { id: activity.id, date: dates[action.action], delivered },
       ]);
       topics.set(topicId, actions);
     }
@@ -208,6 +220,25 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
           intro,
           `${name(topicId)} is ${action} before it is introduced.`,
         );
+    }
+  }
+  // #98: use delivered coverage to flag an assessment of a Topic that was recorded as uncovered.
+  for (const [topicId, actions] of topics) {
+    if (hasUndatedIntro(topicId)) continue;
+    const introductions = (actions.get("introduced") ?? []).filter((o) => o.date);
+    const uncovered = (uncoveredIntros.get(topicId) ?? []).sort(byOccurrence);
+    for (const assessed of (actions.get("assessed") ?? []).filter((o) => o.date).sort(byOccurrence)) {
+      // A delivered assessment needs a delivered introduction; a planned one accepts a planned introduction.
+      const introduced = introductions.some((o) => o.date! <= assessed.date! && (!assessed.delivered || o.delivered));
+      const lost = uncovered.find((o) => o.date! <= assessed.date!) ?? null;
+      if (introduced || (!lost && !assessed.delivered)) continue;
+      add(
+        "assessed_after_uncovered_introduction", topicId, assessed, lost,
+        lost
+          ? `${name(topicId)} is assessed, but its introduction was recorded as not covered.`
+          : `${name(topicId)} was assessed, but no delivered meeting introduced it first.`,
+      );
+      break;
     }
   }
   for (const pair of args.prerequisites) {

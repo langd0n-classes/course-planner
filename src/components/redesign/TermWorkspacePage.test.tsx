@@ -146,7 +146,7 @@ function buildTermWorkspaceBackend() {
   ) => Promise<TermCalendarExceptionPreviewResponse>>(async () => ({
     previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
     classDays: [], meetings: [], deliveredMeetings: [], milestones: [],
-    affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+    affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
   }));
   const applyTermCalendarException = vi.fn(async (termId: string, input: TermCalendarExceptionApplyRequest) => {
     const { change } = input;
@@ -484,7 +484,7 @@ describe("TermWorkspacePage", () => {
     const { backend, applyTermCalendarException } = buildTermWorkspaceBackend();
     backend.previewTermCalendarException.mockResolvedValueOnce({
       previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
-      classDays: [], meetings: [], milestones: [], affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+      classDays: [], meetings: [], milestones: [], affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
       deliveredMeetings: [{ label: "Lecture as taught", date: "2026-02-10", startsAt: null, endsAt: null }],
     });
     applyTermCalendarException
@@ -521,7 +521,7 @@ describe("TermWorkspacePage", () => {
       classDays: [], meetings: [], milestones: [], deliveredMeetings: [],
       affects: {
         lostTopicActions: [{ topicId: "t", title: "Sampling", actions: ["introduced"] }],
-        orderFindings: [], modules: [{ termLearningModuleId: "m", title: "Foundations", meetingsBefore: 3, meetingsAfter: 2 }],
+        orderFindings: [], resolvedOrderFindings: [], modules: [{ termLearningModuleId: "m", title: "Foundations", meetingsBefore: 3, meetingsAfter: 2 }],
       },
     });
     setMockBackend(backend);

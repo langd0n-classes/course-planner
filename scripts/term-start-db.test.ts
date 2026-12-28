@@ -174,6 +174,7 @@ describe.skipIf(process.env.TERM_START_DB_TEST !== "1")("Term starting plans in 
   it("applies Topic actions consistent with the carried module and leaves the source intact", async () => {
     const before = await sourceSnapshot();
     const { startingPlan } = await previewTermCreation(db, input);
+    expect(startingPlan?.orderFindings).toEqual([]);
     const dropped = startingPlan?.activities[0].droppedTopicActions;
     expect(dropped).toHaveLength(2);
     expect(dropped).toEqual(expect.arrayContaining([

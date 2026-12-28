@@ -1,11 +1,11 @@
 import type {
-  CalendarSlotDto, CoverageLevel, Id, TermActivityDto, TermActivityRevisionDto, TermAffectsDto, TopicPrerequisiteDto,
+  CalendarSlotDto, CoverageLevel, Id, TermActivityDto, TermActivityRevisionDto, TermAffectsDto, TermAffectsOrderFindingDto, TopicPrerequisiteDto,
   TopicVersionDto,
 } from "./redesign-contract";
 import type { TermCalendarModel } from "./term-calendar";
 import { buildTermCoverage, contributesTermCoverage, calendarActivityDates, moduleActivityDate } from "./term-coverage";
 import { buildTermModuleDates, type ModuleDates } from "./term-module-dates";
-import { checkTermOrder } from "./term-order-checks";
+import { checkTermOrder, type TermOrderFinding } from "./term-order-checks";
 import { effectiveRevision } from "./term-revision-rules";
 
 type RevisionPair = { planned: TermActivityRevisionDto | null; delivered: TermActivityRevisionDto | null };
@@ -30,11 +30,11 @@ export type TermAffectsContext = {
 const LEVELS: CoverageLevel[] = ["introduced", "practiced", "assessed"];
 
 export function noTermAffects(): TermAffectsDto {
-  return { lostTopicActions: [], orderFindings: [], modules: [] };
+  return { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] };
 }
 
 export function hasTermAffects(affects: TermAffectsDto) {
-  return affects.lostTopicActions.length + affects.orderFindings.length + affects.modules.length > 0;
+  return affects.lostTopicActions.length + affects.orderFindings.length + affects.resolvedOrderFindings.length + affects.modules.length > 0;
 }
 
 function analyze(context: TermAffectsContext, state: TermAffectsState) {
@@ -58,7 +58,24 @@ function analyze(context: TermAffectsContext, state: TermAffectsState) {
     const live = Boolean(revision && contributesTermCoverage(activity, revision, calendar.meetingsByActivityId.get(activity.id)?.state));
     return [activity.id, `${live}|${moduleActivityDate(dates.get(activity.id), revision) ?? ""}|${revision?.id ?? ""}`] as const;
   }));
-  return { coverage, modules, order, placement };
+  // Names for the findings: an Activity by its effective revision title, else its adopted label.
+  const activityTitles = new Map(termActivities.map((activity) => [
+    activity.id, effectiveRevision(revisions[activity.id])?.title.trim() || activity.adoptedLabel,
+  ]));
+  return { coverage, modules, order, placement, activityTitles };
+}
+
+/** A finding with the Topic's title and each Activity's name, for a preview to show. */
+export function describeOrderFinding(
+  { kind, topicId, termActivityIds, milestoneId, dates, sentence }: TermOrderFinding,
+  topicTitles: ReadonlyMap<Id, string>, activityTitles: ReadonlyMap<Id, string>,
+): TermAffectsOrderFindingDto {
+  return {
+    kind, topicId, topicTitle: topicId ? topicTitles.get(topicId) ?? null : null, termActivityIds,
+    activityTitles: [activityTitles.get(termActivityIds[0]) ?? termActivityIds[0],
+      termActivityIds[1] ? activityTitles.get(termActivityIds[1]) ?? termActivityIds[1] : null],
+    ...(milestoneId ? { milestoneId } : {}), dates, sentence,
+  };
 }
 
 const findingKey = (finding: { kind: string; topicId: Id | null; termActivityIds: [Id, Id | null]; milestoneId?: Id }) =>
@@ -85,12 +102,16 @@ export function computeTermAffects(args: {
     return lost.length ? [{ topicId: topic.id, title: topic.title, actions: lost }] : [];
   }).sort((a, b) => a.title.localeCompare(b.title) || a.topicId.localeCompare(b.topicId));
 
+  const topicTitles = new Map(context.topicVersions.map(({ topicId, title }) => [topicId, title]));
+  const describe = (titles: ReadonlyMap<Id, string>) => (finding: TermOrderFinding) =>
+    describeOrderFinding(finding, topicTitles, titles);
   const known = new Set(before.order.findings.map(findingKey));
-  const orderFindings = after.order.findings.filter((finding) => !known.has(findingKey(finding))).map(
-    ({ kind, topicId, termActivityIds, milestoneId, dates, sentence }) => ({
-      kind, topicId, termActivityIds, ...(milestoneId ? { milestoneId } : {}), dates, sentence,
-    }),
-  );
+  const orderFindings = after.order.findings.filter((finding) => !known.has(findingKey(finding)))
+    .map(describe(after.activityTitles));
+  // A finding the change removes is present now and absent after it, matched the same way.
+  const remaining = new Set(after.order.findings.map(findingKey));
+  const resolvedOrderFindings = before.order.findings.filter((finding) => !remaining.has(findingKey(finding)))
+    .map(describe(before.activityTitles));
 
   const changedModules = new Set<Id>();
   for (const activity of context.termActivities) {
@@ -106,5 +127,5 @@ export function computeTermAffects(args: {
     meetingsAfter: liveMeetings(after.modules.get(id)),
   })).sort((a, b) => a.title.localeCompare(b.title) || a.termLearningModuleId.localeCompare(b.termLearningModuleId));
 
-  return { lostTopicActions, orderFindings, modules };
+  return { lostTopicActions, orderFindings, resolvedOrderFindings, modules };
 }

@@ -185,7 +185,7 @@ describe("confirming meetings as planned", () => {
     kind: "preview" as const, previewToken: "bulk-token",
     meetings: [{ termActivityId: "past", title: "Lecture past", label: "Lecture 1", date: "2027-02-03" }],
     skipped: [{ termActivityId: "x", title: "Lecture x", label: "Lecture 0", date: "2027-02-02", reason: "cancelled" as const }],
-    affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+    affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
   };
 
   it("previews the range, lists each meeting and skipped one, and applies with the preview token", async () => {
@@ -247,7 +247,7 @@ describe("showing not covered actions", () => {
 
   it("gives the bulk review focus when it opens", async () => {
     setMockBackend({ previewTermBulkConfirm: vi.fn(async () => ({
-      kind: "preview" as const, previewToken: "t", meetings: [], skipped: [], affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+      kind: "preview" as const, previewToken: "t", meetings: [], skipped: [], affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
     })) });
     renderDriver();
     fireEvent.change(screen.getByLabelText("Confirm from"), { target: { value: "2027-02-01" } });

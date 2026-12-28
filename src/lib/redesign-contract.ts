@@ -790,6 +790,8 @@ export type TermStartingPlanPreview = {
   activities: { id: Id; label: string; revision: number; meeting: boolean; date: IsoDate | null;
     droppedTopicActions: { topicVersionId: Id; title: string; action: CoverageLevel }[];
     milestones: { id: Id; label: string; date: IsoDate | null; linked: boolean }[] }[];
+  /** Date-order findings in the plan as placed. A new Term has none, so each one is a finding the plan adds. Advisory. */
+  orderFindings: TermAffectsOrderFindingDto[];
   delivery: {
     changes: { planned: TermActivityRevisionDto; delivered: TermActivityRevisionDto }[];
     deliveredOnly: { id: Id; title: string }[];
@@ -1329,6 +1331,21 @@ export type TermCalendarExceptionChange =
   | { operation: "update"; exceptionId: Id; fields: CreateTermCalendarExceptionRequest }
   | { operation: "delete"; exceptionId: Id };
 
+/** One Term order finding as a preview shows it, with names for the Topic and each Activity. */
+export type TermAffectsOrderFindingDto = {
+  kind: string;
+  topicId: Id | null;
+  /** The Topic's current title, so the finding names it without a lookup. Null for a milestone check. */
+  topicTitle: string | null;
+  /** Each Term Activity the finding names; the second is null when the finding has one Activity. */
+  termActivityIds: [Id, Id | null];
+  /** The Activities' names, in the same order. */
+  activityTitles: [string, string | null];
+  /** Set when the finding is about one milestone, so two deadlines on the same Activities stay apart. */
+  milestoneId?: Id;
+  dates: [IsoDate, IsoDate | null];
+  sentence: string;
+};
 /**
  * What a proposed change breaks for teaching, computed on the proposed state with the
  * functions the Term views use. It informs; it never blocks an apply.
@@ -1337,15 +1354,9 @@ export type TermAffectsDto = {
   /** Topics that lose every action of a level (Introduced, Practiced or Assessed) they have now. */
   lostTopicActions: { topicId: Id; title: string; actions: CoverageLevel[] }[];
   /** Order findings that the proposed state adds. Findings already present are not listed. */
-  orderFindings: {
-    kind: string;
-    topicId: Id | null;
-    termActivityIds: [Id, Id | null];
-    /** Set when the finding is about one milestone, so two deadlines on the same Activities stay apart. */
-    milestoneId?: Id;
-    dates: [IsoDate, IsoDate | null];
-    sentence: string;
-  }[];
+  orderFindings: TermAffectsOrderFindingDto[];
+  /** Order findings the proposed state removes: present now, absent after the change. */
+  resolvedOrderFindings: TermAffectsOrderFindingDto[];
   /** Learning Modules whose meetings or Topic actions change, with live meetings before and after. */
   modules: { termLearningModuleId: Id; title: string; meetingsBefore: number; meetingsAfter: number }[];
 };

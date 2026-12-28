@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TermOrderResult } from "@/lib/term-order-checks";
 import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
+import { TermActivityLinkProvider } from "./TermActivityLink";
 
 afterEach(cleanup);
 const empty: TermOrderResult = {
@@ -150,4 +151,26 @@ it("shows the Activity title for an undated coursework item and opens its dating
   expect(screen.getByText("Simulation Sensitivity Exercise")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Date Activity" }));
   expect(resolveUndated).toHaveBeenCalledWith(item);
+});
+
+it("links both Activities of a finding when the workspace can open them", () => {
+  const open = vi.fn();
+  render(
+    <TermActivityLinkProvider open={open}>
+      <TermOrderFindingsPanel
+        activityLabels={{ a: "Workshop", b: "Introduction" }} activityTitles={{ a: "Sketch a map" }}
+        result={{ ...empty, findings: [{
+          kind: "practiced_before_introduced", topicId: "t", termActivityIds: ["a", "b"],
+          dates: ["2026-02-01", "2026-02-02"], sentence: "Topic t is practiced before it is introduced.",
+        }] }}
+      />
+    </TermActivityLinkProvider>,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Introduction" }));
+  expect(open).toHaveBeenCalledWith("b", expect.any(HTMLElement));
+  fireEvent.click(screen.getByRole("button", { name: "Sketch a map" }));
+  expect(open).toHaveBeenCalledWith("a", expect.any(HTMLElement));
+  const row = screen.getAllByRole("listitem")[0];
+  expect(row.textContent).toContain("Sketch a map (2026-02-01)");
+  expect(row.textContent).toContain("Introduction (2026-02-02)");
 });

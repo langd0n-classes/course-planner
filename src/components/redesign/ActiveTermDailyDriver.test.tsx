@@ -245,7 +245,7 @@ describe("ActiveTermDailyDriver in the Term's zone", () => {
   it("shows what the correction affects above Apply, without blocking it", async () => {
     const affects = {
       lostTopicActions: [{ topicId: "t", title: "Sampling", actions: ["introduced" as const] }],
-      orderFindings: [],
+      orderFindings: [], resolvedOrderFindings: [],
       modules: [{ termLearningModuleId: "m", title: "Foundations", meetingsBefore: 3, meetingsAfter: 2 }],
     };
     setMockBackend({ previewTermActivityRevision: vi.fn(async () => ({ ...previewResult, affects })) });
@@ -260,7 +260,7 @@ describe("ActiveTermDailyDriver in the Term's zone", () => {
   });
 
   it("says so when a correction affects nothing", async () => {
-    setMockBackend({ previewTermActivityRevision: vi.fn(async () => ({ ...previewResult, affects: { lostTopicActions: [], orderFindings: [], modules: [] } })) });
+    setMockBackend({ previewTermActivityRevision: vi.fn(async () => ({ ...previewResult, affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] } })) });
     renderZoned();
     fireEvent.click(screen.getByRole("button", { name: "Preview cancellation" }));
     expect(await screen.findByText("Nothing in the teaching plan is affected.")).toBeInTheDocument();

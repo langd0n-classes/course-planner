@@ -541,4 +541,58 @@ describe("review regressions", () => {
       expect.arrayContaining([{ termActivityId: "work", milestoneId: "milestone" }]),
     );
   });
+
+  describe("an assessment of a Topic recorded as not covered (#98)", () => {
+    const notCovered = { delivery: { coverage: "not_covered" } };
+    /** A delivered meeting: its effective revision is the delivered one. */
+    function delivered(entry: ReturnType<typeof meeting>, provenance: unknown = null) {
+      entry.activity.deliveredRevisionId = entry.revision.id;
+      entry.revision.topicActions[0].provenance = provenance;
+      return entry;
+    }
+    function build(...entries: ReturnType<typeof meeting>[]) {
+      const input = args(...entries);
+      input.revisionsByTermActivityId = Object.fromEntries(entries.map((e) => [
+        e.activity.id,
+        { planned: e.revision, delivered: e.activity.deliveredRevisionId ? e.revision : null },
+      ]));
+      input.topicLabels = { topic: "Sampling" };
+      return input;
+    }
+    it("flags an assessment when the only delivered introduction was not covered", () => {
+      const intro = delivered(meeting("intro", "2026-02-01"), notCovered);
+      const exam = meeting("exam", "2026-02-10", "assessed");
+      const result = checkTermOrder(build(intro, exam));
+      expect(result.findings).toContainEqual(expect.objectContaining({
+        kind: "assessed_after_uncovered_introduction", topicId: "topic",
+        termActivityIds: ["exam", "intro"], dates: ["2026-02-10", "2026-02-01"],
+        sentence: "Sampling is assessed, but its introduction was recorded as not covered.",
+      }));
+    });
+    it("does not flag it when another covered introduction comes before the assessment", () => {
+      const lost = delivered(meeting("lost", "2026-02-01"), notCovered);
+      const again = meeting("again", "2026-02-05");
+      const exam = meeting("exam", "2026-02-10", "assessed");
+      expect(checkTermOrder(build(lost, again, exam)).findings.map(({ kind }) => kind)).toEqual([]);
+    });
+    it("flags a delivered assessment that has no delivered introduction before it", () => {
+      const intro = meeting("intro", "2026-02-20");
+      const exam = delivered(meeting("exam", "2026-02-10", "assessed"));
+      const result = checkTermOrder(build(intro, exam));
+      expect(result.findings).toContainEqual(expect.objectContaining({
+        kind: "assessed_after_uncovered_introduction", termActivityIds: ["exam", null],
+        sentence: "Sampling was assessed, but no delivered meeting introduced it first.",
+      }));
+    });
+    it("accepts a planned introduction before an assessment that has not been delivered", () => {
+      const intro = meeting("intro", "2026-02-01");
+      const exam = meeting("exam", "2026-02-10", "assessed");
+      expect(checkTermOrder(build(intro, exam)).findings).toEqual([]);
+    });
+    it("ignores an assessment that was itself recorded as not covered", () => {
+      const intro = delivered(meeting("intro", "2026-02-01"), notCovered);
+      const exam = delivered(meeting("exam", "2026-02-10", "assessed"), notCovered);
+      expect(checkTermOrder(build(intro, exam)).findings).toEqual([]);
+    });
+  });
 });

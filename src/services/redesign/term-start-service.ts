@@ -2,6 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { TermStartingPlanPreview, TermStartingSource } from "@/lib/redesign-contract";
 import { toTermActivityRevisionDto, toTermCalendarExceptionDto } from "@/lib/redesign-serializers";
+import { toTopicPrerequisiteDto } from "@/lib/redesign-serializers";
+import { checkStartingPlanOrder } from "@/lib/term-start-order";
 import { dateOnly, localDate } from "@/lib/term-revision-rules";
 import { sourceVersionForClone } from "./clone-service";
 import { createInBatches } from "./db-batches";
@@ -247,6 +249,30 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
   const delivery = source ? await loadDelivery(tx, sourceActivities, source.id) : {
     changes: [], deliveredOnly: [], archived: [], exceptions: [], slots: [], topicLabels: [], timeZone: "UTC",
   };
+  const prerequisites = await tx.topicPrerequisite.findMany({
+    where: { courseId: input.courseId }, orderBy: [{ topicId: "asc" }, { prerequisiteTopicId: "asc" }],
+  });
+  const orderFindings = checkStartingPlanOrder({
+    prerequisites: prerequisites.map(toTopicPrerequisiteDto),
+    timeZone: calendar.patterns?.[0]?.timeZone ?? "UTC",
+    activities: activities.map((row) => ({
+      id: row.id, label: row.adoptedLabel,
+      meeting: row.activityTypeVersion.activityType.behaviorFamily === "meeting",
+      date: placements.get(row.id)?.date ?? null, startsAt: placements.get(row.id)?.startsAt ?? null,
+      topicActions: row.topicActions.map(({ topicVersionId, topicVersion, action }) => ({
+        topicVersionId, topicId: topicVersion.topicId, title: topicVersion.title, action,
+      })),
+      // The apply creates a milestone only for a template with a link.
+      milestones: row.plannedActivityVersion.milestoneTemplates.flatMap((template) => {
+        const link = milestoneLinks.get(template.id);
+        const date = milestoneDates.get(template.id);
+        return link ? [{
+          id: template.id, label: template.label, role: link.role, occursAt: date?.occursAt ?? null,
+          timeZone: date?.timeZone ?? link.timeZone ?? null, linkedTermActivityId: link.linkedTermActivityId ?? null,
+        }] : [];
+      }),
+    })),
+  });
   const content: Omit<TermStartingPlanPreview, "previewToken"> = {
     sourceTerm: source && { id: source.id, name: source.name },
     modules: modules.map(({ id, title, revision, sequence, topicChanges }) => ({ id, title, revision, sequence, topicChanges })),
@@ -261,6 +287,7 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
           date: date ? localDate(date.occursAt, date.timeZone) : null, linked: milestoneLinks.has(template.id) };
       }),
     })),
+    orderFindings,
     delivery,
   };
   const previewToken = createHash("sha256").update(JSON.stringify({

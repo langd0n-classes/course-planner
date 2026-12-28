@@ -243,7 +243,7 @@ describe.skipIf(process.env.TERM_DELIVERY_CORRECTIONS_DB_TEST !== "1")("Delivery
     expect(preview.skipped.map((entry) => [entry.title, entry.reason])).toEqual([
       ["bulk-cancelled", "cancelled"], ["bulk-delivered", "already_delivered"],
     ]);
-    expect(preview.affects).toEqual({ lostTopicActions: [], orderFindings: [], modules: [] });
+    expect(preview.affects).toEqual({ lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] });
     const future = await previewTermBulkConfirm(db, { ...range, from: "2099-01-01" });
     expect(future.meetings).toEqual([]);
     expect(future.skipped.some((entry) => entry.reason === "not_yet_held")).toBe(true);
