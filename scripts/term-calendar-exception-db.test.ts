@@ -7,7 +7,7 @@ import db from "@/lib/prisma";
 import { findAuthenticatedInstructor } from "@/lib/redesign-auth";
 import { POST as apply } from "@/app/api/terms/[id]/calendar-exceptions/apply/route";
 import { POST as preview } from "@/app/api/terms/[id]/calendar-exceptions/preview/route";
-import { createAcademicCalendar, createCourse, createInstitution, previewTermActivityRevision } from "@/services/redesign";
+import { createAcademicCalendar, createCourse, createInstitution, applyTermActivityRevision, previewTermActivityRevision } from "@/services/redesign";
 
 vi.mock("@/lib/redesign-auth", () => ({ findAuthenticatedInstructor: vi.fn() }));
 
@@ -262,5 +262,54 @@ describe.skipIf(process.env.TERM_CALENDAR_EXCEPTION_DB_TEST !== "1")("Term calen
     });
     expect(response.affects.modules).toEqual([{ termLearningModuleId: meeting.termModule.id, title: "Module restored", meetingsBefore: 0, meetingsAfter: 1 }]);
     expect(response.affects.lostTopicActions).toEqual([]);
+  });
+
+  it("does not repeat a deadline warning that already exists, and lists the one the correction adds", async () => {
+    const { ownerId, courseId } = setup;
+    const meeting = await taughtMeeting("linked-meeting", { day: "2020-02-26", status: "delivered", delivered: true });
+    const type = await db.activityType.create({ data: { instructorId: ownerId, behaviorFamily: "coursework" } });
+    const typeVersion = await db.activityTypeVersion.create({
+      data: { activityTypeId: type.id, revision: 1, label: "Project", createdByInstructorId: ownerId },
+    });
+    const activity = await db.activity.create({ data: { courseId, stableCode: "linked-work" } });
+    const base = await db.activityVersion.create({ data: {
+      activityId: activity.id, revision: 1, title: "Work", activityTypeVersionId: typeVersion.id,
+      createdByInstructorId: ownerId, courseworkDetail: { create: {} },
+    } });
+    const work = await db.termActivity.create({ data: {
+      termId, courseId, activityId: activity.id, plannedActivityVersionId: base.id,
+      activityTypeVersionId: typeVersion.id, adoptedLabel: "Work",
+    } });
+    const deadline = (label: string, occursAt: string) => ({
+      role: "due" as const, label, linkedTermActivityId: meeting.id, occursAt: new Date(occursAt),
+      timeZone: null, anchorPolicy: "fixed_instant" as const,
+    });
+    // "Early" already precedes its meeting; "Late" follows it until the correction.
+    const saved = await db.termActivityRevision.create({ data: {
+      termActivityId: work.id, revision: 1, baseActivityVersionId: base.id, title: "Work",
+      courseworkDetail: { create: {} },
+      milestones: { create: [deadline("Early", "2020-02-03T15:00:00Z"), deadline("Late", "2020-02-28T15:00:00Z")] },
+    } });
+    await db.termActivity.update({ where: { id: work.id }, data: { plannedRevisionId: saved.id } });
+    const draft = {
+      title: "Work", detail: { behaviorFamily: "coursework" as const },
+      milestones: [deadline("Early", "2020-02-04T15:00:00Z"), deadline("Late", "2020-02-06T15:00:00Z")],
+    };
+    const args = { instructorId: ownerId, termActivityId: work.id, advancePointer: "planned" as const, draft };
+    const result = await previewTermActivityRevision(db, args);
+    const savedMilestones = await db.termActivityMilestone.findMany({ where: { termActivityRevisionId: saved.id } });
+    const savedId = (label: string) => savedMilestones.find((m) => m.label === label)!.id;
+    // Both deadlines are retained, so the preview keeps their saved ids.
+    expect(Object.fromEntries(result.proposedRevision.milestones.map((m) => [m.label, m.id])))
+      .toEqual({ Early: savedId("Early"), Late: savedId("Late") });
+    // "Early" warned before and still warns, so only "Late" is new.
+    const findings = result.affects.orderFindings.filter(({ kind }) => kind === "due_before_linked_meeting");
+    expect(findings).toEqual([expect.objectContaining({ milestoneId: savedId("Late") })]);
+    expect(findings[0].sentence).toContain("Late");
+    const applied = await applyTermActivityRevision(db, {
+      ...args, expectedCurrentRevisionId: result.expectedCurrentRevisionId,
+      previewToken: result.previewToken, confirmedPast: true,
+    });
+    expect(applied).toBeDefined();
   });
 });

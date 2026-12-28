@@ -501,4 +501,28 @@ describe("review regressions", () => {
       expect.objectContaining({ kind: "due_before_linked_meeting", milestoneId: "milestone", dates: ["2026-02-08", "2026-02-10"] }),
     ]);
   });
+
+  it("treats a deadline the calendar left undated as undated, not as its stored date", () => {
+    const linked = meeting("linked", "2026-02-10");
+    const work = meeting("work", null);
+    linked.revision.topicActions = [];
+    work.revision.topicActions = [];
+    work.revision.detail = { behaviorFamily: "coursework", lifecycleState: null, deliveryNotes: null };
+    // Stored before the meeting; the cancelled meeting leaves the calendar with no date for it.
+    work.revision.milestones = [
+      { ...milestone("2026-02-05"), linkedTermActivityId: "linked", anchorPolicy: "follow_activity" },
+    ];
+    const input = args(linked, work);
+    input.calendar = {
+      meetingsByActivityId: new Map([["linked", { date: "2026-02-10", state: "scheduled" }]]),
+      entriesByDate: new Map(),
+      undatedMilestones: [{ kind: "milestone", key: "milestone:work:0" }],
+    } as unknown as CheckTermOrderArgs["calendar"];
+    input.timeZone = "UTC";
+    const result = checkTermOrder(input);
+    expect(result.findings).toEqual([]);
+    expect(result.undated.items).toEqual(
+      expect.arrayContaining([{ termActivityId: "work", milestoneId: "milestone" }]),
+    );
+  });
 });

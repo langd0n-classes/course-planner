@@ -48,7 +48,7 @@ export type CheckTermOrderArgs = Pick<
   "termActivities" | "revisionsByTermActivityId" | "calendar"
 > & {
   /** The model also supplies the projected instant of each milestone, when it is given. */
-  calendar?: { entriesByDate?: TermCalendarModel["entriesByDate"] };
+  calendar?: Pick<TermCalendarModel, "undatedMilestones"> & { entriesByDate?: TermCalendarModel["entriesByDate"] };
   topicVersions: Pick<TopicVersionDto, "id" | "topicId">[];
   calendarSlots: Pick<CalendarSlotDto, "id" | "date">[];
   prerequisites: TopicPrerequisiteDto[];
@@ -83,8 +83,14 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
   for (const entries of args.calendar?.entriesByDate?.values() ?? []) {
     for (const entry of entries) if (entry.kind === "milestone") projectedInstants.set(entry.key, entry.occursAt);
   }
-  const instantOf = (activityId: Id, index: number, milestone: { occursAt: string | null }) =>
-    projectedInstants.get(`milestone:${activityId}:${index}`) ?? milestone.occursAt;
+  // A milestone the calendar left undated (for example after its meeting was cancelled) has no date here either.
+  const undatedKeys = new Set<string>(
+    (args.calendar?.undatedMilestones ?? []).map(({ key }) => key),
+  );
+  const instantOf = (activityId: Id, index: number, milestone: { occursAt: string | null }) => {
+    const key = `milestone:${activityId}:${index}`;
+    return undatedKeys.has(key) ? null : projectedInstants.get(key) ?? milestone.occursAt;
+  };
   const effective = args.termActivities.flatMap((activity) => {
     const revisions = args.revisionsByTermActivityId[activity.id];
     const revision = effectiveRevision(revisions);
