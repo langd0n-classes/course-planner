@@ -9,27 +9,13 @@ function database() {
   const memberships = [{ instructorId: "B", institutionId: "existing", status: "active", isDefault: true }];
   const course = { id: "course-B", instructorId: "B", title: "Private course" };
   const tx = {
-    $queryRaw: vi.fn().mockResolvedValue([{ locked: 1 }]),
     institution: {
-      findFirst: vi.fn(async ({ where, orderBy }) => {
-        // PostgreSQL ILIKE semantics used by Prisma's insensitive equals filter.
-        const pattern = where.name.equals.replace(/\\(.)|([%_])|([.*+?^${}()|[\]\\])/g,
-          (_match: string, escaped: string, wildcard: string, special: string) => escaped ? `\\${escaped}` : wildcard === "%" ? ".*" : wildcard === "_" ? "." : `\\${special}`);
-        const rows = institutions.filter((row) => new RegExp(`^${pattern}$`, "i").test(row.name));
-        if (orderBy?.createdAt === "asc") rows.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
-        return rows[0] ?? null;
-      }),
       create: vi.fn(async ({ data }) => { const row = { id: institutions.some((i) => i.id === "new") ? `new-${institutions.length}` : "new", archivedAt: null, ...data }; institutions.push(row); return row; }),
       findMany: vi.fn(async ({ where }) => institutions.filter((row) => memberships.some((m) => m.institutionId === row.id && m.instructorId === where.instructors.some.instructorId && m.status === "active"))),
     },
     instructorInstitution: {
       count: vi.fn(async ({ where }) => memberships.filter((m) => m.instructorId === where.instructorId && m.status === where.status).length),
-      upsert: vi.fn(async ({ where, create, update }) => {
-        const key = where.instructorId_institutionId;
-        const row = memberships.find((m) => m.instructorId === key.instructorId && m.institutionId === key.institutionId);
-        if (row) { Object.assign(row, update); return row; }
-        memberships.push(create); return create;
-      }),
+      create: vi.fn(async ({ data }) => { memberships.push(data); return data; }),
       findUnique: vi.fn(async ({ where }) => memberships.find((m) => m.instructorId === where.instructorId_institutionId.instructorId && m.institutionId === where.instructorId_institutionId.institutionId) ?? null),
     },
     instructor: { update: vi.fn().mockResolvedValue({ nextCourseSerial: 2 }) },
@@ -47,11 +33,10 @@ function database() {
 }
 
 it("creates a separate institution for a name another instructor already uses", async () => {
-  const { db, tx, memberships, institutions } = database();
+  const { db, memberships, institutions } = database();
   const before = { ...institutions[0] };
   const result = await createInstitution(db, { instructorId: "A", name: "  cOLLege  ", shortName: "Mine", canonicalUri: "https://mine.test" });
   expect(result).toMatchObject({ id: "new", name: "cOLLege", shortName: "Mine", created: true });
-  expect(tx.institution.findFirst).not.toHaveBeenCalled();
   expect(institutions[0]).toEqual(before);
   expect(memberships).toContainEqual({ instructorId: "A", institutionId: "new", status: "active", isDefault: true });
   expect(memberships).toContainEqual({ instructorId: "B", institutionId: "existing", status: "active", isDefault: true });
@@ -90,7 +75,7 @@ it("preserves unexpected institution and membership database errors", async () =
   tx.institution.create.mockRejectedValueOnce(error);
   await expect(createInstitution(db, { instructorId: "A", name: "New" })).rejects.toBe(error);
   const membershipError = { code: "P2002" };
-  tx.instructorInstitution.upsert.mockRejectedValueOnce(membershipError);
+  tx.instructorInstitution.create.mockRejectedValueOnce(membershipError);
   await expect(createInstitution(db, { instructorId: "A", name: "College" })).rejects.toBe(membershipError);
 });
 

@@ -57,4 +57,18 @@ describe.skipIf(process.env.INSTITUTION_ISOLATION_DB_TEST !== "1")("Institutions
     expect(terms.length).toBeGreaterThan(0);
     expect(new Set(terms.map((term) => term.institutionId))).toEqual(new Set([demoInstitutionId]));
   });
+
+  it("leaves the demo Course alone on a repeat load when the owner's membership is inactive", async () => {
+    const owner = await db.instructor.create({ data: { email: `isolation-inactive-${run}@example.test`, name: "Inactive" } });
+    const { courseId } = await loadDemoCourse(db, owner.id);
+    const link = await db.courseInstitution.findFirstOrThrow({ where: { courseId } });
+    await db.instructorInstitution.update({
+      where: { instructorId_institutionId: { instructorId: owner.id, institutionId: link.institutionId } },
+      data: { status: "inactive" },
+    });
+    const termsBefore = await db.term.count({ where: { courseId } });
+    expect(await loadDemoCourse(db, owner.id)).toEqual({ courseId, created: false });
+    expect(await db.term.count({ where: { courseId } })).toBe(termsBefore);
+    expect(await db.courseInstitution.findMany({ where: { courseId } })).toHaveLength(1);
+  });
 });

@@ -100,14 +100,13 @@ for (const path of ["artifacts", "artifacts/[id]", "courses/[id]/topics", "cours
 }
 
 it("reports a created institution while preserving the institution envelope", async () => {
-  const wasCreated = true;
   const institution = { id, name: "College", shortName: null, canonicalUri: null, archivedAt: null,
     createdAt: new Date("2026-01-01"), updatedAt: new Date("2026-01-01") };
-  mocks.transaction.mockResolvedValue({ ...institution, created: wasCreated });
+  mocks.transaction.mockResolvedValue({ ...institution, created: true });
   const { POST } = await import("./institutions/route");
   const response = await POST(new NextRequest("http://localhost/api/institutions", { method: "POST", body: JSON.stringify({ name: "College" }) }));
-  expect(response.status).toBe(wasCreated ? 201 : 200);
-  expect(await response.json()).toMatchObject({ institution: { id, name: "College" }, created: wasCreated });
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({ institution: { id, name: "College" }, created: true });
 });
 
 for (const field of ["sessionId", "assessmentId", "topicVersionId", "learningModuleVersionId"]) {

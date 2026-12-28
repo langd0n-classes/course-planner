@@ -144,15 +144,13 @@ export async function createInstitution(db: RedesignDb, input: CreateInstitution
       where: { instructorId: input.instructorId, status: "active" },
     });
 
-    await tx.instructorInstitution.upsert({
-      where: { instructorId_institutionId: { instructorId: input.instructorId, institutionId: institution.id } },
-      create: {
+    await tx.instructorInstitution.create({
+      data: {
         instructorId: input.instructorId,
         institutionId: institution.id,
         status: "active",
         isDefault: existingMembershipCount === 0,
       },
-      update: { status: "active" },
     });
 
     return { ...institution, created: true };

@@ -414,6 +414,26 @@ describe("CourseWorkspacePage", () => {
     await screen.findByRole("heading", { name: "Learning modules" });
   });
 
+  it("reuses the created institution when linking it is retried", async () => {
+    const { backend, createInstitution, replaceCourseInstitutions } = buildCourseWorkspaceBackend();
+    replaceCourseInstitutions.mockRejectedValueOnce(new Error("Link failed"));
+    setMockBackend(backend);
+
+    render(<CourseWorkspacePage courseId="course-1" />);
+
+    await screen.findByText("Link an institution");
+    fireEvent.click(screen.getByRole("button", { name: "Create institution" }));
+    fireEvent.change(screen.getByLabelText("Institution name"), { target: { value: "University of Example" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create and link" }));
+    await screen.findByText("Link failed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Create and link" }));
+    await waitFor(() => expect(replaceCourseInstitutions).toHaveBeenCalledTimes(2));
+
+    expect(createInstitution).toHaveBeenCalledTimes(1);
+    expect(replaceCourseInstitutions).toHaveBeenLastCalledWith("course-1", ["institution-1"]);
+  });
+
   it("bootstraps an institution and academic calendar from the workspace", async () => {
     const { backend, createInstitution, replaceCourseInstitutions, createAcademicCalendar } = buildCourseWorkspaceBackend();
     setMockBackend(backend);
