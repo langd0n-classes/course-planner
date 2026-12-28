@@ -17,6 +17,7 @@ function fixture() {
     activityVersionMilestoneTemplate: { findUnique: vi.fn(async () => null) },
     termActivityRevision: { create: vi.fn(async () => ({ id: "new" })), findUnique: vi.fn(async () => ({ id: "new" })) },
     termMeetingActivityRevision: { create: vi.fn() },
+    termCourseworkActivityRevision: { create: vi.fn() },
     termActivityRevisionTopicAction: { create: vi.fn() }, termActivityMilestone: { create: vi.fn() },
   };
   const db = { $transaction: async (fn: any) => fn(tx) };
@@ -176,4 +177,41 @@ it.each(["own", "fallback", "UTC"])("normalizes slots using the %s pattern zone"
   f.tx.calendarSlot = { findMany: async () => [], findFirst: vi.fn(async () => null) };
   await previewTermActivityRevision(f.db, { ...f.input, draft: { title: "Move", detail: { behaviorFamily: "meeting", startsAt: new Date("2026-11-19T01:00Z") } } });
   expect(f.tx.calendarSlot.findFirst).toHaveBeenCalledWith({ where: { termId: "t", date: new Date(mode === "fallback" ? "2026-11-18T00:00Z" : "2026-11-19T00:00Z") } });
+});
+
+it("requires confirmation before removing a milestone whose recorded time has passed", async () => {
+  const f = fixture();
+  Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-27T22:00:00Z"));
+  f.milestone.occursAt = new Date("2026-12-27T21:00:00Z");
+  const input = {
+    ...f.input,
+    draft: { title: "Edit", detail: { behaviorFamily: "coursework" as const }, milestones: [] },
+  };
+  try {
+    const preview = await previewTermActivityRevision(f.db, input);
+    expect(preview.requiresPastConfirmation).toBe(true);
+    const apply = { ...input, previewToken: preview.previewToken, expectedCurrentRevisionId: "p" };
+    await expect(applyTermActivityRevision(f.db, apply)).rejects.toThrow(/confirm/i);
+    expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
+    await applyTermActivityRevision(f.db, { ...apply, confirmedPast: true });
+    expect(f.tx.termActivityRevision.create).toHaveBeenCalledOnce();
+    expect(f.tx.termActivityMilestone.create).not.toHaveBeenCalled();
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("rejects a milestone change to delivered work", async () => {
+  const f = fixture();
+  const input = {
+    ...f.input,
+    advancePointer: "delivered" as const,
+    draft: {
+      title: "Edit", detail: { behaviorFamily: "coursework" as const },
+      milestones: [{ role: "due" as const, label: "New due", anchorPolicy: "standalone" as const, occursAt: new Date() }],
+    },
+  };
+  await expect(previewTermActivityRevision(f.db, input)).rejects.toThrow(/delivered/i);
+  expect(f.tx.termActivityRevision.create).not.toHaveBeenCalled();
 });

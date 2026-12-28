@@ -727,8 +727,21 @@ export default function TermCalendar(props: Props) {
       ) : openActivity && openRevision ? (
         <WorkItemInspector key={openActivity.id} activity={openActivity} revision={openRevision}
           delivered={Boolean(openPair?.delivered)} timeZone={timeZone}
+          milestoneEditor={term.status !== "closed" && !openPair?.delivered && openRevision.detail.behaviorFamily !== "meeting"
+            && openRevision.milestones.some(({ occursAt }) => occursAt) ? {
+              meetings: [
+                ...model.meetings.map(({ activity, revision, date }) => ({
+                  id: activity.id, label: `${revision.title || activity.adoptedLabel} · ${date}`,
+                })),
+                ...model.undatedMeetings.map(({ activity, revision }) => ({
+                  id: activity.id, label: `${revision.title || activity.adoptedLabel} · No date`,
+                })),
+              ],
+              today,
+              onApplied: props.onApplied,
+            } : undefined}
           learningModuleLabels={props.learningModuleLabels} topicLabels={props.topicLabels} onClose={close}
-          onDateMilestones={props.onDateMilestones ? (milestoneId) => { close(false); props.onDateMilestones?.(openActivity.id, milestoneId); } : undefined} />
+          onDateMilestones={!openPair?.delivered && props.onDateMilestones ? (milestoneId) => { close(false); props.onDateMilestones?.(openActivity.id, milestoneId); } : undefined} />
       ) : null}
     </section>
   );

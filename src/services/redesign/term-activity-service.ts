@@ -544,6 +544,19 @@ async function validateTermActivityDraft(
   }
 }
 
+function changedMilestones(before: TermActivityMilestoneInput[], after: TermActivityMilestoneInput[]) {
+  const unmatched = [...before];
+  const added = after.filter((milestone) => {
+    const index = unmatched.findIndex((previous) =>
+      isDeepStrictEqual(milestoneData("", previous), milestoneData("", milestone)),
+    );
+    if (index === -1) return true;
+    unmatched.splice(index, 1);
+    return false;
+  });
+  return { removed: unmatched, added };
+}
+
 async function buildRevisionPreview(
   tx: RedesignTx,
   input: {
@@ -629,6 +642,31 @@ async function buildRevisionPreview(
   await validateTermActivityDraft(tx, input.instructorId, hydrated, draft);
   await validateSnapshotMilestones(tx, { termActivityId: hydrated.id, baseActivityVersionId: hydrated.plannedActivityVersionId, milestones: draft.milestones, inheritedMilestones: current?.milestones ?? [] });
 
+  const before: TermActivityMilestoneInput[] = current?.milestones ?? [];
+  const { removed, added } = draft.detail.behaviorFamily !== "meeting" && input.draft.milestones
+    ? changedMilestones(before, milestones)
+    : { removed: [], added: [] };
+  const editsMilestones = removed.length + added.length > 0;
+  if (editsMilestones) {
+    assertWritableTerm(hydrated.term.status);
+    if (hydrated.deliveredRevisionId || input.advancePointer === "delivered") {
+      throw new DomainInvariantError("Delivered Activities cannot have their milestones edited");
+    }
+    const newLinks = [...new Set(added.flatMap(({ id, linkedTermActivityId }) =>
+      linkedTermActivityId && !before.some((previous) => previous.id === id && previous.linkedTermActivityId === linkedTermActivityId)
+        ? [linkedTermActivityId.toLowerCase()] : [],
+    ))];
+    if (newLinks.length) {
+      const meetingCount = await tx.termActivity.count({ where: {
+        id: { in: newLinks }, termId: hydrated.termId, archivedAt: null,
+        activityTypeVersion: { activityType: { behaviorFamily: "meeting" } },
+      } });
+      if (meetingCount !== newLinks.length) throw new DomainInvariantError("Select a meeting in this Term");
+    }
+  }
+  const now = Date.now();
+  const requiresPastConfirmation = [...removed, ...added].some(({ occursAt }) => occursAt != null && new Date(occursAt).getTime() < now);
+
   const nextRevision = (hydrated.revisions[0]?.revision ?? 0) + 1;
   const expectedCurrentRevisionId =
     input.advancePointer === "planned"
@@ -704,7 +742,9 @@ async function buildRevisionPreview(
     termActivity,
     nextRevision,
     draft,
-    inheritedMilestones: current?.milestones ?? [],
+    inheritedMilestones: before,
+    editsMilestones,
+    requiresPastConfirmation,
     expectedCurrentRevisionId,
     proposedRevision,
   };
@@ -963,7 +1003,9 @@ export async function previewTermActivityRevision(
         termActivityId: input.termActivityId,
         expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
         draft: preview.draft,
+        ...(preview.requiresPastConfirmation ? { requiresPastConfirmation: true } : {}),
       }),
+      requiresPastConfirmation: preview.requiresPastConfirmation,
       expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
       proposedRevision: preview.proposedRevision,
       impact: emptyImpact(),
@@ -978,6 +1020,7 @@ export async function applyTermActivityRevision(
     termActivityId: string;
     expectedCurrentRevisionId: string | null;
     previewToken: string;
+    confirmedPast?: boolean;
     advancePointer: "planned" | "delivered";
     draft: TermActivityRevisionDraft;
   },
@@ -997,6 +1040,9 @@ export async function applyTermActivityRevision(
       if (!termActivity) {
         throw new NotFoundError("Term Activity not found");
       }
+      if (preview.editsMilestones && termActivity.deliveredRevisionId) {
+        throw new ConcurrencyConflictError("The Term Activity was delivered while this edit was in progress");
+      }
       if (input.advancePointer === "delivered") {
         if (termActivity.term.status !== "active") {
           throw new DomainInvariantError("Delivered revisions may only be created for active Terms");
@@ -1010,12 +1056,17 @@ export async function applyTermActivityRevision(
           termActivityId: input.termActivityId,
           expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
           draft: preview.draft,
+          ...(preview.requiresPastConfirmation ? { requiresPastConfirmation: true } : {}),
         }) !== input.previewToken
       ) {
         throw new ConcurrencyConflictError("Term Activity revision preview is stale");
       }
       if (preview.expectedCurrentRevisionId !== input.expectedCurrentRevisionId) {
         throw new ConcurrencyConflictError("The Term Activity changed while this edit was in progress");
+      }
+
+      if (preview.requiresPastConfirmation && !input.confirmedPast) {
+        throw new DomainInvariantError("Confirm the change to a past milestone date before applying");
       }
 
       const revision = await createRevisionSnapshot(tx, {

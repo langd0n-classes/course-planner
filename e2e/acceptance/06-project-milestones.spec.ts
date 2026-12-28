@@ -49,17 +49,26 @@ test("model a cross-cutting project with linked phases and an exact deadline", a
   const savedMilestone = item.getByRole("listitem").filter({ hasText: milestone });
   await expect(savedMilestone).toHaveCount(0);
 
-  // #151: the dated project inspector lacks milestone authoring and meeting linking.
-  test.fail(true, "#151: author and read back a meeting-linked Term milestone due at 18:00");
-  await item.getByRole("button", { name: /(?:add|new).*milestone/i }).click({ timeout: 2_000 });
-  const editor = item.locator("form").filter({ has: page.locator('input[type="datetime-local"]') });
-  await editor.getByRole("textbox", { name: /label|title|name/i }).fill(milestone);
-  await editor.getByRole("combobox").filter({ has: page.getByRole("option", { name: /^due$/i }) })
-    .selectOption({ label: "Due" });
-  await editor.getByRole("combobox").filter({ has: page.getByRole("option", { name: meeting, exact: true }) })
-    .selectOption({ label: meeting });
+  await item.getByRole("button", { name: "Add milestone", exact: true }).click();
+  const editor = item.getByRole("form", { name: "Add milestone" });
+  await editor.getByRole("textbox", { name: "Milestone label" }).fill(milestone);
+  await editor.getByRole("combobox", { name: "Role", exact: true }).selectOption({ label: "Due" });
+  await editor.getByRole("combobox", { name: "Linked meeting" })
+    .selectOption({ label: `${meeting} · ${meetingDate}` });
   await editor.locator('input[type="datetime-local"]').fill(`${meetingDate}T18:00`);
-  await editor.getByRole("button", { name: /save|apply/i }).click();
+  await editor.getByRole("button", { name: "Preview milestone" }).click();
+  await expect(savedMilestone).toHaveCount(0);
+  async function applyPreview(milestoneEditor: typeof editor, action: "Apply milestone" | "Apply removal") {
+    const apply = milestoneEditor.getByRole("button", { name: action, exact: true });
+    await expect(apply).toBeVisible();
+    const confirmation = milestoneEditor.getByRole("checkbox", { name: "Confirm changes to past milestone dates" });
+    if (await confirmation.isVisible()) {
+      await expect(apply).toBeDisabled();
+      await confirmation.check();
+    }
+    await apply.click();
+  }
+  await applyPreview(editor, "Apply milestone");
   await expect(savedMilestone).toContainText(/(?:18:00|6:00\s*PM)/i);
 
   await page.reload();
@@ -73,4 +82,25 @@ test("model a cross-cutting project with linked phases and an exact deadline", a
   const deadlines = page.getByRole("dialog", { name: meeting })
     .getByRole("region", { name: "Relevant deadlines" });
   await expect(deadlines.getByRole("listitem").filter({ hasText: milestone })).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await openProject();
+  await item.getByRole("button", { name: `Edit milestone ${milestone}`, exact: true }).click();
+  const edit = item.getByRole("form", { name: "Edit milestone" });
+  const revisedLabel = "Peer chart feedback";
+  await edit.getByRole("textbox", { name: "Milestone label" }).fill(revisedLabel);
+  await edit.getByRole("combobox", { name: "Role", exact: true }).selectOption({ label: "Review" });
+  await edit.getByRole("combobox", { name: "Linked meeting" }).selectOption({ label: "No linked meeting" });
+  await edit.locator('input[type="datetime-local"]').fill(`${meetingDate}T19:00`);
+  await edit.getByRole("button", { name: "Preview milestone" }).click();
+  await applyPreview(edit, "Apply milestone");
+  const editRevised = page.getByRole("button", { name: `Edit milestone ${revisedLabel}`, exact: true });
+  const revised = item.getByRole("listitem").filter({ has: editRevised });
+  await expect(revised).toContainText(/Review.*(?:19:00|7:00\s*PM)/i);
+
+  await item.getByRole("button", { name: `Edit milestone ${revisedLabel}`, exact: true }).click();
+  await edit.getByRole("button", { name: "Preview removal" }).click();
+  await expect(revised).toBeVisible();
+  await applyPreview(edit, "Apply removal");
+  await expect(revised).toHaveCount(0);
 });
