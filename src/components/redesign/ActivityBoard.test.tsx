@@ -55,7 +55,7 @@ describe("ActivityBoard", () => {
     await waitFor(() => expect(onMove).toHaveBeenCalledWith("av-1", "lm-1"));
     fireEvent.click(screen.getByRole("button", { name: /Probability workshop/ }));
     expect(await screen.findByText("Also introduced: W2")).toBeInTheDocument();
-    expect(screen.getByText("Probability workshop (I)")).toBeInTheDocument();
+    expect(screen.getByText("Probability: Probability workshop (I)")).toBeInTheDocument();
   });
 
   it("renders current scopes with learning-module titles", async () => {

@@ -25,11 +25,20 @@ export type ActivityBoardColumn = {
 
 export type TopicFlowOccurrence = {
   activityVersionId: Id;
+  activityId: Id;
   activityTitle: string;
   activityStableCode: string;
   columnKey: Id | "unassigned" | "cross-cutting";
+  /** The Learning Module title, or the board column label for an unplaced Activity. */
+  columnLabel: string;
+  /** 1-based position of the Learning Module in sequence order; null outside a module. */
+  moduleSequence: number | null;
+  /** 1-based position of the Activity within its Learning Module; null outside a module. */
+  activitySequence: number | null;
   action: "introduced" | "practiced" | "assessed";
 };
+
+const FLOW_ACTION_ORDER = { introduced: 0, practiced: 1, assessed: 2 } as const;
 
 /** The one placement action used by both pointer drop and keyboard move. */
 export function moveActivityBoardCard(args: {
@@ -225,28 +234,62 @@ export function buildActivityBoardColumns(args: {
   return columns;
 }
 
+/** Unassigned Activities with a Learning Module scope are cross-cutting, not unassigned. */
+export function moveScopedToCrossCutting(columns: ActivityBoardColumn[], scopedVersionIds: Set<Id>): ActivityBoardColumn[] {
+  const unassigned = columns.find((column) => column.key === "unassigned");
+  const scoped = unassigned?.activityVersionIds.filter((id) => scopedVersionIds.has(id)) ?? [];
+  return columns.map((column) => column.key === "unassigned"
+    ? { ...column, activityVersionIds: column.activityVersionIds.filter((id) => !scopedVersionIds.has(id)) }
+    : column.key === "cross-cutting" ? { ...column, activityVersionIds: [...column.activityVersionIds, ...scoped] } : column);
+}
+
 export function buildTopicFlow(args: {
   columns: ActivityBoardColumn[];
   activities: ActivityDto[];
   versionsByActivityId: Map<Id, ActivityVersionDto | null>;
   actionsByActivityVersionId: Map<Id, ActivityVersionTopicActionWithSiblingsDto[]>;
 }): Map<Id, TopicFlowOccurrence[]> {
-  const columnByVersion = new Map(args.columns.flatMap((column) => column.activityVersionIds.map((id) => [id, column.key] as const)));
+  const placementByVersion = new Map<Id, { column: ActivityBoardColumn; moduleSequence: number | null; activitySequence: number | null }>();
+  let moduleSequence = 0;
+  for (const column of args.columns) {
+    const inModule = column.key !== "unassigned" && column.key !== "cross-cutting";
+    if (inModule) moduleSequence += 1;
+    column.activityVersionIds.forEach((id, index) => placementByVersion.set(id, {
+      column,
+      moduleSequence: inModule ? moduleSequence : null,
+      activitySequence: inModule ? index + 1 : null,
+    }));
+  }
+  const unplaced = args.columns.find((column) => column.key === "unassigned");
   const activityById = new Map(args.activities.map((activity) => [activity.id, activity]));
   const flow = new Map<Id, TopicFlowOccurrence[]>();
   for (const [activityId, version] of args.versionsByActivityId) {
     if (!version) continue;
     const activity = activityById.get(activityId);
+    const placement = placementByVersion.get(version.id);
     for (const action of args.actionsByActivityVersionId.get(version.id) ?? []) {
       const occurrence: TopicFlowOccurrence = {
         activityVersionId: version.id,
+        activityId,
         activityTitle: version.title,
         activityStableCode: activity?.stableCode ?? activityId,
-        columnKey: columnByVersion.get(version.id) ?? "unassigned",
+        columnKey: placement?.column.key ?? "unassigned",
+        columnLabel: placement?.column.label ?? unplaced?.label ?? "Unassigned",
+        moduleSequence: placement?.moduleSequence ?? null,
+        activitySequence: placement?.activitySequence ?? null,
         action: action.action,
       };
       flow.set(action.topicVersionId, [...(flow.get(action.topicVersionId) ?? []), occurrence]);
     }
+  }
+  // Module sequence, then Activity sequence; cross-cutting and unassigned Activities follow.
+  const rank = (item: TopicFlowOccurrence) => item.moduleSequence !== null ? 0 : item.columnKey === "cross-cutting" ? 1 : 2;
+  for (const [topicVersionId, occurrences] of flow) {
+    flow.set(topicVersionId, [...occurrences].sort((left, right) =>
+      rank(left) - rank(right)
+      || (left.moduleSequence ?? 0) - (right.moduleSequence ?? 0)
+      || (left.activitySequence ?? 0) - (right.activitySequence ?? 0)
+      || FLOW_ACTION_ORDER[left.action] - FLOW_ACTION_ORDER[right.action]));
   }
   return flow;
 }

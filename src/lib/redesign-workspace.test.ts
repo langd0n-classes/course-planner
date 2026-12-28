@@ -11,6 +11,7 @@ import {
   suggestTopicStableCode,
   moveActivityBoardCard,
   planActivityMove,
+  moveScopedToCrossCutting,
 } from "./redesign-workspace";
 
 function lmVersion(id: string, learningModuleId: string, activities: Array<{ activityVersionId: string; sequence: number; notes: string | null }>) {
@@ -773,4 +774,41 @@ it("reports between_class_days on a mid-flight weekend", () => {
   const driver = buildTermDailyDriver(fixture);
   expect(driver.nextMeeting?.meetingOrdinal).toBe(21);
   expect(driver.nextMeeting?.revision.detail).toMatchObject({ startsAt: "2025-02-10T14:00:00Z" });
+});
+
+describe("buildTopicFlow order", () => {
+  const mk = (id: string, title: string) => ({ id: `v-${id}`, activityId: id, revision: 1, title, summary: null, activityTypeVersionId: "t", changeSummary: null, publishedAt: null, detail: { behaviorFamily: "meeting" as const, defaultDurationMinutes: null, modality: null, preparationNotes: null, authoringNotes: null }, milestoneTemplates: [] });
+  const act = (id: string) => ({ id, courseId: "c", stableCode: id.toUpperCase(), currentVersionId: `v-${id}`, archivedAt: null });
+  const action = (id: string, kind: "introduced" | "practiced" | "assessed") => ({ id: `ta-${id}-${kind}`, activityVersionId: `v-${id}`, topicVersionId: "tv", action: kind, notes: null, provenance: null, siblings: [] });
+
+  it("orders by Module sequence then Activity sequence, not list position, and names the Module", () => {
+    const columns = [
+      { key: "unassigned" as const, label: "Unassigned", activityVersionIds: ["v-loose"] },
+      { key: "lm-1", label: "Basics", activityVersionIds: ["v-b1", "v-b2"] },
+      { key: "lm-2", label: "Advanced", activityVersionIds: ["v-c1"] },
+      { key: "cross-cutting" as const, label: "Cross-cutting", activityVersionIds: ["v-proj"] },
+    ];
+    // Map order is deliberately the reverse of the design order.
+    const versions = new Map(["loose", "proj", "c1", "b2", "b1"].map((id) => [id, mk(id, id)] as const));
+    const flow = buildTopicFlow({
+      columns, activities: [...versions.keys()].map(act), versionsByActivityId: versions,
+      actionsByActivityVersionId: new Map([...versions.keys()].map((id) => [`v-${id}`, [action(id, id === "c1" ? "introduced" : id === "b2" ? "assessed" : "practiced")]] as const)),
+    });
+    const items = flow.get("tv")!;
+    expect(items.map((item) => item.activityTitle)).toEqual(["b1", "b2", "c1", "proj", "loose"]);
+    expect(items.map((item) => [item.columnLabel, item.moduleSequence, item.activitySequence])).toEqual([
+      ["Basics", 1, 1], ["Basics", 1, 2], ["Advanced", 2, 1], ["Cross-cutting", null, null], ["Unassigned", null, null],
+    ]);
+  });
+});
+
+describe("moveScopedToCrossCutting", () => {
+  it("moves scoped unassigned cards to Cross-cutting and leaves the rest", () => {
+    const columns = [
+      { key: "unassigned" as const, label: "Unassigned", activityVersionIds: ["a", "b"] },
+      { key: "lm-1", label: "One", activityVersionIds: ["c"] },
+      { key: "cross-cutting" as const, label: "Cross-cutting", activityVersionIds: ["d"] },
+    ];
+    expect(moveScopedToCrossCutting(columns, new Set(["b", "c"])).map((column) => column.activityVersionIds)).toEqual([["a"], ["c"], ["d", "b"]]);
+  });
 });

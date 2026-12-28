@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMockBackend } from "@/lib/redesign-api-client";
 import type { TopicDto, TopicVersionDto } from "@/lib/redesign-contract";
@@ -44,6 +44,9 @@ function backend() {
     setServerCode: (stableCode: string) => {
       savedTopic = { ...savedTopic, stableCode };
     },
+    listLearningModules: vi.fn(async () => []),
+    getLearningModule: vi.fn(),
+    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {} })),
     listTopics: vi.fn(async () => [savedTopic, other]),
     listTopicPrerequisites: vi.fn(async () =>
       savedPrerequisites.map((prerequisiteTopicId) => ({
@@ -555,5 +558,64 @@ describe("TopicWorkspacePage", () => {
     );
     expect(screen.getByRole("button", { name: "Save topic" })).toBeDisabled();
     expect(api.createTopicVersion).not.toHaveBeenCalled();
+  });
+});
+
+describe("TopicWorkspacePage placements", () => {
+  const mkVersion = (id: string, title: string) => ({ id: `av-${id}`, activityId: `a-${id}`, revision: 1, title, summary: null, activityTypeVersionId: "x", changeSummary: null, publishedAt: null, detail: { behaviorFamily: "meeting" as const, defaultDurationMinutes: null, modality: null, preparationNotes: null, authoringNotes: null }, milestoneTemplates: [] });
+  const mkActivity = (id: string) => ({ id: `a-${id}`, courseId: "c1", stableCode: id.toUpperCase(), currentVersionId: `av-${id}`, archivedAt: null });
+  const act = (activity: string, kind: "introduced" | "practiced" | "assessed") => ({ id: `ta-${activity}-${kind}`, activityVersionId: `av-${activity}`, topicVersionId: "v1", action: kind, notes: null, provenance: null, siblings: [] });
+  const modules = [
+    { id: "lm-1", courseId: "c1", stableCode: "M1", currentVersionId: "lmv-1", archivedAt: null },
+    { id: "lm-2", courseId: "c1", stableCode: "M2", currentVersionId: "lmv-2", archivedAt: null },
+  ];
+  const lmVersion = (id: string, title: string, sequence: number, activityIds: string[]) => ({ id: `lmv-${id}`, learningModuleId: `lm-${id}`, revision: 1, title, description: null, studentDescription: null, learningObjectives: [], notes: null, defaultSequence: sequence, changeSummary: null, publishedAt: null, topics: [], activities: activityIds.map((a, index) => ({ activityVersionId: `av-${a}`, sequence: index + 1, notes: null })) });
+  function withPlacements(overrides: Record<string, unknown> = {}) {
+    const api = backend();
+    setMockBackend({
+      ...api,
+      listLearningModules: vi.fn(async () => modules),
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: modules.find((m) => m.id === id)!, currentVersion: id === "lm-1" ? lmVersion("1", "Foundations", 1, ["quiz"]) : lmVersion("2", "Advanced", 2, ["lecture"]) })),
+      getCourseActivityBoard: vi.fn(async () => ({
+        activities: [
+          { activity: mkActivity("lecture"), currentVersion: mkVersion("lecture", "Probability lecture"), topicActions: [act("lecture", "introduced")], learningModuleScopes: [] },
+          { activity: mkActivity("quiz"), currentVersion: mkVersion("quiz", "Probability quiz"), topicActions: [act("quiz", "assessed"), act("quiz", "practiced")], learningModuleScopes: [] },
+        ],
+        effortSizes: [], topicIdsByVersionId: { v1: "t1" },
+      })),
+      ...overrides,
+    } as never);
+  }
+
+  it("lists where the Topic is introduced, practiced and assessed, by Module order, each linking to its Activity", async () => {
+    withPlacements();
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    const items = within(section).getAllByRole("listitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Probability quiz — Practiced, Assessed · Foundations",
+      "Probability lecture — Introduced · Advanced",
+    ]);
+    expect(within(section).getByRole("link", { name: "Probability quiz" })).toHaveAttribute("href", "/courses/c1?activity=a-quiz#activity-board");
+    expect(within(section).getByText("Probability is assessed in Probability quiz (Foundations) before it is introduced in Probability lecture (Advanced).")).toBeInTheDocument();
+  });
+
+  it("says plainly when the Topic is not placed and points to the board", async () => {
+    withPlacements({ getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {} })) });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    expect(within(section).getByText("No Activity introduces, practices or assesses this Topic yet.")).toBeInTheDocument();
+    expect(within(section).getByRole("link", { name: "Place it on the Activity board" })).toHaveAttribute("href", "/courses/c1#activity-board");
+  });
+
+  it("keeps the editor usable and offers a retry when placements fail to load", async () => {
+    const board = vi.fn().mockRejectedValueOnce(new Error("Board down")).mockResolvedValue({ activities: [], effortSizes: [], topicIdsByVersionId: {} });
+    withPlacements({ getCourseActivityBoard: board });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    expect(await screen.findByDisplayValue("Probability")).toBeInTheDocument();
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    expect(await within(section).findByRole("alert")).toHaveTextContent("Unable to load placements. Board down");
+    fireEvent.click(within(section).getByRole("button", { name: "Retry placements" }));
+    expect(await within(section).findByText("No Activity introduces, practices or assesses this Topic yet.")).toBeInTheDocument();
   });
 });
