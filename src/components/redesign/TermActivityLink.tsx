@@ -12,6 +12,20 @@ export function TermActivityLinkProvider({ open, children }: { open: OpenTermAct
   return <TermActivityLinkContext.Provider value={open ?? null}>{children}</TermActivityLinkContext.Provider>;
 }
 
+/**
+ * Wraps links that sit inside an unapplied preview. Opening an Activity replaces the open inspector and
+ * drops the preview, so the link asks first.
+ */
+export function GuardPreviewLinks({ children }: { children: ReactNode }) {
+  const open = useContext(TermActivityLinkContext);
+  const guarded: OpenTermActivity | undefined = open
+    ? (id, trigger) => {
+      if (window.confirm("Opening this Activity closes the change you are previewing. Open it anyway?")) open(id, trigger);
+    }
+    : undefined;
+  return <TermActivityLinkProvider open={guarded}>{children}</TermActivityLinkProvider>;
+}
+
 /** An Activity's name. It opens the Activity when the workspace provides a way to; otherwise it is plain text. */
 export default function TermActivityLink({ termActivityId, title }: { termActivityId: Id; title: string }) {
   const open = useContext(TermActivityLinkContext);

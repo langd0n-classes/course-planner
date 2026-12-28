@@ -8,7 +8,7 @@ const prismaMock = {
 };
 
 const serviceMocks = vi.hoisted(() => ({
-  previewTermCalendar: vi.fn(),
+  previewTermCalendarWithAffects: vi.fn(),
   applyTermCalendar: vi.fn(),
   listTermCalendarExceptions: vi.fn(),
   listAcademicCalendarVersionsForInstructor: vi.fn(),
@@ -76,7 +76,7 @@ describe("term calendar and academic calendar routes", () => {
     const { ConcurrencyConflictError } = await import("@/services/redesign");
     const { POST } = await import("./terms/[id]/calendar/preview/route");
     const ids = ["10000000-0000-4000-8000-000000000002"];
-    serviceMocks.previewTermCalendar.mockRejectedValue(new ConcurrencyConflictError("The saved meeting windows changed since they were loaded"));
+    serviceMocks.previewTermCalendarWithAffects.mockRejectedValue(new ConcurrencyConflictError("The saved meeting windows changed since they were loaded"));
     const response = await POST(
       new NextRequest("http://localhost/api/terms/term-1/calendar/preview", {
         method: "POST",
@@ -85,14 +85,15 @@ describe("term calendar and academic calendar routes", () => {
       { params: Promise.resolve({ id: "term-1" }) },
     );
     expect(response.status).toBe(409);
-    expect(serviceMocks.previewTermCalendar).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ expectedPatternIds: ids }));
+    expect(serviceMocks.previewTermCalendarWithAffects).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ expectedPatternIds: ids }));
   });
 
   it("returns the teaching-day swap effects with a term calendar preview", async () => {
     const effect = { date: "2027-02-16", label: "Monday schedule", actualWeekday: 2, effectiveWeekday: 1, meets: ["Lecture"], gained: ["Lecture"], skipped: ["Lab"], blockedBy: null, eventId: "internal" };
-    serviceMocks.previewTermCalendar.mockResolvedValue({
+    serviceMocks.previewTermCalendarWithAffects.mockResolvedValue({
       kind: "preview", affectedMeetingCount: 0, previewToken: "tok", expectedCurrentCalendarSlotCount: 0,
       calendarSlotCandidates: [], conflicts: [], warnings: [], scheduleEffects: [effect],
+      affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
     });
     const { POST } = await import("./terms/[id]/calendar/preview/route");
     const response = await POST(
@@ -101,11 +102,12 @@ describe("term calendar and academic calendar routes", () => {
     );
     expect(response.status).toBe(200);
     const body = await response.json();
+    expect(body.affects).toEqual({ lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] });
     expect(body.scheduleEffects).toEqual([{ date: "2027-02-16", label: "Monday schedule", actualWeekday: 2, effectiveWeekday: 1, meets: ["Lecture"], gained: ["Lecture"], skipped: ["Lab"], blockedBy: null }]);
   });
 
   it("returns 404 for cross-instructor term calendar preview", async () => {
-    serviceMocks.previewTermCalendar.mockRejectedValue(new NotFoundError("Term not found"));
+    serviceMocks.previewTermCalendarWithAffects.mockRejectedValue(new NotFoundError("Term not found"));
     const { POST } = await import("./terms/[id]/calendar/preview/route");
     const response = await POST(
       new NextRequest("http://localhost/api/terms/term-1/calendar/preview", {
@@ -251,7 +253,7 @@ describe.each(["preview", "apply"] as const)("calendar %s error classes", (mode)
     [new CalendarSlotRemovalError("Cannot remove calendar date 2027-03-01: 1 affected meetings"), 409],
   ])("preserves status for %s", async (error, status) => {
     authMock.mockResolvedValue(instructor());
-    serviceMocks[mode === "apply" ? "applyTermCalendar" : "previewTermCalendar"].mockRejectedValue(error);
+    serviceMocks[mode === "apply" ? "applyTermCalendar" : "previewTermCalendarWithAffects"].mockRejectedValue(error);
     const { POST } = mode === "apply" ? await import("./terms/[id]/calendar/apply/route") : await import("./terms/[id]/calendar/preview/route");
     const response = await POST(new NextRequest("http://localhost/api/calendar", {
       method: "POST", body: JSON.stringify({ meetingPatterns: [], previewToken: "token", expectedCurrentCalendarSlotCount: 0 }),

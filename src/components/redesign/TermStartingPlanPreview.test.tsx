@@ -36,3 +36,10 @@ it("does not link Activities that the new Term does not have yet", () => {
   }])} /></TermActivityLinkProvider>);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
+
+it("gives each preview's headings their own IDs when two are on one page", () => {
+  render(<><TermStartingPlanReview plan={plan([])} /><TermStartingPlanReview plan={plan([])} /></>);
+  const ids = screen.getAllByRole("region").map((region) => region.getAttribute("aria-labelledby"));
+  expect(new Set(ids).size).toBe(4);
+  for (const id of ids) expect(document.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
+});

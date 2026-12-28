@@ -15,6 +15,7 @@ import MeetingPatternFields, {
   type MeetingTypeOption,
 } from "./MeetingPatternFields";
 import ScheduleEffectList from "./ScheduleEffectList";
+import TermAffectsSection from "./TermAffectsSection";
 
 type Props = { term: TermDto; onApplied: () => void | Promise<void>; onReload?: () => void | Promise<void> };
 type Pattern = {
@@ -323,6 +324,7 @@ export default function EditCalendarPanel({ term, onApplied, onReload }: Props) 
               <ul className="mt-1 list-disc pl-4 text-xs">{skipped.map((conflict, index) => <li key={`${conflict.date}-${index}`}>{conflict.message}</li>)}</ul>
             </div>
           ) : null}
+          <TermAffectsSection affects={current.affects} />
           {current.warnings.length > 0 ? <ul className="list-disc pl-4 text-xs text-amber-700">{current.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}
         </div>
       ) : null}

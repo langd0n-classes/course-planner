@@ -1,3 +1,4 @@
+import type { TermActivityRevisionDto } from "@/lib/redesign-contract";
 import { effectiveRevision } from "@/lib/term-revision-rules";
 import { createHash } from "node:crypto";
 import { ConcurrencyConflictError, DomainInvariantError } from "./errors";
@@ -6,6 +7,7 @@ import {
   type MilestoneDatingActivity,
 } from "./milestone-dating";
 import { getOwnedTermForInstructor } from "./ownership-service";
+import { changedStateAffects, withPlannedRevisions } from "./term-affects-service";
 import {
   advancePlannedRevisions,
   createRevisionSnapshots,
@@ -133,6 +135,38 @@ async function buildPreview(tx: RedesignTx, input: Input) {
 }
 export async function previewMilestoneDating(db: RedesignDb, input: Input) {
   return db.$transaction((tx) => buildPreview(tx, input));
+}
+/** The preview with what dating those milestones does to the Term's date order, for the Term workspace. */
+export async function previewMilestoneDatingWithAffects(db: RedesignDb, input: Input) {
+  return db.$transaction(async (tx) => {
+    const preview = await buildPreview(tx, input);
+    const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+    // Dating a milestone gives a deadline a day: show the order findings that adds or removes.
+    const edits = new Map<string, (current: TermActivityRevisionDto) => TermActivityRevisionDto>();
+    const ids = new Set([...preview.dates, ...preview.creates].map((item) => item.termActivityId));
+    for (const id of ids) {
+      edits.set(id, (current) => ({
+        ...current,
+        milestones: [
+          ...current.milestones.map((milestone) => {
+            const date = preview.dates.find((item) => item.termActivityId === id && item.milestoneId === milestone.id);
+            return date ? { ...milestone, occursAt: date.occursAt.toISOString(), timeZone: date.timeZone } : milestone;
+          }),
+          ...preview.creates.filter((item) => item.termActivityId === id).map(({ milestone }, index) => {
+            const date = preview.dates.find((item) => item.termActivityId === id && !item.milestoneId && item.sourceTemplateId === milestone.sourceTemplateId);
+            return {
+              id: `proposed:${id}:${index}`, termActivityRevisionId: current.id, sourceTemplateId: milestone.sourceTemplateId ?? null,
+              role: milestone.role, label: milestone.label, linkedTermActivityId: milestone.linkedTermActivityId ?? null,
+              occursAt: date ? date.occursAt.toISOString() : null, timeZone: date?.timeZone ?? milestone.timeZone ?? null,
+              anchorPolicy: milestone.anchorPolicy ?? "standalone", notes: milestone.notes ?? null, provenance: null,
+            } as TermActivityRevisionDto["milestones"][number];
+          }),
+        ],
+      }));
+    }
+    const affects = await changedStateAffects(tx, term, new Date(), (state) => withPlannedRevisions(state, edits));
+    return { ...preview, affects };
+  });
 }
 export async function applyMilestoneDating(
   db: RedesignDb,

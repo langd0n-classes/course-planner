@@ -588,6 +588,7 @@ const sampleCalendarPreview: TermCalendarPreviewResponse = {
   conflicts: [],
   warnings: [],
   scheduleEffects: [],
+  affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
 };
 const sampleCalendarApply: TermCalendarApplyRequest = {
   previewToken: "preview-token-4",

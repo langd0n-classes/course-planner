@@ -13,7 +13,7 @@ import { meetingPlacementPreviewRequestSchema } from "@/lib/redesign-schemas";
 import {
   ConcurrencyConflictError,
   DomainInvariantError,
-  previewMeetingPlacement,
+  previewMeetingPlacementWithAffects,
 } from "@/services/redesign";
 import type {
   MeetingPlacementPreviewRequest,
@@ -34,7 +34,7 @@ export async function POST(
   if (!parsed.success)
     return badRequest("Invalid request", parsed.error.flatten().fieldErrors);
   try {
-    const result = await previewMeetingPlacement(prisma, {
+    const result = await previewMeetingPlacementWithAffects(prisma, {
       instructorId: instructor.id,
       termId: id,
       ...parsed.data,

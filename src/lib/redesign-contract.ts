@@ -1419,6 +1419,7 @@ export type TermCalendarPreviewResponse = {
   warnings: string[];
   // What each teaching-day swap gains or skips under the patterns being previewed.
   scheduleEffects: TermScheduleEffectDto[];
+  affects: TermAffectsDto;
 };
 export type TermCalendarApplyRequest = {
   previewToken: string;
@@ -1749,6 +1750,7 @@ export type MeetingPlacementPreviewResponse = {
   emptySlots: Array<{ calendarSlotId: Id; date: string }>;
   alreadyDatedCount: number;
   missingMeetingTime: boolean;
+  affects: TermAffectsDto;
 };
 export type MeetingPlacementApplyRequest = MeetingPlacementPreviewRequest & { previewToken: string };
 export type MeetingPlacementApplyResponse = { kind: "applied"; placedCount: number; storedMeetingPatternCount: number };
@@ -1779,6 +1781,7 @@ export type MilestoneDatingPreviewResponse = {
   creates: MilestoneDatingItemDto[];
   undated: (MilestoneDatingItemDto & { reason: MilestoneDatingReason })[];
   alreadyDatedCount: number;
+  affects: TermAffectsDto;
 };
 export type MilestoneDatingApplyRequest = { previewToken: string };
 export type MilestoneDatingApplyResponse = { kind: "applied"; datedCount: number; createdCount: number };

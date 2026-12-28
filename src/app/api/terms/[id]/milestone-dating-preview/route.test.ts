@@ -8,7 +8,7 @@ vi.mock("@/lib/prisma", () => ({ default: {} }));
 vi.mock("@/lib/redesign-auth", () => ({ getAuthenticatedInstructor: vi.fn() }));
 vi.mock("@/services/redesign", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/services/redesign")>()),
-  previewMilestoneDating: service,
+  previewMilestoneDatingWithAffects: service,
 }));
 const auth = vi.mocked(getAuthenticatedInstructor);
 const payload = {};

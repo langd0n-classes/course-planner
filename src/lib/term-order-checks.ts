@@ -228,8 +228,10 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
     const introductions = (actions.get("introduced") ?? []).filter((o) => o.date);
     const uncovered = (uncoveredIntros.get(topicId) ?? []).sort(byOccurrence);
     for (const assessed of (actions.get("assessed") ?? []).filter((o) => o.date).sort(byOccurrence)) {
-      // A delivered assessment needs a delivered introduction; a planned one accepts a planned introduction.
-      const introduced = introductions.some((o) => o.date! <= assessed.date! && (!assessed.delivered || o.delivered));
+      // A delivered assessment needs a delivered meeting introduction. Coursework has no delivered
+      // revision, so a covered coursework introduction counts as it stands.
+      const introduced = introductions.some((o) =>
+        o.date! <= assessed.date! && (!assessed.delivered || o.delivered || !meetings.has(o.id)));
       const lost = uncovered.find((o) => o.date! <= assessed.date!) ?? null;
       if (introduced || (!lost && !assessed.delivered)) continue;
       add(

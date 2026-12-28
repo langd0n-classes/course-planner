@@ -1,6 +1,6 @@
 import { useId } from "react";
 import type { CoverageLevel, TermAffectsDto, TermAffectsOrderFindingDto } from "@/lib/redesign-contract";
-import TermActivityLink from "./TermActivityLink";
+import TermActivityLink, { GuardPreviewLinks } from "./TermActivityLink";
 import { hasTermAffects } from "@/lib/term-affects";
 
 const LEVEL_LABELS: Record<CoverageLevel, string> = { introduced: "Introduced", practiced: "Practiced", assessed: "Assessed" };
@@ -37,6 +37,7 @@ export default function TermAffectsSection({ affects }: { affects: TermAffectsDt
   const { lostTopicActions, orderFindings, resolvedOrderFindings, modules } = affects;
   const headingId = useId();
   return (
+    <GuardPreviewLinks>
     <section aria-labelledby={headingId} className="space-y-1 text-sm">
       <h4 id={headingId} className="font-medium">Affects</h4>
       {hasTermAffects(affects) ? (<>
@@ -61,5 +62,6 @@ export default function TermAffectsSection({ affects }: { affects: TermAffectsDt
         ) : null}
       </>) : <p>Nothing in the teaching plan is affected.</p>}
     </section>
+    </GuardPreviewLinks>
   );
 }

@@ -72,8 +72,8 @@ export function describeOrderFinding(
 ): TermAffectsOrderFindingDto {
   return {
     kind, topicId, topicTitle: topicId ? topicTitles.get(topicId) ?? null : null, termActivityIds,
-    activityTitles: [activityTitles.get(termActivityIds[0]) ?? termActivityIds[0],
-      termActivityIds[1] ? activityTitles.get(termActivityIds[1]) ?? termActivityIds[1] : null],
+    activityTitles: [activityTitles.get(termActivityIds[0]) ?? "an Activity",
+      termActivityIds[1] ? activityTitles.get(termActivityIds[1]) ?? "an Activity" : null],
     ...(milestoneId ? { milestoneId } : {}), dates, sentence,
   };
 }

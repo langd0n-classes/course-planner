@@ -11,9 +11,19 @@ The checks stay advisory. No finding blocks a preview or an Apply.
   an effect, so the section does not say "Nothing in the teaching plan is affected." The contract
   field is `resolvedOrderFindings`, required on `TermAffectsDto`. The server always fills it.
 - **Every date-changing preview shows it.** The calendar exception preview, the delivery
-  correction and Term Activity schedule previews, and the bulk confirm preview all render
-  `TermAffectsSection`. Before this change the schedule form (`TargetedScheduleForm`) received
-  `affects` and did not show it. It does now.
+  correction and Term Activity schedule previews (`TargetedScheduleForm`), the bulk confirm
+  preview, and the meeting placement, milestone dating and Edit calendar previews all render
+  `TermAffectsSection`. The three bulk previews compute it in `previewMeetingPlacementWithAffects`,
+  `previewMilestoneDatingWithAffects` and `previewTermCalendarWithAffects`. The routes call these.
+  The plain `preview…` functions are unchanged and carry no Affects. The preview token does not
+  cover it. Each builds the Term's calendar input as it will stand after the change
+  (`changedStateAffects` in `term-affects-service.ts`) and diffs the two states.
+- **Edit calendar rarely reports.** Applying a calendar edit never moves a placed meeting: it
+  keeps its slot and start time, and a slot that holds a meeting cannot be removed. The preview
+  still runs both states through the checker, so a change that does move a date is reported.
+- **Links keep the preview.** A link inside an Affects section asks before it opens an Activity,
+  because the inspector then replaces the open one and the unapplied preview is lost
+  (`GuardPreviewLinks`). The findings panel has no preview, so its links open at once.
 - **Starting-plan preview.** A new Term has no findings, so every finding in the plan is one the
   plan adds and none is removed. The server runs the same checker on the plan as placed
   (`checkStartingPlanOrder`, `src/lib/term-start-order.ts`) and returns `orderFindings` on
@@ -27,8 +37,9 @@ The checks stay advisory. No finding blocks a preview or an Apply.
   either (a) a delivered Introduced action of the Topic, dated on or before it, is marked not
   covered, or (b) the Assessed action is itself in a delivered revision.
   "Counts" means: a covered Introduced action dated on or before the assessment's date. When the
-  assessment is delivered, the introduction must be delivered too. A planned introduction
-  before a planned assessment is accepted, because the plan may still be on track.
+  assessment is delivered, a meeting introduction must be delivered too. Coursework has no
+  delivered revision, so a covered coursework introduction counts as it stands. A planned
+  introduction before a planned assessment is accepted, because the plan may still be on track.
 - **Same-day introductions count.** An introduction on the assessment's date is accepted, as in the
   existing "before introduced" checks (strict "before" comparison).
 - **A not covered Assessed action is ignored.** It is not an assessment that happened. An
@@ -40,16 +51,13 @@ The checks stay advisory. No finding blocks a preview or an Apply.
 - **A finding links the Activities it names.** The second Activity is the not covered
   introduction when one exists (its date is the second date), otherwise null.
 - **Names come with the finding.** `TermAffectsOrderFindingDto` carries `topicTitle` (the Topic's
-  current title) and `activityTitles` (the effective revision's title, else the adopted label, in
+  current title, also in the starting-plan preview) and `activityTitles` (the effective revision's title, else the adopted label, or "an Activity" when neither exists, in
   the state the finding comes from: the proposed state for added findings, the current state for
   removed ones). Each item reads: sentence, "Topic: <title>", then each Activity with its date.
 - **Links open the Activity in the Term workspace.** A Term Activity has no page of its own. The
   link opens the same inspector the calendar uses (`ModuleCalendarControls.openItem`). A React
   context (`TermActivityLinkProvider`) carries the opener, so previews inside the inspector or the
   Today panel need no new props. Without a provider the Activity name is plain text.
-- **Previews not changed.** The meeting placement, milestone dating, and Edit calendar previews
-  also move dates. They do not show Affects, because their services build many revisions at once and
-  have no proposed-state function yet. A later change can add one.
 - **Acceptance.** Spec 15 follows the demo Term: it finds a meeting that introduces a Topic that an
   Activity assesses and nothing else introduces, records it as not covered, and checks the preview
   adds the finding (with Topic, Activity names, dates and links). It applies the correction, checks the

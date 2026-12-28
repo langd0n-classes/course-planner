@@ -78,12 +78,27 @@ it("lists the findings the change removes apart from the ones it adds", () => {
 
 it("links each named Activity when the workspace can open it, and leaves plain text otherwise", () => {
   const open = vi.fn();
+  vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<TermActivityLinkProvider open={open}><TermAffectsSection affects={{ ...none, orderFindings: [finding] }} /></TermActivityLinkProvider>);
   fireEvent.click(screen.getByRole("button", { name: "Lab 1" }));
   expect(open).toHaveBeenCalledWith("early", expect.any(HTMLElement));
   expect(screen.getByRole("button", { name: "Lecture 3" })).toBeInTheDocument();
+  vi.restoreAllMocks();
   cleanup();
   render(<TermAffectsSection affects={{ ...none, orderFindings: [finding] }} />);
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
   expect(screen.getByText("Lab 1")).toBeInTheDocument();
+});
+
+it("asks before a link replaces the open inspector and drops the unapplied preview", () => {
+  const open = vi.fn();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<TermActivityLinkProvider open={open}><TermAffectsSection affects={{ ...none, orderFindings: [finding] }} /></TermActivityLinkProvider>);
+  fireEvent.click(screen.getByRole("button", { name: "Lab 1" }));
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(open).not.toHaveBeenCalled();
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Lab 1" }));
+  expect(open).toHaveBeenCalledWith("early", expect.any(HTMLElement));
+  confirm.mockRestore();
 });

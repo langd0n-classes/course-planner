@@ -252,6 +252,12 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
   const prerequisites = await tx.topicPrerequisite.findMany({
     where: { courseId: input.courseId }, orderBy: [{ topicId: "asc" }, { prerequisiteTopicId: "asc" }],
   });
+  // A Topic carries its current title in every view, however old the version an Activity references.
+  const topicIds = [...new Set(activities.flatMap((row) => row.topicActions.map(({ topicVersion }) => topicVersion.topicId)))];
+  const currentTitles = new Map<string, string>((topicIds.length ? await tx.topic.findMany({
+    where: { id: { in: topicIds } }, select: { id: true, currentVersion: { select: { title: true } } }, orderBy: { id: "asc" },
+  }) : []).flatMap((topic: { id: string; currentVersion: { title: string } | null }) =>
+    topic.currentVersion ? [[topic.id, topic.currentVersion.title] as [string, string]] : []));
   const orderFindings = checkStartingPlanOrder({
     prerequisites: prerequisites.map(toTopicPrerequisiteDto),
     timeZone: calendar.patterns?.[0]?.timeZone ?? "UTC",
@@ -260,7 +266,7 @@ export async function buildTermStartingPlan(tx: RedesignTx, input: {
       meeting: row.activityTypeVersion.activityType.behaviorFamily === "meeting",
       date: placements.get(row.id)?.date ?? null, startsAt: placements.get(row.id)?.startsAt ?? null,
       topicActions: row.topicActions.map(({ topicVersionId, topicVersion, action }) => ({
-        topicVersionId, topicId: topicVersion.topicId, title: topicVersion.title, action,
+        topicVersionId, topicId: topicVersion.topicId, title: currentTitles.get(topicVersion.topicId) ?? topicVersion.title, action,
       })),
       // The apply creates a milestone only for a template with a link.
       milestones: row.plannedActivityVersion.milestoneTemplates.flatMap((template) => {

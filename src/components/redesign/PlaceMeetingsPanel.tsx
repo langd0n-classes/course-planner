@@ -6,6 +6,7 @@ import type {
   DefaultMeetingTimeDto,
   MeetingPlacementPreviewResponse,
 } from "@/lib/redesign-contract";
+import TermAffectsSection from "./TermAffectsSection";
 
 type Props = { termId: string; onApplied: () => void | Promise<void> };
 const fieldClass =
@@ -243,6 +244,7 @@ export default function PlaceMeetingsPanel({ termId, onApplied }: Props) {
               </ul>
             </>
           ) : null}
+          {preview.placements.length ? <TermAffectsSection affects={preview.affects} /> : null}
         </div>
       ) : null}
       <button

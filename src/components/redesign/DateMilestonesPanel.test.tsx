@@ -27,6 +27,7 @@ const preview: MilestoneDatingPreviewResponse = {
     },
   ],
   alreadyDatedCount: 2,
+  affects: { lostTopicActions: [], orderFindings: [], resolvedOrderFindings: [], modules: [] },
 };
 afterEach(() => setMockBackend(null));
 function mount(onApplied = vi.fn()) {
@@ -151,4 +152,19 @@ it.each([
   expect(
     await screen.findByText(`Practice due: ${sentence}`),
   ).toBeInTheDocument();
+});
+it("shows the order findings the dating adds and the ones it removes", async () => {
+  const finding = {
+    kind: "practiced_before_introduced", topicId: "t", topicTitle: "Sampling", termActivityIds: ["work", "meeting"] as [string, string],
+    activityTitles: ["Practice", "Lecture"] as [string, string], dates: ["2020-03-05", "2020-03-06"] as [string, string],
+    sentence: "Sampling is practiced before it is introduced.",
+  };
+  setMockBackend({ previewMilestoneDating: async () => ({
+    ...preview, affects: { lostTopicActions: [], orderFindings: [finding], resolvedOrderFindings: [{ ...finding, kind: "never_introduced", sentence: "Sampling is never introduced." }], modules: [] },
+  }) });
+  mount();
+  const section = await screen.findByRole("region", { name: "Affects" });
+  expect(section).toHaveTextContent("Sampling is practiced before it is introduced.");
+  expect(section).toHaveTextContent("No longer reported");
+  expect(section).toHaveTextContent("Sampling is never introduced.");
 });

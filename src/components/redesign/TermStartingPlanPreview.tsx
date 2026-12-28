@@ -1,5 +1,6 @@
 "use client";
 
+import { useId } from "react";
 import type { TermStartingPlanPreview } from "@/lib/redesign-contract";
 import TermPlanChanges from "./TermPlanChanges";
 import { OrderFinding } from "./TermAffectsSection";
@@ -14,16 +15,18 @@ const changeLabels = {
 
 export default function TermStartingPlanReview({ plan }: { plan: TermStartingPlanPreview }) {
   const { delivery } = plan;
+  const previewId = useId();
+  const orderId = useId();
   const unplaced = plan.activities.filter(activity => activity.meeting && !activity.date).length;
   const milestones = plan.activities.flatMap(activity => activity.milestones);
   const undated = milestones.filter(milestone => milestone.linked && !milestone.date).length;
   const withoutLink = milestones.filter(milestone => !milestone.linked).length;
 
   return (
-    <section aria-labelledby="starting-plan-preview" className="mb-4 rounded-2xl border border-slate-200 p-4 text-sm text-slate-800">
-      <h3 id="starting-plan-preview" className="font-semibold">Starting plan preview</h3>
-      <section aria-labelledby="starting-plan-order" className="mt-2">
-        <h4 id="starting-plan-order" className="font-medium">Date order in this plan</h4>
+    <section aria-labelledby={previewId} className="mb-4 rounded-2xl border border-slate-200 p-4 text-sm text-slate-800">
+      <h3 id={previewId} className="font-semibold">Starting plan preview</h3>
+      <section aria-labelledby={orderId} className="mt-2">
+        <h4 id={orderId} className="font-medium">Date order in this plan</h4>
         {plan.orderFindings.length ? (
           // The Activities belong to a Term that does not exist yet, so they are named but not linked.
           <TermActivityLinkProvider open={undefined}>

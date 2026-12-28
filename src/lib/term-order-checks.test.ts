@@ -589,6 +589,28 @@ describe("review regressions", () => {
       const exam = meeting("exam", "2026-02-10", "assessed");
       expect(checkTermOrder(build(intro, exam)).findings).toEqual([]);
     });
+    it("accepts a planned coursework introduction before a delivered assessment", () => {
+      const work = meeting("work", null);
+      work.revision.detail = { behaviorFamily: "coursework", lifecycleState: null, deliveryNotes: null };
+      work.revision.milestones = [milestone("2026-02-01")];
+      const exam = delivered(meeting("exam", "2026-02-10", "assessed"));
+      expect(checkTermOrder(build(work, exam)).findings).toEqual([]);
+    });
+    it("accepts a delivered coursework assessment after a coursework introduction", () => {
+      const work = meeting("work", null);
+      work.revision.detail = { behaviorFamily: "coursework", lifecycleState: null, deliveryNotes: null };
+      work.revision.milestones = [milestone("2026-02-01")];
+      const exam = meeting("exam", null, "assessed");
+      exam.revision.detail = { behaviorFamily: "coursework", lifecycleState: null, deliveryNotes: null };
+      exam.revision.milestones = [milestone("2026-02-10")];
+      exam.activity.deliveredRevisionId = exam.revision.id;
+      expect(checkTermOrder(build(work, exam)).findings).toEqual([]);
+    });
+    it("still requires a meeting introduction to be delivered", () => {
+      const intro = meeting("intro", "2026-02-01");
+      const exam = delivered(meeting("exam", "2026-02-10", "assessed"));
+      expect(checkTermOrder(build(intro, exam)).findings.map(({ kind }) => kind)).toEqual(["assessed_after_uncovered_introduction"]);
+    });
     it("ignores an assessment that was itself recorded as not covered", () => {
       const intro = delivered(meeting("intro", "2026-02-01"), notCovered);
       const exam = delivered(meeting("exam", "2026-02-10", "assessed"), notCovered);

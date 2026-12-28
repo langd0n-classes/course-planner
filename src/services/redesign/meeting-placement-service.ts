@@ -10,6 +10,7 @@ import {
   type MeetingPlacementInput,
 } from "./meeting-placement";
 import { getOwnedTermForInstructor } from "./ownership-service";
+import { changedStateAffects, withPlannedRevisions } from "./term-affects-service";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
 import {
   advancePlannedRevisions,
@@ -214,6 +215,22 @@ export async function previewMeetingPlacement(db: RedesignDb, input: Input) {
   return db.$transaction(async (tx) => {
     const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
     return buildPreview(tx, input, term);
+  });
+}
+/** The preview with what its placements do to the Term's date order, for the Term workspace. */
+export async function previewMeetingPlacementWithAffects(db: RedesignDb, input: Input) {
+  return db.$transaction(async (tx) => {
+    const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
+    const preview = await buildPreview(tx, input, term);
+    const byId = new Map(preview.placements.map((placement) => [placement.termActivityId, placement]));
+    const affects = await changedStateAffects(tx, term, (input.now ?? (() => new Date()))(), (state) =>
+      withPlannedRevisions(state, new Map([...byId].map(([id, placement]) => [id, (current) => current.detail.behaviorFamily === "meeting"
+        ? { ...current, detail: {
+          ...current.detail, calendarSlotId: placement.calendarSlotId,
+          startsAt: placement.startsAt.toISOString(), endsAt: placement.endsAt?.toISOString() ?? null,
+        } }
+        : current]))));
+    return { ...preview, affects };
   });
 }
 export async function applyMeetingPlacement(
