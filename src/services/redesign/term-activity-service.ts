@@ -89,7 +89,7 @@ type AdoptionCandidate = {
   };
 };
 
-function snapshotDetailFromVersion(version: {
+export function snapshotDetailFromVersion(version: {
   meetingDetail?: { modality: string | null } | null;
   courseworkDetail?: { effortMinMinutes?: number | null; effortMaxMinutes?: number | null } | null;
   assessmentDetail?: { modality: string | null } | null;

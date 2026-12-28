@@ -1,5 +1,4 @@
-import { NotFoundError } from "@/services/redesign/errors";
-import { ConcurrencyConflictError } from "@/services/redesign/errors";
+import { ConcurrencyConflictError, NotFoundError } from "@/services/redesign/errors";
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { ok, badRequest, notFound, unauthorized, conflict } from "@/lib/api-helpers";
@@ -78,7 +77,8 @@ export async function DELETE(_request: NextRequest, { params }: { params: Promis
     const term = await archiveTerm(prisma, instructor.id, id);
     return ok({ term: toTermDto(term) } satisfies UpdateTermResponse);
   } catch (error) {
-    if (error instanceof DomainInvariantError) return notFound(error.message);
+    if (error instanceof NotFoundError) return notFound(error.message);
+    if (error instanceof DomainInvariantError) return conflict(error.message);
     throw error;
   }
 }

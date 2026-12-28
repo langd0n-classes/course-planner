@@ -699,7 +699,7 @@ export type TermDto = {
   clonedFromId: Id | null;
   archivedAt: IsoDateTime | null;
 };
-export type CreateTermRequest = {
+export type CreateTermRequest = TermStartingPlanOptions & {
   mode: "preview" | "apply";
   courseId: Id;
   institutionId: Id;
@@ -713,7 +713,7 @@ export type CreateTermRequest = {
 };
 // Create a Term from a named institution term. The calendar version is pinned
 // when applied; the Term's dates come from the institution calendar.
-export type CreateInstitutionTermOfferingRequest = {
+export type CreateInstitutionTermOfferingRequest = TermStartingPlanOptions & {
   mode: "preview" | "apply";
   courseId: Id;
   institutionId: Id;
@@ -768,8 +768,38 @@ export type TermScheduleEffectDto = {
   // A course Add or Replace that sets the date's final meeting; absent for ordinary swaps.
   courseOverride?: { action: "add" | "replace"; label: string; movedTo: string | null } | null;
 };
+export type TermStartingSource =
+  | { kind: "earlier"; sourceTermId: Id }
+  | { kind: "current" };
+
+export type TermStartingPlanOptions = {
+  startFrom?: TermStartingSource;
+  startingPlanToken?: string;
+};
+
+export type TermStartingPlanPreview = {
+  previewToken: string;
+  sourceTerm: { id: Id; name: string } | null;
+  modules: { id: Id; title: string; revision: number; sequence: number;
+    topicChanges: { topicId: Id; title: string; kind: "added" | "removed" | "changed" | "reordered";
+      plannedSequence: number | null; deliveredSequence: number | null }[] }[];
+  activities: { id: Id; label: string; revision: number; meeting: boolean; date: IsoDate | null;
+    droppedTopicActions: { topicVersionId: Id; title: string; action: CoverageLevel }[];
+    milestones: { id: Id; label: string; date: IsoDate | null; linked: boolean }[] }[];
+  delivery: {
+    changes: { planned: TermActivityRevisionDto; delivered: TermActivityRevisionDto }[];
+    deliveredOnly: { id: Id; title: string }[];
+    archived: { id: Id; title: string }[];
+    exceptions: TermCalendarExceptionDto[];
+    slots: { id: Id; date: IsoDate }[];
+    topicLabels: { id: Id; title: string }[];
+    timeZone: string;
+  };
+};
+
 export type CreateTermPreviewResponse = {
   kind: "preview";
+  startingPlan?: TermStartingPlanPreview;
   calendarSlotCandidates: CalendarSlotCandidateDto[];
   conflicts: CalendarMaterializationConflictDto[];
   warnings: string[];
@@ -786,7 +816,7 @@ export type CreateTermApplyResponse = {
 };
 export type CreateTermResponse = CreateTermPreviewResponse | CreateTermApplyResponse;
 export type GetTermResponse = { term: TermDto };
-export type UpdateTermRequest = Partial<Omit<CreateTermRequest, "mode" | "courseId" | "institutionId">>;
+export type UpdateTermRequest = Partial<Omit<CreateTermRequest, "mode" | "courseId" | "institutionId" | keyof TermStartingPlanOptions>>;
 export type UpdateTermResponse = { term: TermDto };
 
 // Term lifecycle is an explicit state machine (planned -> active -> closed,

@@ -29,6 +29,8 @@ export async function transitionTermLifecycle(
     await lockTermRow(tx, input.termId);
     const term = await getOwnedTermForInstructor(tx, input.instructorId, input.termId);
 
+    if (term.archivedAt) throw new DomainInvariantError("Deleted Terms cannot change status");
+
     const edge = ALLOWED_TRANSITIONS[input.transition];
     if (term.status !== input.expectedStatus) {
       throw new ConcurrencyConflictError("Term status changed while this transition was in progress");

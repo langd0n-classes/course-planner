@@ -12,6 +12,8 @@ import type {
   InstitutionDto,
   InstitutionTermDto,
   MeetingPatternDto,
+  TermDto,
+  TermStartingSource,
 } from "@/lib/redesign-contract";
 import { redesignApi, type TermCreationInput } from "@/lib/redesign-api-client";
 import { displayInstitutionName } from "@/lib/display-institution-name";
@@ -19,6 +21,7 @@ import { isValidTimeZone } from "@/lib/time-zone";
 import ActionNotice from "./ActionNotice";
 import InstitutionTermPicker, { InstitutionTermSource, type InstitutionTermPickerHandle } from "./InstitutionTermPicker";
 import ScheduleEffectList from "./ScheduleEffectList";
+import TermStartingPlanReview from "./TermStartingPlanPreview";
 import MeetingPatternFields, {
   buildMeetingPatterns,
   patternsComplete,
@@ -43,6 +46,7 @@ type Props = {
   courseId: Id;
   institutions: InstitutionDto[];
   calendars: AcademicCalendarDto[];
+  earlierTerms?: TermDto[];
   // The instructor's meeting Activity Types; each gets its own day and time fields.
   meetingTypes?: MeetingTypeOption[];
   onTermCreated: () => void;
@@ -97,6 +101,7 @@ export default function CreateTermPanel({
   courseId,
   institutions,
   calendars,
+  earlierTerms = [],
   meetingTypes = [],
   onTermCreated,
   onResolveMissingInstitution,
@@ -111,6 +116,7 @@ export default function CreateTermPanel({
   const initialInstitutionId = institutions.find((institution) => calendars.some((calendar) => calendar.institutionId === institution.id))?.id ?? institutions[0]?.id ?? "";
   const [institutionId, setInstitutionId] = useState(initialInstitutionId);
   const [academicCalendarId, setAcademicCalendarId] = useState("");
+  const [startingOption, setStartingOption] = useState("");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [startDate, setStartDate] = useState("");
@@ -182,6 +188,13 @@ export default function CreateTermPanel({
   }, [academicCalendarId]);
 
   const selectedTerm = institutionTerms.find((term) => term.name === selectedTermName) ?? null;
+  const targetStart = manualDates ? startDate : selectedTerm?.instructionalStart;
+  const sourceTerms = earlierTerms.filter(term => !term.archivedAt)
+    .sort((left, right) => right.startDate.localeCompare(left.startDate));
+  const selectedSource = sourceTerms.find(term => term.id === startingOption);
+  const sourceStartsTooLate = (term: TermDto) => Boolean(targetStart && term.startDate >= targetStart);
+  const invalidSource = Boolean(startingOption && startingOption !== "current" &&
+    (!selectedSource || sourceStartsTooLate(selectedSource)));
 
   async function loadCalendarVersion(calendarId: Id) {
     // Generation guard: a newer selection invalidates any in-flight load, so a
@@ -206,8 +219,12 @@ export default function CreateTermPanel({
   }
 
   function currentRequest(): TermCreationInput {
+    const startFrom: TermStartingSource | undefined = startingOption === "current" ? { kind: "current" }
+      : startingOption ? { kind: "earlier", sourceTermId: startingOption } : undefined;
+    const startingPlan = startFrom ? { startFrom } : {};
     if (manualDates) {
       return {
+        ...startingPlan,
         courseId,
         institutionId,
         academicCalendarId,
@@ -219,6 +236,7 @@ export default function CreateTermPanel({
       };
     }
     return {
+      ...startingPlan,
       courseId,
       institutionId,
       academicCalendarId,
@@ -232,6 +250,7 @@ export default function CreateTermPanel({
 
   async function handlePreview(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (invalidSource) return;
     setApplyOutcome(null);
     const request = currentRequest();
     const formData: FormData = { name, request };
@@ -249,11 +268,15 @@ export default function CreateTermPanel({
   }
 
   async function handleApply() {
-    if (panelState.phase !== "preview") return;
-    const { formData } = panelState;
+    if (panelState.phase !== "preview" || panelState.applying) return;
+    const { formData, preview } = panelState;
+    const request = preview.startingPlan
+      ? { ...formData.request, startingPlanToken: preview.startingPlan.previewToken }
+      : formData.request;
     setPanelState({ ...panelState, applying: true, error: null });
     try {
-      await redesignApi.applyTermCreation(formData.request);
+      await redesignApi.applyTermCreation(request);
+      setStartingOption("");
       setCode("");
       setName("");
       setStartDate("");
@@ -261,7 +284,9 @@ export default function CreateTermPanel({
       setSelectedDays([]);
       setPatternRows({});
       setPanelState({ phase: "form", submitting: false, error: null });
-      setApplyOutcome("Term created. Calendar slots remain planning containers until activities are adopted and scheduled separately.");
+      setApplyOutcome(preview.startingPlan
+        ? "Term and starting plan created."
+        : "Term created. Calendar slots remain planning containers until activities are adopted and scheduled separately.");
       onTermCreated();
     } catch (err) {
       setPanelState({
@@ -277,6 +302,7 @@ export default function CreateTermPanel({
   }
 
   const formDisabled =
+    invalidSource ||
     institutions.length === 0 ||
     visibleCalendars.length === 0 ||
     (manualDates ? selectedDays.length === 0 : !selectedTerm || !patternsComplete(meetingTypes, patternRows) || !isValidTimeZone(timeZone.trim())) ||
@@ -308,6 +334,8 @@ export default function CreateTermPanel({
             Review the proposed calendar before creating this term.
           </p>
         </div>
+
+        {preview.startingPlan && <TermStartingPlanReview plan={preview.startingPlan} />}
 
         <dl className="grid gap-3 sm:grid-cols-3">
           <div className="rounded-2xl bg-slate-50 p-3">
@@ -506,7 +534,7 @@ export default function CreateTermPanel({
           </div>
         ) : null}
 
-        {error ? <p className="mt-3 text-sm text-rose-700">{error}</p> : null}
+        {error ? <p className="mt-3 text-sm text-rose-700" role="alert">{error}</p> : null}
 
         <div className="mt-5 flex gap-3">
           <button
@@ -649,6 +677,28 @@ export default function CreateTermPanel({
         </>
         ) : null}
       </div>
+
+      <label className="mt-4 block text-sm text-slate-700">
+        <span className="mb-1 block font-medium">Starting plan</span>
+        <select
+          aria-label="Starting plan"
+          aria-invalid={invalidSource || undefined}
+          aria-describedby={invalidSource ? "starting-plan-source-error" : undefined}
+          value={startingOption}
+          onChange={(event) => setStartingOption(event.target.value)}
+          disabled={submitting}
+          className="w-full rounded-lg border border-slate-300 px-3 py-2"
+        >
+          <option value="">Start with an empty plan</option>
+          {sourceTerms.map(term => (
+            <option key={term.id} value={term.id} disabled={sourceStartsTooLate(term)}>Plan from {term.name}</option>
+          ))}
+          <option value="current">Adopt all Learning Modules at their current version</option>
+        </select>
+        {invalidSource && <span id="starting-plan-source-error" role="alert" className="mt-1 block text-rose-700">
+          Choose a source Term that starts before the new Term.
+        </span>}
+      </label>
 
       {!manualDates && selectedTerm ? <InstitutionTermSource term={selectedTerm} /> : null}
 

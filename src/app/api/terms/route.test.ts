@@ -37,3 +37,33 @@ describe.each(["mid-flight", "back-test"] as const)("past-dated Term contract an
     }
   });
 });
+
+describe("Term starting plan", () => {
+  const sourceTermId = "10101010-1010-4010-8010-101010101010";
+  const request = createPastDatedTermFixture("back-test").createRequest;
+
+  it("forwards the earlier Term selection and includes its starting plan in preview", async () => {
+    const startingPlan = { previewToken: "reviewed", modules: [] };
+    preview.mockResolvedValueOnce({ calendarSlotCandidates: [], conflicts: [], warnings: [], startingPlan });
+    const { POST } = await import("./route");
+    const response = await POST(new NextRequest("http://localhost/api/terms", {
+      method: "POST",
+      body: JSON.stringify({ ...request, mode: "preview", startFrom: { kind: "earlier", sourceTermId } }),
+    }));
+    expect(response.status).toBe(200);
+    expect(preview).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      startFrom: { kind: "earlier", sourceTermId },
+    }));
+    expect(await response.json()).toMatchObject({ startingPlan });
+  });
+
+  it("requires a reviewed preview before applying a starting plan", async () => {
+    const { POST } = await import("./route");
+    const response = await POST(new NextRequest("http://localhost/api/terms", {
+      method: "POST",
+      body: JSON.stringify({ ...request, mode: "apply", startFrom: { kind: "current" } }),
+    }));
+    expect(response.status).toBe(400);
+    expect(apply).not.toHaveBeenCalled();
+  });
+});

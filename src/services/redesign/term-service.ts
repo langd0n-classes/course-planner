@@ -1,3 +1,6 @@
+import type { TermStartingPlanOptions, TermStartingPlanPreview } from "@/lib/redesign-contract";
+import { dateOnly } from "@/lib/term-revision-rules";
+import { applyTermStartingPlan, assertReviewedStartingPlan, buildTermStartingPlan } from "./term-start-service";
 import { isValidTimeZone } from "../../lib/time-zone";
 import { assertTermCodeAvailable, rethrowTermWriteError, validateTermDates } from "./term-validation";
 import { DomainInvariantError } from "./errors";
@@ -16,7 +19,7 @@ import {
 import { loadInstitutionTerms, normalizeTermName, type InstitutionTermSummary } from "./institution-term-service";
 import { assertInstructorInstitution } from "./course-service";
 import { assertSameCourse } from "./invariants";
-import { assertMeetingPatternTypeVersion, getOwnedCourseForInstructor, getOwnedTermForInstructor } from "./ownership-service";
+import { assertMeetingPatternTypeVersion, getOwnedCourseForInstructor, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import type { RedesignDb, RedesignTx } from "./types";
 
 export type SharedTermMeetingPatternInput = {
@@ -28,7 +31,7 @@ export type SharedTermMeetingPatternInput = {
   timeZone?: string | null;
 };
 
-type BaseCreateTermInput = {
+type BaseCreateTermInput = TermStartingPlanOptions & {
   instructorId: string;
   courseId: string;
   institutionId?: string;
@@ -66,6 +69,7 @@ export type TermCreationPreview = {
   calendarSlotCandidates: CalendarMaterializationPreview["candidates"];
   conflicts: CalendarMaterializationPreview["conflicts"];
   warnings: string[];
+  startingPlan?: TermStartingPlanPreview;
   // Present when the Term is created from an institution term.
   calendarSource?: TermCalendarSourceSummary;
   scheduleEffects?: SwapScheduleEffect[];
@@ -106,8 +110,10 @@ export async function previewTermCreation(db: RedesignDb, input: CreateTermInput
   if (input.institutionTerm) {
     return db.$transaction(async (tx) => {
       const shared = await materializeInstitutionTermOffering(tx, input);
+      const plan = await buildTermStartingPlan(tx, input, { ...shared, swaps: shared.scheduleEffects });
       return {
         kind: "preview" as const,
+        startingPlan: plan?.preview,
         calendarSlotCandidates: shared.candidates,
         conflicts: shared.conflicts,
         warnings: shared.warnings,
@@ -127,8 +133,10 @@ export async function previewTermCreation(db: RedesignDb, input: CreateTermInput
       meetingPattern: input.meetingPattern ?? null,
     });
 
+    const plan = await buildTermStartingPlan(tx, input, { ...dates, candidates: preview.candidates });
     return {
       kind: "preview",
+      startingPlan: plan?.preview,
       calendarSlotCandidates: preview.candidates,
       conflicts: preview.conflicts,
       warnings: preview.warnings,
@@ -154,6 +162,8 @@ export async function applyTermCreation(
       throw new DomainInvariantError("Term creation preview contains materialization conflicts; resolve them before apply");
     }
 
+    const plan = await buildTermStartingPlan(tx, input, { ...dates, candidates: preview.candidates });
+    assertReviewedStartingPlan(plan, input.startingPlanToken);
     const term = await tx.term.create({
       data: {
         courseId: input.courseId,
@@ -163,12 +173,13 @@ export async function applyTermCreation(
         name: input.name,
         ...dates,
         meetingPattern: input.meetingPattern,
-        clonedFromId: input.clonedFromId ?? null,
+        clonedFromId: plan?.preview.sourceTerm?.id ?? input.clonedFromId ?? null,
       },
     });
 
+    const slots = new Map<string, string>();
     for (const candidate of preview.candidates) {
-      await tx.calendarSlot.create({
+      const slot = await tx.calendarSlot.create({
         data: {
           termId: term.id,
           academicCalendarEventId: candidate.academicCalendarEventId,
@@ -181,7 +192,9 @@ export async function applyTermCreation(
           capacityReason: candidate.capacityReason,
         },
       });
+      if (plan?.activities.length) slots.set(dateOnly(candidate.date), slot.id);
     }
+    await applyTermStartingPlan(tx, term, input.instructorId, plan, slots);
 
     return {
       kind: "applied",
@@ -189,7 +202,7 @@ export async function applyTermCreation(
       calendarSlotCount: preview.candidates.length,
       warnings: preview.warnings,
     } as const;
-  }).catch((error: unknown) => rethrowTermWriteError(error, input.code));
+  }, input.startFrom ? { timeout: 60_000 } : undefined).catch((error: unknown) => rethrowTermWriteError(error, input.code));
 }
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -287,6 +300,12 @@ async function materializeInstitutionTermOffering(tx: RedesignTx, input: Institu
       orderBy: [{ startsOn: "asc" }, { endsOn: "asc" }, { id: "asc" }],
     }),
   ]);
+  const patternTypes: { id: string; activityTypeId: string }[] = input.startFrom && patterns.length
+    ? await tx.activityTypeVersion.findMany({
+        where: { id: { in: patterns.map(pattern => pattern.activityTypeVersionId) } },
+        select: { id: true, activityTypeId: true },
+      }) : [];
+  const typeIds = new Map(patternTypes.map(type => [type.id, type.activityTypeId]));
   const dayPatterns: DayMapPattern[] = patterns.map((pattern) => ({
     activityTypeVersionId: pattern.activityTypeVersionId,
     label: pattern.label,
@@ -313,7 +332,7 @@ async function materializeInstitutionTermOffering(tx: RedesignTx, input: Institu
     institutionId,
     versionId,
     source,
-    patterns,
+    patterns: patterns.map(pattern => ({ ...pattern, activityTypeId: typeIds.get(pattern.activityTypeVersionId) })),
     startDate,
     endDate,
     candidates,
@@ -330,6 +349,8 @@ async function applyInstitutionTermCreation(db: RedesignDb, input: InstitutionTe
     if (shared.conflicts.length > 0) {
       throw new DomainInvariantError("Term creation preview contains calendar conflicts; resolve them before apply");
     }
+    const plan = await buildTermStartingPlan(tx, input, { ...shared, swaps: shared.scheduleEffects });
+    assertReviewedStartingPlan(plan, input.startingPlanToken);
     const term = await tx.term.create({
       data: {
         courseId: input.courseId,
@@ -342,7 +363,7 @@ async function applyInstitutionTermCreation(db: RedesignDb, input: InstitutionTe
         startDate: shared.startDate,
         endDate: shared.endDate,
         meetingPattern: legacyMeetingPattern(shared.patterns),
-        clonedFromId: input.clonedFromId ?? null,
+        clonedFromId: plan?.preview.sourceTerm?.id ?? input.clonedFromId ?? null,
       },
     });
     await tx.termMeetingPattern.createMany({
@@ -371,13 +392,17 @@ async function applyInstitutionTermCreation(db: RedesignDb, input: InstitutionTe
         capacityReason: candidate.capacityReason,
       })),
     });
+    const persistedSlots: { id: string; date: Date }[] = plan?.activities.length
+      ? await tx.calendarSlot.findMany({ where: { termId: term.id }, select: { id: true, date: true } }) : [];
+    await applyTermStartingPlan(tx, term, input.instructorId, plan,
+      new Map(persistedSlots.map(slot => [dateOnly(slot.date), slot.id])));
     return {
       kind: "applied" as const,
       term,
       calendarSlotCount: shared.candidates.length,
       warnings: shared.warnings,
     };
-  }).catch((error: unknown) => rethrowTermWriteError(error, input.code));
+  }, input.startFrom ? { timeout: 60_000 } : undefined).catch((error: unknown) => rethrowTermWriteError(error, input.code));
 }
 
 async function loadAndValidateTermContext(tx: RedesignTx, input: CreateTermInput) {
@@ -508,7 +533,14 @@ export async function updateTerm(db: RedesignDb, termId: string, input: UpdateTe
 // physically removing rows that historical Sessions/Coverage may reference.
 export async function archiveTerm(db: RedesignDb, instructorId: string, termId: string) {
   return db.$transaction(async (tx) => {
+    await lockTermRow(tx, termId);
     const term = await getOwnedTermForInstructor(tx, instructorId, termId);
+    if (term.status !== "planned") throw new DomainInvariantError("Only planned Terms can be deleted");
+    const [deliveredActivity, deliveredModule] = await Promise.all([
+      tx.termActivity.findFirst({ where: { termId, deliveredRevisionId: { not: null } }, select: { id: true } }),
+      tx.termLearningModule.findFirst({ where: { termId, deliveredLearningModuleVersionId: { not: null } }, select: { id: true } }),
+    ]);
+    if (deliveredActivity || deliveredModule) throw new DomainInvariantError("Terms with delivered history cannot be deleted");
     if (term.archivedAt) return term;
     return tx.term.update({ where: { id: termId }, data: { archivedAt: new Date() } });
   });
