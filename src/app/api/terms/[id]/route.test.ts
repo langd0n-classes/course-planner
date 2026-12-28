@@ -46,3 +46,15 @@ it("returns the owned Term's meeting patterns so its workspace can use their tim
     orderBy: [{ startsOn: "asc" }, { id: "asc" }],
   });
 });
+
+it("returns the Term zone the previews use, taken from the Institution when no pattern is saved", async () => {
+  tx.term.findUnique.mockResolvedValue({
+    id: "term", courseId: "course", institutionId: "inst", course: { instructorId: "i" },
+    startDate: new Date("2026-01-01Z"), endDate: new Date("2026-05-01Z"), closedAt: null, archivedAt: null,
+  });
+  tx.termMeetingPattern.findMany.mockResolvedValue([]);
+  (tx as Record<string, unknown>).institution = { findUnique: vi.fn(async () => ({ timeZone: "Pacific/Auckland" })) };
+  const { GET } = await import("./route");
+  const response = await GET(new NextRequest("http://localhost/api/terms/term"), { params: Promise.resolve({ id: "term" }) });
+  expect((await response.json()).term.timeZone).toBe("Pacific/Auckland");
+});

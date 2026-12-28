@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { withEmptyAffectsRows } from "./term-affects-test-doubles";
 import {
   listCourseEffort,
   createCourseEffort,
@@ -9,7 +10,7 @@ import {
 } from "./effort-service";
 import type { RedesignDb, RedesignTx } from "./types";
 const db = (tx: RedesignTx): RedesignDb => ({
-  $transaction: async (fn) => fn(tx),
+  $transaction: async (fn) => fn(withEmptyAffectsRows(tx)),
 });
 function fixture() {
   const delegate = {
@@ -367,6 +368,8 @@ describe("Term effort overrides", () => {
         deliveredRevision: null,
         revisions: [{ revision: 1 }],
         term: {
+          id: "t", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"),
+          academicCalendarId: "cal", academicCalendarVersionId: null,
           courseId: "c",
           status: "active",
           course: { instructorId: "i" },
@@ -610,7 +613,7 @@ it("rejects an apply when the inherited override changed after preview", async (
       courseworkDetail: { effortMinMinutes: 10, effortMaxMinutes: 20 },
     },
     revisions: [{ revision: 1 }],
-    term: { courseId: "c", status: "active", course: { instructorId: "i" } },
+    term: { id: "t", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null, courseId: "c", status: "active", course: { instructorId: "i" } },
   };
   const create = vi.fn(async () => ({ id: "new" }));
   const tx = {

@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { effectiveRevision } from "@/lib/term-revision-rules";
+import { toTermActivityRevisionDto } from "@/lib/redesign-serializers";
 import { resolveMeetingZone } from "@/lib/meeting-zone";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
+import { revisionAffects } from "./term-affects-service";
 import { keepEffortOverride } from "@/lib/effort";
 import { assertEffort } from "./effort-service";
 import { Prisma } from "@prisma/client";
@@ -673,6 +675,21 @@ async function buildRevisionPreview(
   const now = Date.now();
   const requiresPastConfirmation = !recordsDelivery && [...removed, ...added].some(({ occursAt }) => occursAt != null && new Date(occursAt).getTime() < now);
 
+  // A milestone that keeps its identity is the same milestone, even with a new date:
+  // it keeps its saved id, so a warning that already existed is not reported as new.
+  const unmatchedBefore = [...before];
+  const takeBefore = (matches: (previous: TermActivityMilestoneInput) => boolean) => {
+    const at = unmatchedBefore.findIndex(matches);
+    return at === -1 ? null : unmatchedBefore.splice(at, 1)[0].id ?? null;
+  };
+  const draftMilestones = draft.milestones ?? [];
+  const retainedIds: (string | null)[] = draftMilestones.map((milestone) =>
+    milestone.id ? takeBefore((previous) => previous.id === milestone.id) : null);
+  draftMilestones.forEach((milestone, index) => {
+    if (retainedIds[index] || milestone.id) return;
+    retainedIds[index] = takeBefore((previous) =>
+      isDeepStrictEqual(milestoneIdentity(previous), milestoneIdentity(milestone)));
+  });
   const nextRevision = (hydrated.revisions[0]?.revision ?? 0) + 1;
   const expectedCurrentRevisionId =
     input.advancePointer === "planned"
@@ -729,7 +746,8 @@ async function buildRevisionPreview(
       provenance: action.provenance ?? null,
     })),
     milestones: (draft.milestones ?? []).map((milestone, index) => ({
-      id: `preview-milestone-${index}`,
+      // A retained milestone keeps its saved id, so findings about it are not new.
+      id: retainedIds[index] ?? `preview-milestone-${index}`,
       termActivityRevisionId: `preview-${hydrated.id}-${nextRevision}`,
       sourceTemplateId: milestone.sourceTemplateId ?? null,
       role: milestone.role,
@@ -1016,6 +1034,10 @@ export async function previewTermActivityRevision(
       expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
       proposedRevision: preview.proposedRevision,
       impact: emptyImpact(),
+      affects: await revisionAffects(
+        tx, preview.termActivity.term, input.termActivityId, toTermActivityRevisionDto(preview.proposedRevision),
+        input.advancePointer ?? "delivered", new Date(),
+      ),
     };
   });
 }

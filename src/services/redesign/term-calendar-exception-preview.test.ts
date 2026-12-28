@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- structural Prisma fixtures */
+import { withEmptyAffectsRows } from "./term-affects-test-doubles";
 import { expect, it, vi } from "vitest";
 import { ConcurrencyConflictError } from "./errors";
 import { applyTermCalendarException, previewTermCalendarException } from "./term-calendar-exception-service";
@@ -37,7 +38,7 @@ function fixture(institutionId?: string) {
       activityTypeId: "lecture-type", activityType: { instructorId: "owner", behaviorFamily: "meeting" },
     })) },
   };
-  return { tx, db: { $transaction: async (run: any) => run(tx) } };
+  return { tx, db: { $transaction: async (run: any) => run(withEmptyAffectsRows(tx)) } };
 }
 
 it("previews an added meeting and class day before writing either", async () => {

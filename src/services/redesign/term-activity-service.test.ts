@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- structural Prisma test doubles */
+import { withEmptyAffectsRows } from "./term-affects-test-doubles";
 import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
@@ -31,7 +32,7 @@ function withTermLock(tx: Record<string, any>) {
 function createTransactionalDb(tx: Record<string, any>) {
   withTermLock(tx);
   return {
-    $transaction: async <T>(fn: (nestedTx: Record<string, any>) => Promise<T>) => fn(tx),
+    $transaction: async <T>(fn: (nestedTx: Record<string, any>) => Promise<T>) => fn(withEmptyAffectsRows(tx)),
   };
 }
 
@@ -45,7 +46,7 @@ function createOptionCapturingDb(tx: Record<string, any>, captured: { options?: 
       options?: Record<string, number>,
     ) => {
       captured.options = options;
-      return fn(tx);
+      return fn(withEmptyAffectsRows(tx));
     },
   };
 }
@@ -734,7 +735,7 @@ describe("meeting move places the slot by the zone that fits the new time", () =
           activityTypeVersionId: "atv-1", activityTypeVersion: { activityTypeId: "type-lecture", activityType: { behaviorFamily: "meeting" } },
           adoptedLabel: "Lecture", plannedRevisionId: "tar-1", deliveredRevisionId: null, plannedRevision: null, deliveredRevision: null,
           plannedActivityVersion: { meetingDetail: {} },
-          term: { id: "term-1", courseId: "course-1", status: "active", course: { instructorId: "instructor-1" } },
+          term: { id: "term-1", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null, courseId: "course-1", status: "active", course: { instructorId: "instructor-1" } },
           revisions: [{ revision: 1 }], archivedAt: null,
         }),
       },

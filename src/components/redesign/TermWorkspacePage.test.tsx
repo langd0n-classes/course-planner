@@ -146,6 +146,7 @@ function buildTermWorkspaceBackend() {
   ) => Promise<TermCalendarExceptionPreviewResponse>>(async () => ({
     previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
     classDays: [], meetings: [], deliveredMeetings: [], milestones: [],
+    affects: { lostTopicActions: [], orderFindings: [], modules: [] },
   }));
   const applyTermCalendarException = vi.fn(async (termId: string, input: TermCalendarExceptionApplyRequest) => {
     const { change } = input;
@@ -482,7 +483,7 @@ describe("TermWorkspacePage", () => {
     const { backend, applyTermCalendarException } = buildTermWorkspaceBackend();
     backend.previewTermCalendarException.mockResolvedValueOnce({
       previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
-      classDays: [], meetings: [], milestones: [],
+      classDays: [], meetings: [], milestones: [], affects: { lostTopicActions: [], orderFindings: [], modules: [] },
       deliveredMeetings: [{ label: "Lecture as taught", date: "2026-02-10", startsAt: null, endsAt: null }],
     });
     applyTermCalendarException
@@ -510,6 +511,31 @@ describe("TermWorkspacePage", () => {
     expect(await exceptions.findByRole("alert")).toHaveTextContent("The schedule changed. Preview the exception again.");
     expect(apply).not.toBeInTheDocument();
     expect(exceptions.getByLabelText("Exception target date")).toHaveValue("2026-02-10");
+  });
+
+  it("shows what the exception affects above Apply", async () => {
+    const { backend } = buildTermWorkspaceBackend();
+    backend.previewTermCalendarException.mockResolvedValueOnce({
+      previewToken: "preview-token", expectedState: "expected-state", pastDates: [],
+      classDays: [], meetings: [], milestones: [], deliveredMeetings: [],
+      affects: {
+        lostTopicActions: [{ topicId: "t", title: "Sampling", actions: ["introduced"] }],
+        orderFindings: [], modules: [{ termLearningModuleId: "m", title: "Foundations", meetingsBefore: 3, meetingsAfter: 2 }],
+      },
+    });
+    setMockBackend(backend);
+    render(<TermWorkspacePage termId="term-1" />);
+    const disclosure = await screen.findByText("Calendar exceptions", { selector: "summary" });
+    const exceptions = within(disclosure.closest("details")!);
+    fireEvent.click(disclosure);
+    fireEvent.change(exceptions.getByLabelText("Exception target date"), { target: { value: "2026-02-10" } });
+    fireEvent.click(exceptions.getByRole("button", { name: "Preview exception" }));
+    const apply = await exceptions.findByRole("button", { name: "Apply exception" });
+    const section = exceptions.getByRole("region", { name: "Affects" });
+    expect(within(section).getByText("Sampling loses its only Introduced action.")).toBeInTheDocument();
+    expect(within(section).getByText("Foundations: 2 meetings left (from 3).")).toBeInTheDocument();
+    expect(section.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(apply).toBeEnabled();
   });
 
   it("creates, edits, and deletes Term calendar exceptions", async () => {

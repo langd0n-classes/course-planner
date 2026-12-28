@@ -12,6 +12,7 @@ const tasks = [
   "07-institution-calendar",
   "08-active-term",
   "09-cancelled-meeting",
+  "10-teaching-effect-preview",
   "12-plan-from-earlier-term",
 ].map((name, index) => {
   const port = Number(process.env.COURSE_PLANNER_ACCEPTANCE_PORT ?? 3083) + index;

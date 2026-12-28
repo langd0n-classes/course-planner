@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMockBackend } from "@/lib/redesign-api-client";
 import type {
@@ -240,6 +240,30 @@ describe("ActiveTermDailyDriver in the Term's zone", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview move" }));
     expect(await screen.findByText(/Enter valid meeting start and end times in America\/New York \(EST\)/)).toBeInTheDocument();
     expect(previewTermActivityRevision).not.toHaveBeenCalled();
+  });
+
+  it("shows what the correction affects above Apply, without blocking it", async () => {
+    const affects = {
+      lostTopicActions: [{ topicId: "t", title: "Sampling", actions: ["introduced" as const] }],
+      orderFindings: [],
+      modules: [{ termLearningModuleId: "m", title: "Foundations", meetingsBefore: 3, meetingsAfter: 2 }],
+    };
+    setMockBackend({ previewTermActivityRevision: vi.fn(async () => ({ ...previewResult, affects })) });
+    renderZoned();
+    fireEvent.click(screen.getByRole("button", { name: "Preview cancellation" }));
+    const apply = await screen.findByRole("button", { name: "Apply correction" });
+    const section = screen.getByRole("region", { name: "Affects" });
+    expect(within(section).getByText("Sampling loses its only Introduced action.")).toBeInTheDocument();
+    expect(within(section).getByText("Foundations: 2 meetings left (from 3).")).toBeInTheDocument();
+    expect(section.compareDocumentPosition(apply) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(apply).toBeEnabled();
+  });
+
+  it("says so when a correction affects nothing", async () => {
+    setMockBackend({ previewTermActivityRevision: vi.fn(async () => ({ ...previewResult, affects: { lostTopicActions: [], orderFindings: [], modules: [] } })) });
+    renderZoned();
+    fireEvent.click(screen.getByRole("button", { name: "Preview cancellation" }));
+    expect(await screen.findByText("Nothing in the teaching plan is affected.")).toBeInTheDocument();
   });
 
   it("moves focus to the heading when the review panel leaves the page", async () => {

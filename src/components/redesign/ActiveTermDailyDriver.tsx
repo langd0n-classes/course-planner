@@ -9,6 +9,7 @@ import type {
   TermActivityDto,
   TermActivityRevisionDto,
   TermActivityRevisionPreviewRequest,
+  TermAffectsDto,
   TermCalendarExceptionDto,
 } from "@/lib/redesign-contract";
 import type { TermCalendarModel } from "@/lib/term-calendar";
@@ -19,6 +20,7 @@ import { requestFromRevision } from "@/lib/term-activity-request";
 import { isValidTimeZone } from "@/lib/time-zone";
 import { instantToZonedInput, readZonedInput, zoneLabel } from "@/lib/zoned-time";
 
+import TermAffectsSection from "./TermAffectsSection";
 import TermPlanChanges from "./TermPlanChanges";
 
 type Props = {
@@ -49,6 +51,7 @@ type Preview = {
   token: string;
   expected: Id | null;
   issues: string[];
+  affects: TermAffectsDto | null;
   label: string;
 };
 
@@ -118,6 +121,7 @@ export default function ActiveTermDailyDriver(props: Props) {
         token: response.previewToken,
         expected: response.expectedCurrentRevisionId,
         issues: response.impact.issues.map((issue) => issue.message),
+        affects: response.affects ?? null,
         label,
       });
     } catch (caught) {
@@ -522,6 +526,7 @@ export default function ActiveTermDailyDriver(props: Props) {
               {issue}
             </p>
           ))}
+          {preview.affects ? <div className="mt-3"><TermAffectsSection affects={preview.affects} /></div> : null}
           <div className="mt-3 flex gap-3">
             <button
               type="button"

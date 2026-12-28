@@ -7,6 +7,7 @@ import { toTermDto, toTermMeetingPatternDto } from "@/lib/redesign-serializers";
 import { updateTermSchema } from "@/lib/redesign-schemas";
 import { DomainInvariantError, getOwnedTermForInstructor, loadTermCalendarSource } from "@/services/redesign";
 import { archiveTerm, updateTerm } from "@/services/redesign/term-service";
+import { termZone } from "@/services/redesign/term-affects-service";
 import type { GetTermResponse, UpdateTermRequest, UpdateTermResponse } from "@/lib/redesign-contract";
 import type { RedesignTx } from "@/services/redesign/types";
 
@@ -20,21 +21,24 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
   let term;
   let meetingPatterns;
   let calendarSource;
+  let timeZone;
   try {
     const loaded = await prisma.$transaction(async (tx: RedesignTx) => {
       const owned = await getOwnedTermForInstructor(tx, instructor.id, id);
       const patterns = await tx.termMeetingPattern.findMany({ where: { termId: id }, include: { activityTypeVersion: { select: { activityTypeId: true } } }, orderBy: [{ startsOn: "asc" }, { id: "asc" }] });
       const source = await loadTermCalendarSource(tx, owned);
-      return { owned, patterns, source };
+      const timeZone = await termZone(tx, owned, patterns[0]?.timeZone);
+      return { owned, patterns, source, timeZone };
     });
     term = loaded.owned;
     meetingPatterns = loaded.patterns;
     calendarSource = loaded.source;
+    timeZone = loaded.timeZone;
   } catch (error) {
     if (error instanceof DomainInvariantError) return notFound(error.message);
     throw error;
   }
-  return ok({ term: { ...toTermDto(term), calendarSource, meetingPatterns: meetingPatterns.map(toTermMeetingPatternDto) } } satisfies GetTermResponse);
+  return ok({ term: { ...toTermDto(term), calendarSource, timeZone, meetingPatterns: meetingPatterns.map(toTermMeetingPatternDto) } } satisfies GetTermResponse);
 }
 
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {

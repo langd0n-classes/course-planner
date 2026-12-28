@@ -33,7 +33,9 @@ import { formatCalendarDateTime, formatShortDate } from "@/lib/calendar-date-for
 import { instantToZonedInput, readZonedInput } from "@/lib/zoned-time";
 import TargetedScheduleForm from "./TargetedScheduleForm";
 import { checkTermOrder } from "@/lib/term-order-checks";
+import { workspaceTermZone } from "@/lib/term-zone";
 import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
+import TermAffectsSection from "./TermAffectsSection";
 import DateMilestonesPanel from "./DateMilestonesPanel";
 import PlaceMeetingsPanel from "./PlaceMeetingsPanel";
 import EditCalendarPanel from "./EditCalendarPanel";
@@ -86,6 +88,7 @@ function ExceptionImpact({ result, timeZone }: { result: TermCalendarExceptionPr
           <li key={index}>{activityTitle} · {label} · {displayTime(before, timeZone)} → {displayTime(after, timeZone)}</li>
         ))}</ul> : <p>No milestone date changes.</p>}
       </div>
+      <TermAffectsSection affects={result.affects} />
     </>
   );
 }
@@ -206,7 +209,7 @@ export default function TermWorkspacePage({ termId, step }: Props) {
   const exceptionPreviewHeading = useRef<HTMLHeadingElement>(null);
   const [calendarAnnouncement, setCalendarAnnouncement] = useState("");
   const transitionButtonRef = useRef<HTMLButtonElement | null>(null);
-  const termTimeZone = term?.meetingPatterns?.[0]?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const termTimeZone = workspaceTermZone(term, Intl.DateTimeFormat().resolvedOptions().timeZone);
   const todayInTermZone = localDate(new Date(), termTimeZone)!;
   const meetingTimeZone = useMemo(
     () => meetingZoneResolver({ termActivities, meetingPatterns: term?.meetingPatterns ?? [], exceptions: calendarExceptions, calendarSlots, teachingDaySwaps, timeZone: termTimeZone }),

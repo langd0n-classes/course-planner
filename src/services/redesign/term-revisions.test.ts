@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- structural transaction fixtures */
+import { withEmptyAffectsRows } from "./term-affects-test-doubles";
 import { describe, expect, it, vi } from "vitest";
 import { applyTermActivityRevision, previewTermActivityRevision, createRevisionSnapshot, applyTermActivityAdoption } from "./term-activity-service";
 import { createDeliveredRevision } from "./offering-service";
@@ -9,7 +10,7 @@ function fixture() {
   const milestone = { role: "due", label: "Due", anchorPolicy: "standalone", occursAt: new Date("2026-11-20T12:00:00Z") };
   const planned = { id: "p", topicActions: [{ topicVersionId: "topic", action: "introduced" }], milestones: [milestone] };
   const delivered = { id: "d", topicActions: [], milestones: [] };
-  const row = { id: "a", termId: "t", plannedActivityVersionId: "v", plannedRevisionId: "p", deliveredRevisionId: "d", plannedRevision: planned, deliveredRevision: delivered, plannedActivityVersion: {}, revisions: [{ revision: 2 }], term: { status: "active", courseId: "c", course: { instructorId: "i" } } };
+  const row = { id: "a", termId: "t", plannedActivityVersionId: "v", plannedRevisionId: "p", deliveredRevisionId: "d", plannedRevision: planned, deliveredRevision: delivered, plannedActivityVersion: {}, revisions: [{ revision: 2 }], term: { id: "t", status: "active", courseId: "c", course: { instructorId: "i" }, startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null } };
   const tx: any = {
     term: { findUniqueOrThrow: async () => ({ id: "t", startDate: new Date("2026-01-01T00:00:00Z"), endDate: new Date("2026-12-31T00:00:00Z"), academicCalendarId: "cal", academicCalendarVersionId: null }) },
     termActivity: { findUnique: vi.fn(async () => row), updateMany: vi.fn(async () => ({ count: 1 })) },
@@ -21,7 +22,7 @@ function fixture() {
     termAssessmentActivityRevision: { create: vi.fn() },
     termActivityRevisionTopicAction: { create: vi.fn() }, termActivityMilestone: { create: vi.fn() },
   };
-  const db = { $transaction: async (fn: any) => fn(tx) };
+  const db = { $transaction: async (fn: any) => fn(withEmptyAffectsRows(tx)) };
   const input = { instructorId: "i", termActivityId: "a", advancePointer: "planned" as const, draft: { title: "Edit", detail: { behaviorFamily: "meeting" as const, status: "canceled" } } };
   return { tx, db, row, input, milestone };
 }
@@ -146,7 +147,7 @@ it("keeps advisory daily-driver fallback for an invalid legacy milestone zone", 
 it.each(["id", "fields"])("accepts an unchanged inherited legacy self-link supplied by %s through preview and apply", async match => {
   const f = fixture();
   Object.assign(f.milestone, { id: "legacy", linkedTermActivityId: "a", anchorPolicy: "follow_activity" });
-  const supplied = match === "id" ? { ...f.milestone } : { role: "due", label: "Due", anchorPolicy: "follow_activity", linkedTermActivityId: "a", occursAt: "2026-11-20T12:00:00.000Z" };
+  const supplied = match === "id" ? { ...f.milestone } : { role: "due", label: "Due", anchorPolicy: "follow_activity", linkedTermActivityId: "a", occursAt: new Date("2026-11-20T12:00:00.000Z") };
   const input = { ...f.input, draft: { ...f.input.draft, milestones: [supplied as any] } };
   const preview = await previewTermActivityRevision(f.db, input);
   await applyTermActivityRevision(f.db, { ...input, previewToken: preview.previewToken, expectedCurrentRevisionId: "p" });
@@ -164,7 +165,7 @@ it("accepts a new date and zone on an inherited legacy self-link, as milestone d
   const f = fixture();
   Object.assign(f.milestone, { id: "legacy", linkedTermActivityId: "a", anchorPolicy: "follow_activity", occursAt: null, timeZone: null });
   Object.assign(f.row, { deliveredRevisionId: null, deliveredRevision: null });
-  const dated = { ...f.milestone, occursAt: "2099-11-24T17:00:00.000Z", timeZone: "America/New_York" };
+  const dated = { ...f.milestone, occursAt: new Date("2099-11-24T17:00:00.000Z"), timeZone: "America/New_York" };
   const input = { ...f.input, draft: { ...f.input.draft, milestones: [dated as any] } };
   const preview = await previewTermActivityRevision(f.db, input);
   await applyTermActivityRevision(f.db, { ...input, previewToken: preview.previewToken, expectedCurrentRevisionId: "p" });
