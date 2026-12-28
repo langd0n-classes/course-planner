@@ -78,7 +78,7 @@ const revision = (
 });
 
 function renderDriver(
-  options: { slot?: boolean; editable?: boolean; empty?: boolean; changed?: boolean; duplicateTopics?: boolean } = {},
+  options: { slot?: boolean; empty?: boolean; changed?: boolean; duplicateTopics?: boolean } = {},
 ) {
   const meeting = activity("meeting", null);
   const planned = revision("meeting");
@@ -102,7 +102,6 @@ function renderDriver(
       today="2026-02-09"
       learningModuleLabels={new Map([["module", "Probability"]])}
       topicLabels={new Map([["topic", "Random variables"]])}
-      editable={options.editable ?? true}
       onApplied={vi.fn(async () => undefined)}
     />,
   );
@@ -129,7 +128,6 @@ describe("ActiveTermDailyDriver in the Term's zone", () => {
         {...extra}
         learningModuleLabels={new Map()}
         topicLabels={new Map()}
-        editable
         onApplied={vi.fn(async () => undefined)}
       />,
     );
@@ -190,7 +188,6 @@ describe("ActiveTermDailyDriver in the Term's zone", () => {
           meetingTimeZone={zoneFor}
           learningModuleLabels={new Map()}
           topicLabels={new Map()}
-          editable
           onApplied={vi.fn(async () => undefined)}
         />,
       );
@@ -294,7 +291,6 @@ describe("ActiveTermDailyDriver", () => {
         today="2026-02-09"
         learningModuleLabels={new Map()}
         topicLabels={new Map()}
-        editable
         onApplied={onApplied}
       />,
     );
@@ -353,7 +349,6 @@ describe("ActiveTermDailyDriver", () => {
         today="2026-02-09"
         learningModuleLabels={new Map()}
         topicLabels={new Map()}
-        editable
         onApplied={vi.fn(async () => undefined)}
       />,
     );
@@ -370,15 +365,47 @@ describe("ActiveTermDailyDriver", () => {
     );
   });
 
-  it("names a removed Topic action and links to its delivered revision", () => {
-    renderDriver({ changed: true, editable: false });
-    expect(screen.getByText("Read-only Term")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Preview cancellation" })).not.toBeInTheDocument();
-    const change = screen.getByRole("link", {
+  it("shows an empty state when no revisions differ from plan", () => {
+    renderDriver();
+    expect(screen.getByText("No changes recorded.")).toBeVisible();
+  });
+
+  it("shows the saved reason when revision content has no displayable difference", () => {
+    const planned = revision("meeting");
+    const delivered = { ...planned, id: "delivered", revision: 2, changeReason: "Confirmed what was delivered." };
+    render(<ActiveTermDailyDriver
+      termActivities={[activity("meeting")]}
+      revisionsByTermActivityId={{ meeting: { planned, delivered } }}
+      today="2026-02-09"
+      learningModuleLabels={new Map()}
+      topicLabels={new Map()}
+      onApplied={vi.fn()}
+    />);
+    const change = screen.getByRole("button", { name: /Confirmed what was delivered/ });
+    fireEvent.click(change);
+    expect(screen.getByText("Confirmed what was delivered.")).toBeVisible();
+  });
+
+  it("opens and closes a delivered revision record without changing the URL", () => {
+    renderDriver({ changed: true });
+    const url = window.location.href;
+    const change = screen.getByRole("button", {
       name: "Random variables introduction removed from Probability workshop",
     });
-    expect(change).toHaveAttribute("href", "#term-activity-revision-delivered");
-    expect(document.getElementById("term-activity-revision-delivered")).toHaveTextContent("Delivered revision 2");
+    const record = document.getElementById(change.getAttribute("aria-controls")!);
+    expect(change).toHaveAttribute("aria-expanded", "false");
+    expect(record).not.toBeVisible();
+    fireEvent.click(change);
+    expect(change).toHaveAttribute("aria-expanded", "true");
+    expect(record).toBeVisible();
+    expect(record).toHaveFocus();
+    expect(record).toHaveTextContent("Delivered revision 2");
+    expect(record).toHaveTextContent("Planned: Random variables introduction");
+    expect(record).toHaveTextContent("Delivered: Not set");
+    fireEvent.click(screen.getByRole("button", { name: "Close revision record" }));
+    expect(change).toHaveFocus();
+    expect(record).not.toBeVisible();
+    expect(window.location.href).toBe(url);
   });
 
   it("shows a moved milestone in the Term zone when its saved zone is invalid", () => {
@@ -400,15 +427,14 @@ describe("ActiveTermDailyDriver", () => {
       timeZone="America/New_York"
       learningModuleLabels={new Map()}
       topicLabels={new Map()}
-      editable={false}
       onApplied={vi.fn()}
     />);
-    expect(screen.getByRole("link", {
+    expect(screen.getByRole("button", {
       name: /Problem set due moved to Feb 12.*18:00 EST for Probability workshop/,
     })).toBeVisible();
   });
 
-  it("shows three changes and links to the rest, including changes on the same Activity", () => {
+  it("shows three changes and expands and focuses the rest, including changes on the same Activity", () => {
     const ids = ["first", "second"];
     render(<ActiveTermDailyDriver
       termActivities={ids.map((id) => activity(id))}
@@ -419,13 +445,21 @@ describe("ActiveTermDailyDriver", () => {
       today="2026-02-09"
       learningModuleLabels={new Map()}
       topicLabels={new Map()}
-      editable={false}
       onApplied={vi.fn()}
     />);
-    expect(screen.getByRole("link", { name: "Topic introduction removed from second" })).toBeVisible();
-    expect(screen.queryByRole("link", { name: "Preparation updated for second" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("link", { name: "See 1 more change" }));
-    expect(screen.getByRole("link", { name: "Preparation updated for second" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Topic introduction removed from second" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Preparation updated for second" })).not.toBeInTheDocument();
+    const url = window.location.href;
+    const expand = screen.getByRole("button", { name: "See 1 more change" });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(expand);
+    expect(expand).toHaveAttribute("aria-expanded", "true");
+    const revealed = screen.getByRole("button", { name: "Preparation updated for second" });
+    expect(revealed).toHaveFocus();
+    fireEvent.click(revealed);
+    expect(screen.getByText("Planned: Prepare the sampling demo.")).toBeVisible();
+    expect(screen.getByText("Delivered: Updated preparation")).toBeVisible();
+    expect(window.location.href).toBe(url);
   });
 
   it("keeps the correction panel available when apply fails", async () => {
@@ -559,7 +593,7 @@ it("offers placement when there is no next meeting and a planned meeting is unda
   const planned = revision("undated");
   if (planned.detail.behaviorFamily === "meeting") { planned.detail.startsAt = null; planned.detail.calendarSlotId = null; }
   const onPlaceMeetings = vi.fn();
-  render(<ActiveTermDailyDriver termActivities={[activity("undated")]} revisionsByTermActivityId={{ undated: { planned, delivered: null } }} today="2026-02-10" learningModuleLabels={new Map()} topicLabels={new Map()} editable={false} onApplied={vi.fn()} onPlaceMeetings={onPlaceMeetings} />);
+  render(<ActiveTermDailyDriver termActivities={[activity("undated")]} revisionsByTermActivityId={{ undated: { planned, delivered: null } }} today="2026-02-10" learningModuleLabels={new Map()} topicLabels={new Map()} onApplied={vi.fn()} onPlaceMeetings={onPlaceMeetings} />);
   fireEvent.click(screen.getByRole("button", { name: "Place meetings on the calendar" }));
   expect(onPlaceMeetings).toHaveBeenCalled();
 });
@@ -568,6 +602,6 @@ it("does not offer placement for archived or canceled meetings", () => {
   if (canceled.detail.behaviorFamily === "meeting") { canceled.detail.startsAt = null; canceled.detail.calendarSlotId = null; canceled.detail.status = "canceled"; }
   const archived = revision("archived");
   if (archived.detail.behaviorFamily === "meeting") { archived.detail.startsAt = null; archived.detail.calendarSlotId = null; }
-  render(<ActiveTermDailyDriver termActivities={[activity("canceled"), { ...activity("archived"), archivedAt: "2026-01-01T00:00:00Z" }]} revisionsByTermActivityId={{ canceled: { planned: canceled, delivered: null }, archived: { planned: archived, delivered: null } }} today="2026-02-10" learningModuleLabels={new Map()} topicLabels={new Map()} editable={false} onApplied={vi.fn()} onPlaceMeetings={vi.fn()} />);
+  render(<ActiveTermDailyDriver termActivities={[activity("canceled"), { ...activity("archived"), archivedAt: "2026-01-01T00:00:00Z" }]} revisionsByTermActivityId={{ canceled: { planned: canceled, delivered: null }, archived: { planned: archived, delivered: null } }} today="2026-02-10" learningModuleLabels={new Map()} topicLabels={new Map()} onApplied={vi.fn()} onPlaceMeetings={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "Place meetings on the calendar" })).not.toBeInTheDocument();
 });

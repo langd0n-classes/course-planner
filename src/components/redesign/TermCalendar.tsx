@@ -435,14 +435,16 @@ export default function TermCalendar(props: Props) {
 
       {props.todayPanel}
 
-      <MobileNextMeeting
-        meetings={focusTarget.meetings}
-        isToday={focusTarget.isToday}
-        timeZone={timeZone}
-        learningModuleLabels={props.learningModuleLabels}
-        topicLabels={props.topicLabels}
-        openItem={openItem}
-      />
+      {!props.todayPanel ? (
+        <MobileNextMeeting
+          meetings={focusTarget.meetings}
+          isToday={focusTarget.isToday}
+          timeZone={timeZone}
+          learningModuleLabels={props.learningModuleLabels}
+          topicLabels={props.topicLabels}
+          openItem={openItem}
+        />
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-3" role="toolbar" aria-label="Calendar controls">
         <div role="group" aria-label="Calendar view" className="inline-flex overflow-hidden rounded-full border border-[#c0c8c4] bg-white">

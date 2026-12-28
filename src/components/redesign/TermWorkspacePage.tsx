@@ -721,7 +721,6 @@ export default function TermWorkspacePage({ termId, step }: Props) {
             calendarSlots={calendarSlots}
             learningModuleLabels={learningModuleLabels}
             topicLabels={topicLabels}
-            editable
             onPlaceMeetings={undatedMeetings.length ? () => openPlacement() : undefined}
             onApplied={loadWorkspace}
           />

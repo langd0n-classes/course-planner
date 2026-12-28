@@ -61,11 +61,11 @@ test("identify the next meeting, preparation, coverage, and plan changes in the 
 
   const meeting = today.getByText("A Question and a Notebook", { exact: true });
   const preparation = today.getByText(/Trace a question about park visits/);
-  const changeLink = today.getByRole("link", {
+  const changeButton = today.getByRole("button", {
     name: "Analysis Workflow introduction removed from A Question and a Notebook",
   });
   await expect(preparation).toBeInViewport();
-  await expect(changeLink).toBeInViewport();
+  await expect(changeButton).toBeInViewport();
 
   for (const viewport of [{ width: 1280, height: 900 }, { width: 375, height: 800 }]) {
     await page.setViewportSize(viewport);
@@ -74,17 +74,13 @@ test("identify the next meeting, preparation, coverage, and plan changes in the 
       window.scrollTo(0, 0);
     });
     await expect(meeting).toBeInViewport();
-    await expect(changeLink).toBeInViewport();
+    await expect(changeButton).toBeInViewport();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
-    const positions = await Promise.all([today, meeting, preparation, changeLink, today.getByText("Active topics", { exact: true })].map(
-      (locator) => locator.evaluate((element) => {
-        const { top, bottom } = element.getBoundingClientRect();
-        return [Math.round(top), Math.round(bottom)];
-      }),
-    ));
-    console.log(`Today at ${viewport.width}×${viewport.height} (top–bottom px): ${JSON.stringify(positions)}`);
+    await expect(page.getByRole("region", { name: "Today or next meeting" })).toHaveCount(0);
   }
 
-  await changeLink.click();
+  const termUrl = page.url();
+  await changeButton.click();
+  await expect(page).toHaveURL(termUrl);
   await expect(today.getByRole("heading", { name: /^Delivered revision .*A Question and a Notebook$/ })).toBeVisible();
 });

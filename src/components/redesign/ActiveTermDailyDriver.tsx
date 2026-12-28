@@ -35,7 +35,6 @@ type Props = {
   meetingTimeZone?: (activity: TermActivityDto, when?: { startsAt?: string | null; date?: string | null; preferDate?: string | null }) => string;
   learningModuleLabels: Map<Id, string>;
   topicLabels: Map<Id, string>;
-  editable: boolean;
   onApplied: () => Promise<void>;
 };
 
@@ -267,23 +266,14 @@ export default function ActiveTermDailyDriver(props: Props) {
       <p aria-live="polite" className="sr-only">
         {announcement}
       </p>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2
-            id="daily-driver-heading"
-            ref={headingRef}
-            tabIndex={-1}
-            className="text-2xl font-semibold text-slate-950"
-          >
-            Today
-          </h2>
-        </div>
-        {!props.editable ? (
-          <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
-            Read-only Term
-          </span>
-        ) : null}
-      </div>
+      <h2
+        id="daily-driver-heading"
+        ref={headingRef}
+        tabIndex={-1}
+        className="text-2xl font-semibold text-slate-950"
+      >
+        Today
+      </h2>
       <div className="mt-3 grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-[1.2fr_1.2fr_1fr_1fr]">
         <div className="rounded-2xl bg-sky-50 p-4">
           <p className="text-xs font-medium uppercase tracking-wide text-sky-800">
@@ -361,7 +351,7 @@ export default function ActiveTermDailyDriver(props: Props) {
           ) : <p className="mt-1 text-sm text-slate-700">No Topic actions recorded.</p>}
         </div>
       </div>
-      {props.editable && (meeting || nextMilestone) ? (
+      {meeting || nextMilestone ? (
         <div className="mt-4 border-t border-slate-200 pt-3">
           <h3 className="text-sm font-semibold text-slate-900">Delivery corrections</h3>
           <div className="mt-2 grid gap-4 md:grid-cols-2">
