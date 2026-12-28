@@ -534,6 +534,73 @@ describe("calendar work windows", () => {
     expect(item?.textContent).toContain("Analysis opens · Fri, Feb 6");
   });
 
+  it("ends a Work week bar on Friday without a continuation when the window ends on a weekend", async () => {
+    const saturday = createTermActivityMilestone({ role: "due", occursAt: "2026-02-07T15:00:00Z" });
+    await renderCalendar({ today: "2026-02-04", meetings: [coursework("project", "Data project", [release, saturday])] });
+    const band = screen.getByRole("region", { name: "Work windows" });
+    const bar = within(band).getByRole("button", { name: /^Data project · Lecture, starts Thu, Feb 5, due Sat, Feb 7\. Open details\.$/ });
+    expect(bar.style.gridColumn).toBe("4 / 6");
+    expect(within(bar).queryByText("Continues after")).toBeNull();
+    const item = within(within(band).getByRole("list", { name: "Visible work windows" })).getByRole("listitem");
+    expect(item.textContent).not.toContain("Continues after this range");
+    // Rolling days shows the weekend, so the same window ends on a visible day there too.
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    expect(within(bar).queryByText("Continues after")).toBeNull();
+  });
+
+  it("does not point before Monday when the window began on the weekend before", async () => {
+    const sunday = createTermActivityMilestone({ role: "release", occursAt: "2026-02-01T15:00:00Z" });
+    await renderCalendar({ today: "2026-02-04", meetings: [coursework("project", "Data project", [sunday, due])] });
+    const bar = within(screen.getByRole("region", { name: "Work windows" })).getAllByRole("button", { name: /^Data project/ })
+      .find((button) => button.dataset.eventKey?.startsWith("window-bar:"))!;
+    expect(bar.style.gridColumn).toBe("1 / 6");
+    expect(within(bar).queryByText("Continues before")).toBeNull();
+  });
+
+  it("keeps a review that falls on the start day and a phase release that falls on the due day", async () => {
+    const startReview = createTermActivityMilestone({ id: "r", role: "review", label: "Early review", occursAt: "2026-02-05T18:00:00Z" });
+    const dueDay = createTermActivityMilestone({ id: "p", role: "phase_release", label: "Late phase", occursAt: "2026-02-10T12:00:00Z" });
+    await renderCalendar({ today: "2026-02-04", meetings: [coursework("project", "Data project", [release, startReview, dueDay, due])] });
+    const list = within(screen.getByRole("region", { name: "Work windows" })).getByRole("list", { name: "Visible work windows" });
+    expect(list.textContent).toContain("Early review · Thu, Feb 5");
+    expect(list.textContent).toContain("Late phase · Tue, Feb 10");
+    fireEvent.click(screen.getByRole("button", { name: "Rolling days" }));
+    const bar = within(screen.getByRole("region", { name: "Work windows" })).getAllByRole("button", { name: /^Data project · Lecture.*Early review.*Late phase/ })
+      .find((button) => button.dataset.eventKey?.startsWith("window-bar:"))!;
+    expect(within(bar).getByText("Early review")).toBeTruthy();
+    expect(within(bar).getByText("Late phase", { exact: false })).toBeTruthy();
+  });
+
+  it("gives each Activity Type its own color, in a stable order that does not depend on the page", async () => {
+    const typed = (id: string, typeId: string) => {
+      const item = coursework(id, `Work ${typeId}`, [release, due]);
+      return { ...item, activity: { ...item.activity, activityTypeId: typeId, activityTypeVersionId: `${typeId}-v1` } };
+    };
+    const ids = ["t-a", "t-b", "t-c", "t-d", "t-e", "t-f", "t-g"];
+    // Declared in reverse so that order of arrival is not the color order.
+    await renderCalendar({ today: "2026-02-04", meetings: [...ids].reverse().map((typeId) => typed(`w-${typeId}`, typeId)) });
+    const list = within(screen.getByRole("region", { name: "Work windows" })).getByRole("list", { name: "Visible work windows" });
+    const colors = ids.map((typeId) => {
+      const button = within(list).getByRole("button", { name: new RegExp(`^Work ${typeId} `) });
+      return [...button.classList].find((name) => name.startsWith("bg-"))!;
+    });
+    expect(new Set(colors).size).toBe(7);
+    // A fresh render gives the same assignment.
+    cleanup();
+    await renderCalendar({ today: "2026-02-04", meetings: ids.map((typeId) => typed(`w-${typeId}`, typeId)) });
+    const again = within(screen.getByRole("region", { name: "Work windows" })).getByRole("list", { name: "Visible work windows" });
+    expect(ids.map((typeId) => [...within(again).getByRole("button", { name: new RegExp(`^Work ${typeId} `) }).classList]
+      .find((name) => name.startsWith("bg-")))).toEqual(colors);
+  });
+
+  it("shows the list below the md breakpoint and the bars from it", async () => {
+    await renderWindows();
+    const band = within(screen.getByRole("region", { name: "Work windows" }));
+    expect(band.getByRole("list", { name: "Visible work windows" }).className).toContain("md:hidden");
+    const bar = band.getByRole("button", { name: /^Data project · Lecture Continues after/ });
+    expect(bar.parentElement!.className).toMatch(/\bhidden\b.*\bmd:grid\b/);
+  });
+
   it("lists the reason for a missing due date and keeps Whole term unchanged", async () => {
     await renderWindows();
     const attention = screen.getByRole("region", { name: "Needs attention" });

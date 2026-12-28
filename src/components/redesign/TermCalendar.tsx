@@ -29,6 +29,7 @@ import {
   todayOrNextMeetings,
   visibleRange,
   workWindowDates,
+  workWindowTypeOrder,
   type CalendarMeeting,
   type CalendarGap,
   type CalendarMilestone,
@@ -165,19 +166,20 @@ const WINDOW_COLORS = [
   "border-violet-700 bg-violet-50 text-violet-950",
   "border-amber-700 bg-amber-50 text-amber-950",
   "border-rose-700 bg-rose-50 text-rose-950",
+  "border-cyan-700 bg-cyan-50 text-cyan-950",
+  "border-orange-700 bg-orange-50 text-orange-950",
+  "border-fuchsia-700 bg-fuchsia-50 text-fuchsia-950",
 ];
 
-function workWindowColor(typeKey: string) {
-  const hash = [...typeKey].reduce((value, character) => Math.imul(31, value) + character.charCodeAt(0) | 0, 0);
-  return WINDOW_COLORS[Math.abs(hash) % WINDOW_COLORS.length];
-}
-
-function WorkWindows({ windows, dates, itemControl }: {
+function WorkWindows({ windows, dates, itemControl, typeOrder }: {
   windows: ClippedWorkWindow[];
   dates: string[];
+  /** Activity Type keys in a stable order. Each type takes the color at its position until the palette runs out. */
+  typeOrder: readonly string[];
   itemControl: ItemControl;
 }) {
   if (windows.length === 0) return null;
+  const workWindowColor = (typeKey: string) => WINDOW_COLORS[Math.max(0, typeOrder.indexOf(typeKey)) % WINDOW_COLORS.length];
   return (
     <section aria-label="Work windows" className="mb-3 space-y-2">
       <h2 className="text-sm font-semibold text-[#1a1c1b]">Work windows</h2>
@@ -586,7 +588,10 @@ export default function TermCalendar(props: Props) {
           className="min-w-0 md:overflow-x-auto"
           style={{ "--day-tracks": `repeat(${range.dates.length}, minmax(${view === "rolling_days" ? "11rem" : "7rem"}, 1fr))` } as React.CSSProperties}
         >
-          <WorkWindows windows={clipWorkWindows(model.workWindows, range)} dates={range.dates} itemControl={itemControl} />
+          <WorkWindows
+            windows={clipWorkWindows(model.workWindows, range, { skipWeekends: view === "work_week" && range.dates.length === 5 })}
+            dates={range.dates} itemControl={itemControl} typeOrder={workWindowTypeOrder(model.workWindows)}
+          />
           <div className="grid gap-3 md:[grid-template-columns:var(--day-tracks)]" aria-label={`${VIEW_LABEL[view]} calendar`}>
             {range.dates.map((date) => {
               const entries = model.entriesByDate.get(date) ?? [];

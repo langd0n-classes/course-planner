@@ -17,6 +17,7 @@ const tasks = [
   "12-plan-from-earlier-term",
   "13-delivery-corrections",
   "14-mobile-workspaces",
+  "16-work-window-breakpoint",
 ].map((name, index) => {
   const port = Number(process.env.COURSE_PLANNER_ACCEPTANCE_PORT ?? 3083) + index;
   return {

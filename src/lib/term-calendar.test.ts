@@ -11,6 +11,7 @@ import {
   addDays,
   buildTermCalendarModel,
   clipWorkWindows,
+  workWindowTypeOrder,
   defaultCalendarView,
   effectiveWeekdayMap,
   meetingSeriesLabel,
@@ -571,6 +572,25 @@ describe("work windows", () => {
     expect(model.entriesByDate.get("2026-02-10")).toContainEqual(expect.objectContaining({ role: "due" }));
   });
 
+  it.each([
+    ["start", "2026-02-05"],
+    ["due", "2026-02-11"],
+  ])("keeps a phase release and a review that fall on the %s day", (_name, day) => {
+    const model = workItem([
+      ["release", "2026-02-05"], ["due", "2026-02-11"],
+      ["phase_release", day], ["review", day],
+    ]);
+    const phases = model.workWindows[0]!.phases;
+    expect(phases.map(({ milestone }) => milestone.role).sort()).toEqual(["phase_release", "review"]);
+    expect(phases.every(({ date }) => date === addDays(day, -1))).toBe(true);
+  });
+
+  it("keeps a phase on the one day of a same-day window without duplicating the start or due", () => {
+    const model = workItem([["release", "2026-02-04"], ["due", "2026-02-04"], ["review", "2026-02-04"]]);
+    expect(model.workWindows[0]!.phases).toHaveLength(1);
+    expect(model.workWindows[0]!.phases[0]!.milestone.role).toBe("review");
+  });
+
   it("takes the earliest start and latest due, with ordered interior phases", () => {
     const model = workItem([
       ["release", "2026-02-05"], ["due", "2026-02-08"], ["work", "2026-02-03"],
@@ -617,5 +637,50 @@ describe("clipping work windows", () => {
 
   it("omits windows outside the range", () => {
     expect(clipWorkWindows(windows(), { start: "2026-02-11", end: "2026-02-15" })).toEqual([]);
+  });
+
+  describe("in a five-day Work week", () => {
+    // Monday 2026-02-09 through Friday 2026-02-13. Milestones save at 02:00Z, so a
+    // saved date shows one day earlier in the Term zone; `local` takes the shown day.
+    const week = { start: "2026-02-09", end: "2026-02-13" };
+    type Role = Parameters<typeof workItem>[0][number][0];
+    const local = (points: [Role, string][]): [Role, string][] => points.map(([role, date]) => [role, addDays(date, 1)]);
+    const clip = (points: [Role, string][], options = { skipWeekends: true }) =>
+      clipWorkWindows(workItem(local(points)).workWindows, week, options);
+
+    it.each(["2026-02-14", "2026-02-15"])("does not continue after Friday when the window ends on %s", (due) => {
+      expect(clip([["release", "2026-02-10"], ["due", due]])).toMatchObject([
+        { visibleStart: "2026-02-10", visibleEnd: "2026-02-13", continuesAfter: false },
+      ]);
+    });
+
+    it("continues after Friday when the window reaches the next Monday", () => {
+      expect(clip([["release", "2026-02-10"], ["due", "2026-02-16"]])).toMatchObject([{ continuesAfter: true }]);
+    });
+
+    it.each(["2026-02-07", "2026-02-08"])("does not continue before Monday when the window starts on the weekend (%s)", (release) => {
+      expect(clip([["release", release], ["due", "2026-02-12"]]))
+        .toMatchObject([{ visibleStart: "2026-02-09", continuesBefore: false }]);
+    });
+
+    it("continues before Monday when the window starts on or before the Friday before", () => {
+      expect(clip([["release", "2026-02-06"], ["due", "2026-02-12"]])).toMatchObject([{ continuesBefore: true }]);
+    });
+
+    it("omits a window that sits wholly on a weekend", () => {
+      expect(clip([["release", "2026-02-14"], ["due", "2026-02-15"]])).toEqual([]);
+    });
+
+    it("keeps the seven-day rule when weekends are visible", () => {
+      expect(clip([["release", "2026-02-10"], ["due", "2026-02-14"]], { skipWeekends: false })).toMatchObject([{ continuesAfter: true }]);
+    });
+  });
+});
+
+describe("work window colors", () => {
+  it("orders Activity Types by key across all windows", () => {
+    const windows = workItem([["release", "2026-02-04"], ["due", "2026-02-11"]]).workWindows;
+    expect(workWindowTypeOrder([...windows, { ...windows[0]!, typeKey: "a-type" }, { ...windows[0]!, typeKey: "z-type" }]))
+      .toEqual(["a-type", "practice-type", "z-type"]);
   });
 });
