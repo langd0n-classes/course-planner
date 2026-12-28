@@ -8,7 +8,7 @@ import { effectiveEffort } from "@/lib/effort";
 import type { CourseEffortSizeDto } from "@/lib/redesign-contract";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type { ActivityDto, ActivityVersionDto, ActivityVersionLearningModuleScopeDto, Id, TopicDto, TopicVersionDto } from "@/lib/redesign-contract";
-import { buildActivityBoardColumns, buildTopicFlow, moveActivityBoardCard, moveScopedToCrossCutting, type ActivityBoardColumn } from "@/lib/redesign-workspace";
+import { buildActivityBoardColumns, buildTopicFlow, groupTopicFlowByTopic, moveActivityBoardCard, moveScopedToCrossCutting, type ActivityBoardColumn } from "@/lib/redesign-workspace";
 import { checkTopicFlow, describeTopicFlowFinding } from "@/lib/topic-flow-checks";
 
 type Props = {
@@ -20,7 +20,7 @@ type Props = {
   currentVersionsByLearningModuleId: Parameters<typeof buildActivityBoardColumns>[0]["currentVersionsByLearningModuleId"];
   topics: TopicDto[];
   currentVersionsByTopicId: Map<Id, TopicVersionDto | null>;
-  onMove?: (activityVersionId: Id, destination: ActivityBoardColumn["key"]) => Promise<void>;
+  onMove?: (activityVersionId: Id, destination: ActivityBoardColumn["key"], activityIdsByVersionId: Record<Id, Id>) => Promise<void>;
 };
 
 export default function ActivityBoard(props: Props) {
@@ -31,6 +31,7 @@ export default function ActivityBoard(props: Props) {
   const hasBoard = loadedCourseId === props.courseId;
   const loadFailed = failedLoadKey === loadKey;
   const [topicIdsByVersionId, setTopicIdsByVersionId] = useState<Record<Id, Id>>({});
+  const [activityIdsByVersionId, setActivityIdsByVersionId] = useState<Record<Id, Id>>({});
   const [placementTopicId, setPlacementTopicId] = useState<Id | null>(null);
   const [editedTopicId, setEditedTopicId] = useState<Id | null>(null);
   const [effortSizes, setEffortSizes] = useState<CourseEffortSizeDto[]>([]);
@@ -69,6 +70,7 @@ export default function ActivityBoard(props: Props) {
         setScopedVersionIds(new Set(board.activities.flatMap(({ currentVersion, learningModuleScopes }) =>
           currentVersion && learningModuleScopes.length > 0 ? [currentVersion.id] : [])));
         setTopicIdsByVersionId(board.topicIdsByVersionId);
+        setActivityIdsByVersionId(board.activityIdsByVersionId ?? {});
         const initial = props.initialActivityId && initialActivityAppliedRef.current !== props.initialActivityId
           ? board.activities.find(({ activity }) => activity.id === props.initialActivityId)?.currentVersion
           : null;
@@ -94,9 +96,10 @@ export default function ActivityBoard(props: Props) {
     currentVersionsByLearningModuleId: props.currentVersionsByLearningModuleId,
     activities,
     currentVersionsByActivityId: versions,
+    activityIdsByVersionId,
     });
     return moveScopedToCrossCutting(built, scopedVersionIds);
-  }, [activities, props.currentVersionsByLearningModuleId, props.learningModules, scopedVersionIds, versions]);
+  }, [activities, activityIdsByVersionId, props.currentVersionsByLearningModuleId, props.learningModules, scopedVersionIds, versions]);
   // The optimistic overlay is keyed to the columns snapshot it was applied on:
   // once an authoritative reload rebuilds the columns, stale moves are ignored
   // rather than replayed over fresh server state (which could misorder cards).
@@ -151,13 +154,8 @@ export default function ActivityBoard(props: Props) {
   }
   const topicTitle = (topic: TopicDto) => props.currentVersionsByTopicId.get(topic.id)?.title ?? topic.stableCode;
   const flow = buildTopicFlow({ columns: displayColumns, activities, versionsByActivityId: versions, actionsByActivityVersionId: actions });
-  const flowByTopic = Map.groupBy(
-    [...flow].flatMap(([versionId, occurrences]) => {
-      const topicId = topicIdsByVersionId[versionId] ?? props.topics.find((topic) => topic.currentVersionId === versionId)?.id;
-      return topicId ? occurrences.map((occurrence) => ({ topicId, ...occurrence })) : [];
-    }),
-    (occurrence) => occurrence.topicId,
-  );
+  const flowByTopic = groupTopicFlowByTopic(flow, (versionId) =>
+    topicIdsByVersionId[versionId] ?? props.topics.find((topic) => topic.currentVersionId === versionId)?.id);
   const findingsByTopic = new Map(props.topics.map((topic) => [topic.id, checkTopicFlow(flowByTopic.get(topic.id) ?? [])]));
   const findingCount = [...findingsByTopic.values()].reduce((total, findings) => total + findings.length, 0);
   const editableActivities = [...versions.values()].filter((version): version is ActivityVersionDto => version !== null);
@@ -184,7 +182,7 @@ export default function ActivityBoard(props: Props) {
     const next = moveActivityBoardCard({ columns: displayColumns, activityVersionId, destinationKey: destination });
     const destinationLabel = next.find((column) => column.key === destination)?.label ?? "destination";
     try {
-      await props.onMove?.(activityVersionId, destination);
+      await props.onMove?.(activityVersionId, destination, activityIdsByVersionId);
       setPendingMoves((current) =>
         current && current.base === columns
           ? { base: columns, entries: [...current.entries, { activityVersionId, destination }] }

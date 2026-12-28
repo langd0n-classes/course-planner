@@ -55,3 +55,21 @@
   `src/lib/redesign-api-client.ts`.
 - `ActivityBoard` accepts `initialActivityId`; `CourseWorkspacePage` takes it
   from the page's `activity` search parameter.
+
+## Decisions from the independent review
+
+- **Placement by stable Activity ID.** A Learning Module version pins the Activity
+  version it was saved with, so a new Activity version (for example an effort-only
+  edit) is not named in the Module. The board response now carries
+  `activityIdsByVersionId`. The Course board, the Topic page and the move plan
+  read a pinned older version as the Activity's current version. Stored Module
+  versions, and so published snapshots, are not changed.
+- **One order for every view.** The flow is grouped by stable Topic ID across
+  Topic versions, then sorted once: Module sequence, Activity sequence, then
+  Cross-cutting before Unassigned. The Course flow and the Topic page share the
+  comparator.
+- **An Activity in two Modules keeps both places.** Each membership is one flow
+  entry, so order checks see all of them. The Topic page lists every Module on the
+  Activity's row.
+- **Topic shortcut focus.** When the form is already open and Browse topics is
+  collapsed, the shortcut opens the disclosure, then focuses the title.

@@ -7,6 +7,7 @@ import type { Id } from "@/lib/redesign-contract";
 import {
   buildActivityBoardColumns,
   buildTopicFlow,
+  groupTopicFlowByTopic,
   moveScopedToCrossCutting,
   type TopicBrowserEntry,
   type TopicFlowOccurrence,
@@ -43,18 +44,15 @@ export default function TopicWorkspacePage({ courseId, topicId }: Props) {
         currentVersionsByLearningModuleId: new Map(details.map((detail) => [detail.learningModule.id, detail.currentVersion])),
         activities,
         currentVersionsByActivityId: versions,
+        activityIdsByVersionId: board.activityIdsByVersionId,
       }), scoped);
       const flow = buildTopicFlow({
         columns, activities, versionsByActivityId: versions,
         actionsByActivityVersionId: new Map(board.activities.flatMap(({ currentVersion, topicActions }) =>
           currentVersion ? [[currentVersion.id, topicActions] as const] : [])),
       });
-      // A Topic's earlier versions still count: the board maps every pinned version to its Topic.
-      const mine = [...flow].filter(([topicVersionId]) => board.topicIdsByVersionId[topicVersionId] === topicId);
-      setOccurrences(mine.flatMap(([, items]) => items).sort((left, right) =>
-        Number(left.moduleSequence === null) - Number(right.moduleSequence === null)
-        || (left.moduleSequence ?? 0) - (right.moduleSequence ?? 0)
-        || (left.activitySequence ?? 0) - (right.activitySequence ?? 0)));
+      // A Topic's earlier versions still count: group by stable Topic ID, then sort once.
+      setOccurrences(groupTopicFlowByTopic(flow, (topicVersionId) => board.topicIdsByVersionId[topicVersionId]).get(topicId) ?? []);
     } catch (caught) {
       setPlacementError(caught instanceof Error ? caught.message : "Unknown error.");
     }

@@ -280,7 +280,7 @@ function buildCourseWorkspaceBackend(options?: {
     listTopicPrerequisites: vi.fn(async () => []),
     replaceTopicPrerequisites: vi.fn(async () => []),
     listCourseActivities: vi.fn(async () => []),
-    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {} })),
+    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} })),
     listActivityTypes: vi.fn(async () => activityTypes.map((entry) => entry.activityType)),
     listActivityTypeVersions: vi.fn(async (activityTypeId: string) => {
       const entry = activityTypes.find((candidate) => candidate.activityType.id === activityTypeId);
@@ -350,6 +350,27 @@ describe("CourseWorkspacePage", () => {
     expect(await screen.findByLabelText("Topic title")).toHaveFocus();
     fireEvent.click(within(shortcuts).getByRole("button", { name: "Add an Activity type" }));
     expect(await screen.findByLabelText("Activity type label")).toHaveFocus();
+  });
+
+  it("moves focus to the Topic title when the shortcut reopens the form while Browse topics is collapsed", async () => {
+    const { backend } = buildCourseWorkspaceBackend();
+    setMockBackend(backend);
+    render(<CourseWorkspacePage courseId="course-1" />);
+    const shortcuts = await screen.findByRole("navigation", { name: "Course shortcuts" });
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Add a Topic" }));
+    expect(await screen.findByLabelText("Topic title")).toHaveFocus();
+    const details = screen.getByText("Browse topics").closest("details")!;
+    details.open = false;
+    fireEvent(details, new Event("toggle"));
+    const title = screen.getByLabelText("Topic title");
+    title.blur();
+    // A browser cannot focus inside a closed disclosure, so record when focus is requested.
+    const openAtFocus: boolean[] = [];
+    const realFocus = title.focus.bind(title);
+    vi.spyOn(title, "focus").mockImplementation((options) => { openAtFocus.push(details.open); realFocus(options); });
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Add a Topic" }));
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(openAtFocus.at(-1)).toBe(true);
   });
 
   it("opens and focuses meeting Activity Type creation from the calendar link", async () => {
@@ -682,7 +703,7 @@ describe("CourseWorkspacePage activity board moves", () => {
       getCourseActivityBoard: vi.fn(async () => ({
         activities: [{ activity, currentVersion: activityVersion, topicActions: [], learningModuleScopes: [] }],
         effortSizes: [],
-        topicIdsByVersionId: {},
+        topicIdsByVersionId: {}, activityIdsByVersionId: {},
       })),
       createLearningModuleVersion,
     });

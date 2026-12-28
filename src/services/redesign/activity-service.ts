@@ -148,10 +148,10 @@ export async function listActivitiesForCourse(db: RedesignDb, instructorId: stri
 export async function readCourseActivityBoard(db: RedesignDb, instructorId: string, courseId: string) {
   return db.$transaction(async (tx) => {
     await getOwnedCourseForInstructor(tx, instructorId, courseId);
-    const { activity, courseEffortSize, activityVersionTopicAction } = tx as Pick<
-      Prisma.TransactionClient, "activity" | "courseEffortSize" | "activityVersionTopicAction"
+    const { activity, courseEffortSize, activityVersionTopicAction, activityVersion } = tx as Pick<
+      Prisma.TransactionClient, "activity" | "courseEffortSize" | "activityVersionTopicAction" | "activityVersion"
     >;
-    const [activities, effortSizes] = await Promise.all([
+    const [activities, effortSizes, allVersions] = await Promise.all([
       activity.findMany({
         where: { courseId, archivedAt: null },
         include: { currentVersion: { include: {
@@ -165,7 +165,9 @@ export async function readCourseActivityBoard(db: RedesignDb, instructorId: stri
         where: { courseId, scale: "student" },
         orderBy: [{ sequence: "asc" }, { id: "asc" }],
       }),
+      activityVersion.findMany({ where: { activity: { courseId, archivedAt: null } }, select: { id: true, activityId: true } }),
     ]);
+    const activityIdsByVersionId = Object.fromEntries(allVersions.map((row) => [row.id, row.activityId]));
     const actions = activities.flatMap((activity) => activity.currentVersion?.topicActions ?? []);
     const topicIdsByVersionId = Object.fromEntries(
       actions.map((action) => [action.topicVersionId, action.topicVersion.topicId]),
@@ -186,7 +188,7 @@ export async function readCourseActivityBoard(db: RedesignDb, instructorId: stri
           activityVersionId, action, activityId: activity.id, activityStableCode: activity.stableCode,
         })),
     })), (row) => row.activityVersionId);
-    return { activities, effortSizes, actionsByVersionId, topicIdsByVersionId };
+    return { activities, effortSizes, actionsByVersionId, topicIdsByVersionId, activityIdsByVersionId };
   });
 }
 

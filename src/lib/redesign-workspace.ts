@@ -169,13 +169,18 @@ export function planActivityMove(args: {
   currentVersionsByLearningModuleId: Map<Id, LearningModuleVersionDto | null>;
   activityVersionId: Id;
   destinationLearningModuleId: Id | null;
+  /** Resolves a Module membership that pins an older version of the same Activity. */
+  activityIdsByVersionId?: Record<Id, Id>;
 }): ActivityMovePlanStep[] {
   const steps: ActivityMovePlanStep[] = [];
+  const activityIdOf = (versionId: Id) => args.activityIdsByVersionId?.[versionId] ?? versionId;
+  const movedActivityId = activityIdOf(args.activityVersionId);
+  const isMoved = (versionId: Id) => versionId === args.activityVersionId || activityIdOf(versionId) === movedActivityId;
   for (const learningModule of args.learningModules) {
     const current = args.currentVersionsByLearningModuleId.get(learningModule.id);
     if (!current) continue;
     const memberships = [...(current.activities ?? [])].sort((left, right) => left.sequence - right.sequence);
-    const hasCard = memberships.some((membership) => membership.activityVersionId === args.activityVersionId);
+    const hasCard = memberships.some((membership) => isMoved(membership.activityVersionId));
     const isDestination = learningModule.id === args.destinationLearningModuleId;
     if (isDestination && !hasCard) {
       steps.unshift({
@@ -195,7 +200,7 @@ export function planActivityMove(args: {
         learningModuleId: learningModule.id,
         expectedCurrentVersionId: current.id,
         activities: memberships
-          .filter((membership) => membership.activityVersionId !== args.activityVersionId)
+          .filter((membership) => !isMoved(membership.activityVersionId))
           .map((membership, index) => ({
             activityVersionId: membership.activityVersionId,
             sequence: index + 1,
@@ -212,7 +217,17 @@ export function buildActivityBoardColumns(args: {
   currentVersionsByLearningModuleId: Map<Id, LearningModuleVersionDto | null>;
   activities: ActivityDto[];
   currentVersionsByActivityId: Map<Id, ActivityVersionDto | null>;
+  /**
+   * Maps every Activity version to its Activity. A Learning Module version pins
+   * the Activity version it was saved with, so a newer Activity version is placed
+   * by Activity ID. The pinned membership itself is not changed.
+   */
+  activityIdsByVersionId?: Record<Id, Id>;
 }): ActivityBoardColumn[] {
+  const resolveVersionId = (versionId: Id) => {
+    const activityId = args.activityIdsByVersionId?.[versionId];
+    return (activityId ? args.currentVersionsByActivityId.get(activityId)?.id : undefined) ?? versionId;
+  };
   const columns: ActivityBoardColumn[] = [
     { key: "unassigned", label: "Unassigned", activityVersionIds: [] },
     ...[...args.learningModules]
@@ -222,7 +237,8 @@ export function buildActivityBoardColumns(args: {
         label: args.currentVersionsByLearningModuleId.get(learningModule.id)?.title ?? learningModule.stableCode,
         activityVersionIds: [...(args.currentVersionsByLearningModuleId.get(learningModule.id)?.activities ?? [])]
           .sort((left, right) => left.sequence - right.sequence)
-          .map((membership) => membership.activityVersionId),
+          .map((membership) => resolveVersionId(membership.activityVersionId))
+          .filter((versionId, index, all) => all.indexOf(versionId) === index),
       })),
     { key: "cross-cutting", label: "Cross-cutting", activityVersionIds: [] },
   ];
@@ -249,16 +265,17 @@ export function buildTopicFlow(args: {
   versionsByActivityId: Map<Id, ActivityVersionDto | null>;
   actionsByActivityVersionId: Map<Id, ActivityVersionTopicActionWithSiblingsDto[]>;
 }): Map<Id, TopicFlowOccurrence[]> {
-  const placementByVersion = new Map<Id, { column: ActivityBoardColumn; moduleSequence: number | null; activitySequence: number | null }>();
+  type Placement = { column: ActivityBoardColumn; moduleSequence: number | null; activitySequence: number | null };
+  // An Activity can sit in several Modules: every membership is kept.
+  const placementsByVersion = new Map<Id, Placement[]>();
   let moduleSequence = 0;
   for (const column of args.columns) {
     const inModule = column.key !== "unassigned" && column.key !== "cross-cutting";
     if (inModule) moduleSequence += 1;
-    column.activityVersionIds.forEach((id, index) => placementByVersion.set(id, {
-      column,
-      moduleSequence: inModule ? moduleSequence : null,
-      activitySequence: inModule ? index + 1 : null,
-    }));
+    column.activityVersionIds.forEach((id, index) => placementsByVersion.set(id, [
+      ...(placementsByVersion.get(id) ?? []),
+      { column, moduleSequence: inModule ? moduleSequence : null, activitySequence: inModule ? index + 1 : null },
+    ]));
   }
   const unplaced = args.columns.find((column) => column.key === "unassigned");
   const activityById = new Map(args.activities.map((activity) => [activity.id, activity]));
@@ -266,8 +283,8 @@ export function buildTopicFlow(args: {
   for (const [activityId, version] of args.versionsByActivityId) {
     if (!version) continue;
     const activity = activityById.get(activityId);
-    const placement = placementByVersion.get(version.id);
-    for (const action of args.actionsByActivityVersionId.get(version.id) ?? []) {
+    const placements = placementsByVersion.get(version.id) ?? [undefined];
+    for (const action of args.actionsByActivityVersionId.get(version.id) ?? []) for (const placement of placements) {
       const occurrence: TopicFlowOccurrence = {
         activityVersionId: version.id,
         activityId,
@@ -282,16 +299,35 @@ export function buildTopicFlow(args: {
       flow.set(action.topicVersionId, [...(flow.get(action.topicVersionId) ?? []), occurrence]);
     }
   }
-  // Module sequence, then Activity sequence; cross-cutting and unassigned Activities follow.
-  const rank = (item: TopicFlowOccurrence) => item.moduleSequence !== null ? 0 : item.columnKey === "cross-cutting" ? 1 : 2;
-  for (const [topicVersionId, occurrences] of flow) {
-    flow.set(topicVersionId, [...occurrences].sort((left, right) =>
-      rank(left) - rank(right)
-      || (left.moduleSequence ?? 0) - (right.moduleSequence ?? 0)
-      || (left.activitySequence ?? 0) - (right.activitySequence ?? 0)
-      || FLOW_ACTION_ORDER[left.action] - FLOW_ACTION_ORDER[right.action]));
-  }
+  for (const [topicVersionId, occurrences] of flow) flow.set(topicVersionId, [...occurrences].sort(compareTopicFlowOccurrences));
   return flow;
+}
+
+const flowRank = (item: TopicFlowOccurrence) => item.moduleSequence !== null ? 0 : item.columnKey === "cross-cutting" ? 1 : 2;
+
+/** Module sequence, then Activity sequence; Cross-cutting, then Unassigned, follow the Modules. */
+export function compareTopicFlowOccurrences(left: TopicFlowOccurrence, right: TopicFlowOccurrence): number {
+  return flowRank(left) - flowRank(right)
+    || (left.moduleSequence ?? 0) - (right.moduleSequence ?? 0)
+    || (left.activitySequence ?? 0) - (right.activitySequence ?? 0)
+    || FLOW_ACTION_ORDER[left.action] - FLOW_ACTION_ORDER[right.action];
+}
+
+/**
+ * Groups flow occurrences by stable Topic ID, so Topic versions merge into one
+ * list, then sorts each list once with the shared comparator.
+ */
+export function groupTopicFlowByTopic(
+  flow: Map<Id, TopicFlowOccurrence[]>,
+  resolveTopicId: (topicVersionId: Id) => Id | undefined,
+): Map<Id, TopicFlowOccurrence[]> {
+  const grouped = new Map<Id, TopicFlowOccurrence[]>();
+  for (const [topicVersionId, occurrences] of flow) {
+    const topicId = resolveTopicId(topicVersionId);
+    if (topicId) grouped.set(topicId, [...(grouped.get(topicId) ?? []), ...occurrences]);
+  }
+  for (const [topicId, occurrences] of grouped) grouped.set(topicId, occurrences.sort(compareTopicFlowOccurrences));
+  return grouped;
 }
 
 export type TopicBrowserEntry = {
