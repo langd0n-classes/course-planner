@@ -45,6 +45,7 @@ next-env.d.ts
 .env*
 
 # local agent/scratch artifacts (not for the repo)
+*.local.md
 .debris/
 .megaignore
 build_prompts/
