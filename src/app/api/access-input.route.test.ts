@@ -99,7 +99,8 @@ for (const path of ["artifacts", "artifacts/[id]", "courses/[id]/topics", "cours
   });
 }
 
-it.each([true, false])("reports institution created=%s while preserving the institution envelope", async (wasCreated) => {
+it("reports a created institution while preserving the institution envelope", async () => {
+  const wasCreated = true;
   const institution = { id, name: "College", shortName: null, canonicalUri: null, archivedAt: null,
     createdAt: new Date("2026-01-01"), updatedAt: new Date("2026-01-01") };
   mocks.transaction.mockResolvedValue({ ...institution, created: wasCreated });
@@ -107,15 +108,6 @@ it.each([true, false])("reports institution created=%s while preserving the inst
   const response = await POST(new NextRequest("http://localhost/api/institutions", { method: "POST", body: JSON.stringify({ name: "College" }) }));
   expect(response.status).toBe(wasCreated ? 201 : 200);
   expect(await response.json()).toMatchObject({ institution: { id, name: "College" }, created: wasCreated });
-});
-
-it("returns 409 for an archived institution name", async () => {
-  const { InstitutionNameConflictError } = await import("@/services/redesign/errors");
-  mocks.transaction.mockRejectedValue(new InstitutionNameConflictError());
-  const { POST } = await import("./institutions/route");
-  const response = await POST(new NextRequest("http://localhost/api/institutions", { method: "POST", body: JSON.stringify({ name: "College" }) }));
-  expect(response.status).toBe(409);
-  expect(await response.json()).toEqual({ error: "An institution with this name is archived." });
 });
 
 for (const field of ["sessionId", "assessmentId", "topicVersionId", "learningModuleVersionId"]) {

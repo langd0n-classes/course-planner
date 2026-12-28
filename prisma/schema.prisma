@@ -189,7 +189,6 @@ model Institution {
   terms             Term[]
   academicCalendars AcademicCalendar[]
 
-  @@unique([name])
   @@map("institutions")
 }
 

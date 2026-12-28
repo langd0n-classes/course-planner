@@ -1,10 +1,10 @@
 import { Prisma } from "@prisma/client";
-import { DomainInvariantError, InstitutionNameConflictError } from "@/services/redesign/errors";
+import { DomainInvariantError } from "@/services/redesign/errors";
 import { unexpectedRouteError } from "@/lib/route-errors";
 import { readJsonBody } from "@/lib/request-json";
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
-import { badRequest, conflict, created, ok, unauthorized } from "@/lib/api-helpers";
+import { badRequest, created, ok, unauthorized } from "@/lib/api-helpers";
 import { getAuthenticatedInstructor } from "@/lib/redesign-auth";
 import { toInstitutionDto } from "@/lib/redesign-serializers";
 import { createInstitutionSchema } from "@/lib/redesign-schemas";
@@ -51,9 +51,8 @@ export async function POST(request: NextRequest) {
       institution: toInstitutionDto(institution),
       created: institution.created,
     } satisfies CreateInstitutionResponse & { created: boolean };
-    return institution.created ? created(response) : ok(response);
+    return created(response);
   } catch (error) {
-    if (error instanceof InstitutionNameConflictError) return conflict(error.message);
     if (error instanceof DomainInvariantError) return badRequest(error.message);
     if (error instanceof Prisma.PrismaClientKnownRequestError) return badRequest(error.message);
     return unexpectedRouteError(error);
