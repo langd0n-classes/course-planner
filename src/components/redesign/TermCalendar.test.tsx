@@ -593,6 +593,24 @@ describe("calendar work windows", () => {
       .find((name) => name.startsWith("bg-")))).toEqual(colors);
   });
 
+  it("keeps each type's color when the instructor pages forward and only some types are in view", async () => {
+    const typed = (id: string, typeId: string, milestones: ReturnType<typeof createTermActivityMilestone>[]) => {
+      const item = coursework(id, `Work ${typeId}`, milestones);
+      return { ...item, activity: { ...item.activity, activityTypeId: typeId, activityTypeVersionId: `${typeId}-v1` } };
+    };
+    const shortDue = createTermActivityMilestone({ role: "due", occursAt: "2026-02-06T15:00:00Z" });
+    // t-a ends this week; t-b runs into next week, so only t-b is in view after paging.
+    await renderCalendar({ today: "2026-02-04", meetings: [typed("w-a", "t-a", [release, shortDue]), typed("w-b", "t-b", [release, due])] });
+    const colorOf = (typeId: string) => {
+      const list = within(screen.getByRole("region", { name: "Work windows" })).getByRole("list", { name: "Visible work windows" });
+      return [...within(list).getByRole("button", { name: new RegExp(`^Work ${typeId} `) }).classList].find((name) => name.startsWith("bg-"));
+    };
+    const first = { a: colorOf("t-a"), b: colorOf("t-b") };
+    expect(first.a).not.toBe(first.b);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(colorOf("t-b")).toBe(first.b);
+  });
+
   it("shows the list below the md breakpoint and the bars from it", async () => {
     await renderWindows();
     const band = within(screen.getByRole("region", { name: "Work windows" }));

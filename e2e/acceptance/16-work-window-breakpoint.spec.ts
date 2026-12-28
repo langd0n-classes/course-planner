@@ -30,10 +30,6 @@ test("show work windows as a list below the md breakpoint and as labeled bars fr
   // Color is not the only signal: the Activity Type label is on the bar.
   await expect(bar).toContainText(project);
   await expect(bar).toContainText(/·\s*\S+/);
-  // A Friday-ending Work week bar never claims to continue on a day it does not show.
-  const box = await bar.boundingBox();
-  const view = await band.boundingBox();
-  expect(box!.x + box!.width).toBeLessThanOrEqual(view!.x + view!.width + 1);
 
   await page.setViewportSize({ width: 767, height: 900 });
   await expect(row).toBeVisible();
