@@ -210,23 +210,41 @@ export type ClippedWorkWindow = CalendarWorkWindow & {
   continuesAfter: boolean;
 };
 
+function isWeekend(date: string) {
+  return weekdayIndex(date) >= 5;
+}
+
+/**
+ * Clips work windows to a visible range. With `skipWeekends`, the range is a
+ * five-day Work week: a window "continues" only when it reaches a day that a
+ * neighbouring page shows, so a window that ends on a Saturday or Sunday does
+ * not point past Friday, and one that starts on a weekend does not point
+ * before Monday. A window that sits wholly on hidden days is omitted.
+ */
 export function clipWorkWindows(
   windows: readonly CalendarWorkWindow[],
   range: { start: string; end: string },
+  options: { skipWeekends?: boolean } = {},
 ): ClippedWorkWindow[] {
+  const skip = options.skipWeekends === true;
+  let nextShown = addDays(range.end, 1);
+  while (skip && isWeekend(nextShown)) nextShown = addDays(nextShown, 1);
+  let previousShown = addDays(range.start, -1);
+  while (skip && isWeekend(previousShown)) previousShown = addDays(previousShown, -1);
   return windows
     .filter(({ start, end }) => start.date <= range.end && end.date >= range.start)
-    .map((workWindow) => {
-      const continuesBefore = workWindow.start.date < range.start;
-      const continuesAfter = workWindow.end.date > range.end;
-      return {
-        ...workWindow,
-        visibleStart: continuesBefore ? range.start : workWindow.start.date,
-        visibleEnd: continuesAfter ? range.end : workWindow.end.date,
-        continuesBefore,
-        continuesAfter,
-      };
-    });
+    .map((workWindow) => ({
+      ...workWindow,
+      visibleStart: workWindow.start.date < range.start ? range.start : workWindow.start.date,
+      visibleEnd: workWindow.end.date > range.end ? range.end : workWindow.end.date,
+      continuesBefore: workWindow.start.date <= previousShown,
+      continuesAfter: workWindow.end.date >= nextShown,
+    }));
+}
+
+/** Activity Type keys of the given windows in a stable order, which does not depend on the visible range. */
+export function workWindowTypeOrder(windows: readonly Pick<CalendarWorkWindow, "typeKey">[]): string[] {
+  return [...new Set(windows.map(({ typeKey }) => typeKey))].sort();
 }
 
 export type TermCalendarModel = {
@@ -411,7 +429,7 @@ export function workWindowDates(revision: TermActivityRevisionDto, timeZone: str
   const start = points.find(({ milestone }) => milestone.role === "release" || milestone.role === "work");
   const end = points.filter(({ milestone }) => milestone.role === "due").at(-1);
   const phases = start && end ? points.filter(({ date, milestone }) =>
-    date > start.date && date < end.date && (milestone.role === "phase_release" || milestone.role === "review")) : [];
+    date >= start.date && date <= end.date && (milestone.role === "phase_release" || milestone.role === "review")) : [];
   return { points, start, end, phases };
 }
 
