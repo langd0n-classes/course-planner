@@ -205,6 +205,18 @@ describe("Topics link, weekend dates, and focus after delivery", () => {
 });
 
 describe("TermCalendar", () => {
+  it("starts on Work week on a phone and respects an explicit Whole term choice", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 47.99rem)" }));
+    try {
+      await renderCalendar({ today: "2026-01-10", term: term({ status: "planned" }) });
+      expect(screen.getByRole("button", { name: "Work week", pressed: true })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Whole term" }));
+      expect(screen.getByRole("region", { name: "February 2026" })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("opens an upcoming Term on Whole term with every month and no Student view toggle", async () => {
     await renderCalendar({ today: "2026-01-10", term: term({ status: "planned" }) });
     expect(screen.getByRole("button", { name: "Whole term", pressed: true })).toBeTruthy();

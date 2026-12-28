@@ -1,7 +1,60 @@
 import { expect, it } from "vitest";
+import { checkTermOrder } from "./term-order-checks";
+import { buildTermModuleDates } from "./term-module-dates";
 import { buildTermCoverage } from "./term-coverage";
 import { buildTermWorkspaceModel } from "./term-calendar";
 import { createCourseworkRevisionDetail, createMeetingRevisionDetail, createTermActivity, createTermActivityMilestone, createTermActivityRevision, createTermActivityRevisionTopicAction } from "./redesign-fixtures";
+
+it.each(["release", "phase_release", "work"] as const)("agrees with order checks and module dates for a %s start and two deadlines", (role) => {
+  const work = createTermActivity({ id: "work", termLearningModuleId: "module" });
+  const lecture = createTermActivity({ id: "lecture", termLearningModuleId: "module" });
+  const topic = { id: "v", topicId: "t", title: "Sampling", revision: 1, description: null,
+    category: null, changeSummary: null, publishedAt: null };
+  const action = (level: "introduced" | "practiced" | "assessed") =>
+    createTermActivityRevisionTopicAction({ topicVersionId: topic.id, action: level });
+  const revisions = {
+    work: { delivered: null, planned: createTermActivityRevision({
+      detail: createCourseworkRevisionDetail(),
+      milestones: [
+        createTermActivityMilestone({ id: "last", occursAt: "2027-02-20T15:00:00Z" }),
+        createTermActivityMilestone({ id: "first", occursAt: "2027-02-05T15:00:00Z" }),
+        createTermActivityMilestone({ id: "start", role, occursAt: "2027-02-02T01:00:00Z" }),
+      ],
+      topicActions: [action("introduced"), action("practiced"), action("assessed")],
+    }) },
+    lecture: { delivered: null, planned: createTermActivityRevision({
+      detail: createMeetingRevisionDetail({ startsAt: "2027-02-10T15:00:00Z" }),
+      milestones: [], topicActions: [action("practiced")],
+    }) },
+  };
+  const input = {
+    term: { startDate: "2027-01-01", endDate: "2027-05-01" }, today: "2027-01-19",
+    timeZone: "America/New_York", calendarSlots: [], exceptions: [], termActivities: [work, lecture],
+    revisionsByTermActivityId: revisions,
+  };
+  const calendar = buildTermWorkspaceModel(input);
+  const coverage = buildTermCoverage(calendar, input.termActivities, revisions, [topic], new Map([["v", "t"]]));
+  const events = coverage.topics[0].events;
+  expect(events).toMatchObject([
+    { action: "introduced", date: "2027-02-01" },
+    { action: "practiced", date: "2027-02-01" },
+    { action: "practiced", date: "2027-02-10" },
+    { action: "assessed", date: "2027-02-20" },
+  ]);
+  const modules = buildTermModuleDates(calendar, input.termActivities, revisions, [topic], new Map([["v", topic]]));
+  expect(modules.get("module")?.dated[0]).toMatchObject({ id: "work", date: events[0].date });
+  const order = { ...input, calendar, topicVersions: [topic], prerequisites: [] };
+  expect(checkTermOrder(order).findings).toEqual([]);
+  revisions.work.planned.topicActions = [action("practiced"), action("assessed")];
+  revisions.lecture.planned.topicActions = [action("introduced")];
+  expect(checkTermOrder(order).findings).toMatchObject([
+    { kind: "practiced_before_introduced", dates: [events[1].date, events[2].date] },
+  ]);
+  revisions.lecture.planned.detail = createMeetingRevisionDetail({ startsAt: "2027-02-21T15:00:00Z" });
+  expect(checkTermOrder({ ...order, calendar: buildTermWorkspaceModel(input) }).findings).toContainEqual(
+    expect.objectContaining({ kind: "assessed_before_introduced", dates: [events[3].date, "2027-02-21"] }),
+  );
+});
 
 it("uses effective revisions and stable Topic identities for dated actions and gaps", () => {
   const meeting = createTermActivity({ id: "meeting" });
@@ -42,13 +95,13 @@ it("uses effective revisions and stable Topic identities for dated actions and g
     [{ topicId: "topic", title: "Sampling" }, { topicId: "uncovered", title: "Inference" }],
     new Map([["v1", "topic"], ["v2", "topic"]]));
   expect(coverage.topics).toMatchObject([
-    { id: "topic", gaps: ["Never assessed"], events: [{ date: "2027-01-19", action: "introduced" }, { date: "2027-01-22", action: "practiced" }] },
+    { id: "topic", gaps: ["Never assessed"], events: [{ date: "2027-01-19", action: "introduced" }, { date: "2027-01-21", action: "practiced" }] },
     { id: "uncovered", gaps: ["No coverage"], events: [] },
   ]);
   expect(coverage.assessments).toEqual([work]);
 });
 
-it("uses the earliest dated milestone without a due date across 64 Topics", () => {
+it("uses the first release without a dated deadline across 64 Topics", () => {
   const topics = Array.from({ length: 64 }, (_, index) => ({ topicId: `topic-${index}`, title: `Topic ${index}` }));
   const work = createTermActivity({ id: "work" });
   const revisions = {
@@ -72,5 +125,5 @@ it("uses the earliest dated milestone without a due date across 64 Topics", () =
   expect(coverage.topics).toHaveLength(64);
   expect(coverage.uncovered).toBe(0);
   expect(coverage.topics.map(({ events }) => events.map(({ date }) => date)))
-    .toEqual(topics.map(() => ["2027-01-21"]));
+    .toEqual(topics.map(() => ["2027-01-23"]));
 });

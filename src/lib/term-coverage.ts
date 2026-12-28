@@ -1,4 +1,4 @@
-import type { CoverageLevel, Id, TermActivityDto, TermActivityRevisionDto, TopicVersionDto } from "./redesign-contract";
+import type { CoverageLevel, Id, MilestoneRole, TermActivityDto, TermActivityRevisionDto, TopicVersionDto } from "./redesign-contract";
 import type { MeetingState, TermCalendarInput, TermCalendarModel } from "./term-calendar";
 import { isTermMeetingCancelled } from "./term-calendar-exceptions";
 import { effectiveRevision } from "./term-revision-rules";
@@ -10,21 +10,65 @@ export const COVERAGE_LABELS: Record<CoverageLevel, string> = {
 export type CoverageEvent = { date: string; activityId: Id; title: string; action: CoverageLevel };
 type CoverageTopic = { id: Id; title: string; events: CoverageEvent[]; gaps: string[] };
 
-export function termActivityDates(calendar: TermCalendarModel, revisions: TermCalendarInput["revisionsByTermActivityId"]) {
-  const datesByActivity = new Map<Id, { date: string; priority: number }>();
-  for (const [date, entries] of calendar.entriesByDate) {
-    for (const entry of entries) {
-      if (entry.kind !== "milestone" && entry.kind !== "meeting") continue;
-      if (entry.kind === "milestone" && effectiveRevision(revisions[entry.activity.id])?.detail.behaviorFamily === "meeting") continue;
-      const priority = entry.kind === "meeting" ? 0 : entry.role === "due" ? 1 : 2;
-      const current = datesByActivity.get(entry.activity.id);
-      if (!current || priority < current.priority || (priority === current.priority && date < current.date)) {
-        datesByActivity.set(entry.activity.id, { date, priority });
-      }
+export function termActivityDates(
+  meetingDate: string | null,
+  milestones: readonly { role: MilestoneRole; date: string | null }[],
+): Record<CoverageLevel | "scheduled", string | null> {
+  if (meetingDate) return { introduced: meetingDate, practiced: meetingDate, assessed: meetingDate, scheduled: meetingDate };
+  let firstDue: string | null = null;
+  let earliest: string | null = null;
+  let start: string | null = null;
+  let deadline: string | null = null;
+  let latest: string | null = null;
+  for (const { role, date } of milestones) {
+    if (!date) continue;
+    if (!earliest || date < earliest) earliest = date;
+    if (!latest || date > latest) latest = date;
+    if (role === "due") {
+      if (!firstDue || date < firstDue) firstDue = date;
+      if (!deadline || date > deadline) deadline = date;
+    }
+    if (role === "release" || role === "work" || role === "phase_release") {
+      if (!start || date < start) start = date;
     }
   }
+  const assessed = deadline ?? latest;
+  return { introduced: start ?? assessed, practiced: start ?? assessed, assessed, scheduled: firstDue ?? earliest };
+}
 
-  return new Map([...datesByActivity].map(([id, { date }]) => [id, date]));
+export function calendarActivityDates(
+  calendar: TermCalendarModel,
+  revisions: TermCalendarInput["revisionsByTermActivityId"],
+) {
+  const milestones = new Map<string, string>();
+  for (const entries of calendar.entriesByDate.values()) {
+    for (const entry of entries) {
+      if (entry.kind === "milestone") milestones.set(entry.key, entry.date);
+    }
+  }
+  const dates = new Map<Id, ReturnType<typeof termActivityDates>>();
+  for (const [id, pair] of Object.entries(revisions)) {
+    const revision = effectiveRevision(pair);
+    if (!revision) continue;
+    if (revision.detail.behaviorFamily === "meeting") {
+      dates.set(id, termActivityDates(calendar.meetingsByActivityId.get(id)?.date ?? null, []));
+    } else {
+      dates.set(id, termActivityDates(null, revision.milestones.map(({ role }, index) => ({
+        role, date: milestones.get(`milestone:${id}:${index}`) ?? null,
+      }))));
+    }
+  }
+  return dates;
+}
+
+// A module lists each Activity once. Without Topic actions, keep the first scheduled due date.
+export function moduleActivityDate(
+  dates: ReturnType<typeof termActivityDates> | undefined,
+  revision: TermActivityRevisionDto | null,
+) {
+  if (!dates) return null;
+  if (!revision?.topicActions.length) return dates.scheduled;
+  return revision.topicActions.some(({ action }) => action !== "assessed") ? dates.introduced : dates.assessed;
 }
 
 export function contributesTermCoverage(activity: TermActivityDto, revision: TermActivityRevisionDto, state?: MeetingState) {
@@ -45,17 +89,18 @@ export function buildTermCoverage(
   const byTopic = new Map<Id, CoverageTopic>(topics.map(({ topicId, title }) => [
     topicId, { id: topicId, title, events: [], gaps: [] },
   ]));
-  const datesByActivity = termActivityDates(calendar, revisions);
+  const datesByActivity = calendarActivityDates(calendar, revisions);
 
   const assessments = [];
   for (const activity of activities) {
     const revision = effectiveRevision(revisions[activity.id]);
     if (!revision || !contributesTermCoverage(activity, revision, calendar.meetingsByActivityId.get(activity.id)?.state)) continue;
     if (revision.detail.behaviorFamily === "assessment") assessments.push(activity);
-    const date = datesByActivity.get(activity.id);
-    if (!date) continue;
+    const dates = datesByActivity.get(activity.id);
     const seen = new Set<string>();
     for (const { topicVersionId, action } of revision.topicActions) {
+      const date = dates?.[action];
+      if (!date) continue;
       const id = topicIdByVersion.get(topicVersionId);
       const topic = id && byTopic.get(id);
       if (!topic || seen.has(`${id}:${action}`)) continue;

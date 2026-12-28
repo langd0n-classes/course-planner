@@ -1,3 +1,4 @@
+import { termActivityDates } from "./term-coverage";
 import { effectiveRevision, localDate } from "./term-revision-rules";
 import { isTermMeetingCancelled } from "./term-calendar-exceptions";
 import type {
@@ -79,17 +80,19 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
   const slots = new Map(args.calendarSlots.map((s) => [s.id, s.date]));
   const projected = args.calendar?.meetingsByActivityId;
   // A deadline that follows its meeting moves with it. The Term calendar holds the moved instant.
-  const projectedInstants = new Map<string, string>();
+  const projectedMilestones = new Map<string, { date: string; occursAt: string }>();
   for (const entries of args.calendar?.entriesByDate?.values() ?? []) {
-    for (const entry of entries) if (entry.kind === "milestone") projectedInstants.set(entry.key, entry.occursAt);
+    for (const entry of entries) if (entry.kind === "milestone") projectedMilestones.set(entry.key, entry);
   }
   // A milestone the calendar left undated (for example after its meeting was cancelled) has no date here either.
   const undatedKeys = new Set<string>(
     (args.calendar?.undatedMilestones ?? []).map(({ key }) => key),
   );
-  const instantOf = (activityId: Id, index: number, milestone: { occursAt: string | null }) => {
+  const milestoneDay = (activityId: Id, index: number, milestone: { occursAt: string | null; timeZone: string | null }) => {
     const key = `milestone:${activityId}:${index}`;
-    return undatedKeys.has(key) ? null : projectedInstants.get(key) ?? milestone.occursAt;
+    if (undatedKeys.has(key)) return null;
+    const entry = projectedMilestones.get(key);
+    return entry?.date ?? day(entry?.occursAt ?? milestone.occursAt, milestone.timeZone ?? args.timeZone, args.timeZone);
   };
   const effective = args.termActivities.flatMap((activity) => {
     const revisions = args.revisionsByTermActivityId[activity.id];
@@ -108,35 +111,23 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
   const meetings = new Map<Id, Occurrence>();
   const topics = new Map<Id, Map<string, Occurrence[]>>();
   for (const { activity, revision } of effective) {
-    let date: string | null = null;
+    const points = (revision?.milestones ?? []).map((milestone, index) => ({
+      role: milestone.role,
+      date: milestoneDay(activity.id, index, milestone),
+    }));
+    let meetingDate: string | null = null;
     if (revision?.detail.behaviorFamily === "meeting") {
       // Match the daily driver: a delivered revision may retain its old slot.
-      date = projected?.get(activity.id)?.date ??
+      meetingDate = projected?.get(activity.id)?.date ??
         (revision.detail.startsAt != null
           ? day(revision.detail.startsAt, args.timeZone)
           : day(slots.get(revision.detail.calendarSlotId ?? "")));
-      meetings.set(activity.id, { id: activity.id, date });
-    } else if (revision) {
-      const indexed = revision.milestones.map((m, index) => ({ m, index }));
-      const due = indexed.filter(({ m }) => m.role === "due");
-      const dated = (due.length ? due : indexed)
-        .flatMap(
-          ({ m, index }) =>
-            day(instantOf(activity.id, index, m), m.timeZone ?? args.timeZone, args.timeZone) ?? [],
-        )
-        .sort();
-      date = dated.at(-1) ?? null;
+      meetings.set(activity.id, { id: activity.id, date: meetingDate });
     }
-    if (!date) items.push({ termActivityId: activity.id, milestoneId: null });
+    const dates = termActivityDates(meetingDate, revision?.detail.behaviorFamily === "meeting" ? [] : points);
+    if (!dates.assessed) items.push({ termActivityId: activity.id, milestoneId: null });
     for (const [index, milestone] of (revision?.milestones ?? []).entries()) {
-      if (
-        !day(
-          instantOf(activity.id, index, milestone),
-          milestone.timeZone ?? args.timeZone,
-          args.timeZone,
-        )
-      )
-        items.push({ termActivityId: activity.id, milestoneId: milestone.id });
+      if (!points[index].date) items.push({ termActivityId: activity.id, milestoneId: milestone.id });
     }
     for (const action of revision?.topicActions ?? []) {
       const topicId = topicIds.get(action.topicVersionId);
@@ -148,7 +139,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
       const actions = topics.get(topicId) ?? new Map<string, Occurrence[]>();
       actions.set(action.action, [
         ...(actions.get(action.action) ?? []),
-        { id: activity.id, date },
+        { id: activity.id, date: dates[action.action] },
       ]);
       topics.set(topicId, actions);
     }
@@ -241,11 +232,7 @@ export function checkTermOrder(args: CheckTermOrderArgs): TermOrderResult {
   }
   for (const { activity, revision } of effective) {
     for (const [index, milestone] of (revision?.milestones ?? []).entries()) {
-      const date = day(
-        instantOf(activity.id, index, milestone),
-        milestone.timeZone ?? args.timeZone,
-        args.timeZone,
-      );
+      const date = milestoneDay(activity.id, index, milestone);
       const linked = meetings.get(milestone.linkedTermActivityId ?? "");
       if (
         milestone.role === "due" &&

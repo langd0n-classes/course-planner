@@ -187,6 +187,7 @@ it.each([
 it("leaves out Needs attention when no Term is active", async () => {
   setMockBackend({ getInstructorOverview: async () => overview([term("Fall", "planned", "2026-09-01")]) });
   render(<CourseIndexPage />);
-  await screen.findByRole("heading", { name: "Now" });
+  const now = within(await screen.findByRole("region", { name: "Now" }));
+  expect(now.getByRole("link", { name: "Activate STAT 101 Fall" })).toHaveAttribute("href", "/terms/Fall?step=activate");
   expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Now", "Coming up", "All courses"]);
 });

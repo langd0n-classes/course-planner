@@ -256,7 +256,7 @@ export default function LearningModuleEditor({
                 >
                   <span className="min-w-0 flex-1 break-words">
                     {label}
-                    {activity ? ` · rev. ${activity.revision}` : ""}
+                    {activity ? ` · revision ${activity.revision}` : ""}
                   </span>
                   <button
                     type="button"
@@ -316,7 +316,7 @@ export default function LearningModuleEditor({
                 )
                 .map((candidate) => (
                   <option key={candidate.id} value={candidate.id}>
-                    {candidate.title} · rev. {candidate.revision}
+                    {candidate.title} · revision {candidate.revision}
                   </option>
                 ))}
             </select>

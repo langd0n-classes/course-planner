@@ -139,7 +139,20 @@ function OverviewSections({ courses, allCourses }: { courses: Course[]; allCours
             </li>
           ))}
         </ul>
-      ) : <p className={`${rowStyle} text-sm text-[#50625b]`}>No active Terms.</p>}
+      ) : (
+        <div className={`${rowStyle} text-sm text-[#50625b]`}>
+          <p>No active Terms.</p>
+          <ul className="mt-2 space-y-2">
+            {planned.map(term => (
+              <li key={term.id}>
+                <Link className={linkStyle} href={termStepHref(term.id, "activate")}>
+                  Activate {term.course.number} {term.name}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </OverviewSection>
   );
   const attentionSection = (

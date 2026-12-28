@@ -58,6 +58,7 @@ describe("Activity inspector", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Join quiz/ }));
     const inspector = screen.getByRole("complementary", { name: "Activity detail" });
     expect(within(inspector).getByText("I = Introduce · P = Practice · A = Assess")).toBeInTheDocument();
+    expect(within(inspector).getByRole("button", { name: "Practice Joins" })).toHaveTextContent("Practice");
     expect(within(inspector).getByRole("button", { name: "Practice Joins" })).toHaveAttribute("title", "Practice Joins");
   });
 

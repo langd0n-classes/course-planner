@@ -157,7 +157,7 @@ describe("LearningModuleEditor", () => {
     const { onSave } = setup();
     await screen.findByText(/Original activity/);
     expect(
-      screen.queryByRole("option", { name: "a current · rev. 2" }),
+      screen.queryByRole("option", { name: "a current · revision 2" }),
     ).not.toBeInTheDocument();
     fireEvent.click(
       screen.getByRole("button", { name: "Remove Original activity" }),

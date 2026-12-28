@@ -318,10 +318,11 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
       }
     } catch (error) {
       // Resync the board with whatever committed before surfacing the failure.
-      await loadWorkspace();
+      await loadWorkspace(false);
       throw error;
     }
-    await loadWorkspace();
+    // Keep the board mounted so it can follow the card and restore focus.
+    await loadWorkspace(false);
   }
 
   async function handleCreateInstitution(event: React.FormEvent<HTMLFormElement>) {
@@ -1009,6 +1010,9 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
 
         {learningModules.length > 0 ? (
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            <p className="text-sm text-slate-600 sm:col-span-2">
+              Each revision is a saved version of a Learning Module. Compare earlier versions in Revision History.
+            </p>
             {learningModules.map((learningModule) => {
               const version = currentVersionsByLearningModuleId.get(learningModule.id);
               return (
@@ -1024,7 +1028,7 @@ export default function CourseWorkspacePage({ courseId, initialActivityId }: Pro
                   </button>
                   <p className="mt-0.5 text-xs text-slate-500">
                     {learningModule.stableCode}
-                    {version ? ` · rev. ${version.revision}` : " · no version yet"}
+                    {version ? ` · revision ${version.revision}` : " · no version yet"}
                   </p>
                 </div>
               );

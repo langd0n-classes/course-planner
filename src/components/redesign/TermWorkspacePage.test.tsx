@@ -270,6 +270,7 @@ describe("TermWorkspacePage", () => {
   });
 
   afterEach(() => {
+    sessionStorage.clear();
     setMockBackend(null);
     vi.clearAllMocks();
     vi.useRealTimers();
@@ -538,6 +539,50 @@ describe("TermWorkspacePage", () => {
     expect(apply).toBeEnabled();
   });
 
+  it("focuses the missing target and restores only the draft after a reload", async () => {
+    const { backend, previewTermCalendarException } = buildTermWorkspaceBackend();
+    setMockBackend(backend);
+    const first = render(<TermWorkspacePage termId="term-1" />);
+    const disclosure = await screen.findByText("Calendar exceptions", { selector: "summary" });
+    fireEvent.click(disclosure);
+    fireEvent.click(screen.getByRole("button", { name: "Preview exception" }));
+    const target = screen.getByLabelText("Exception target date");
+    expect(target).toHaveFocus();
+    expect(target).toHaveAttribute("aria-invalid", "true");
+    expect(target).toHaveClass("text-base", "md:text-sm");
+    expect(previewTermCalendarException).not.toHaveBeenCalled();
+    fireEvent.change(target, { target: { value: "2026-02-10" } });
+    fireEvent.change(screen.getByLabelText("Exception label"), { target: { value: "Weather" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview exception" }));
+    await screen.findByRole("button", { name: "Apply exception" });
+    first.unmount();
+    render(<TermWorkspacePage termId="term-1" />);
+    expect(await screen.findByRole("textbox", { name: "Exception label" })).toHaveValue("Weather");
+    expect(screen.queryByRole("button", { name: "Apply exception" })).toBeNull();
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toContain("Weather");
+    fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toBeNull();
+  });
+
+  it("blocks preview of a restored edit when the exception has been removed", async () => {
+    const { backend, createTermCalendarException, deleteTermCalendarException, previewTermCalendarException } = buildTermWorkspaceBackend();
+    const exception = await createTermCalendarException("term-1", { action: "modify", targetDate: "2026-02-10", label: "Weather" });
+    setMockBackend(backend);
+    const first = render(<TermWorkspacePage termId="term-1" />);
+    const disclosure = await screen.findByText("Calendar exceptions", { selector: "summary" });
+    fireEvent.click(disclosure);
+    fireEvent.click(within(disclosure.closest("details")!).getByRole("button", { name: "Edit" }));
+    first.unmount();
+    await deleteTermCalendarException("term-1", exception.id);
+    render(<TermWorkspacePage termId="term-1" />);
+    expect(await screen.findByRole("textbox", { name: "Exception label" })).toHaveValue("Weather");
+    fireEvent.click(screen.getByRole("button", { name: "Preview exception" }));
+    expect(screen.getByText(/This exception was removed/)).toBeInTheDocument();
+    expect(previewTermCalendarException).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toBeNull();
+  });
+
   it("creates, edits, and deletes Term calendar exceptions", async () => {
     const { backend, createTermCalendarException, updateTermCalendarException, deleteTermCalendarException, applyTermCalendarException } = buildTermWorkspaceBackend();
     setMockBackend(backend);
@@ -559,6 +604,7 @@ describe("TermWorkspacePage", () => {
 
     await waitFor(() => expect(createTermCalendarException).toHaveBeenCalled());
     expect(await exceptions.findByText(/Makeup class/)).toBeInTheDocument();
+    expect(sessionStorage.getItem("calendar-exception:instructor-1:term-1")).toBeNull();
     expect(applyTermCalendarException).toHaveBeenCalledWith("term-1", expect.objectContaining({
       previewToken: "preview-token", expectedState: "expected-state",
     }));
@@ -648,7 +694,7 @@ it("shows a finding with Activity labels and recomputes after reload", async () 
   backend.listTermActivitiesWithRevisions.mockResolvedValue({ termActivities: [undatedMeeting, early], revisionsByTermActivityId: { meeting: { planned: datedRevision, delivered: null }, early: { planned: earlyRevision, delivered: null } } });
   setMockBackend(backend); render(<TermWorkspacePage termId="term-1" />);
   expect(await screen.findByText("Practice due is due before its linked meeting.")).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Date order checks" })).toHaveTextContent("Lecture");
+  expect(screen.getByRole("region", { name: "Date order checks" })).toHaveTextContent("Meeting (2026-02-09)");
   backend.listTermActivitiesWithRevisions.mockResolvedValue({ termActivities: [undatedMeeting], revisionsByTermActivityId: { meeting: { planned: datedRevision, delivered: null } } });
   fireEvent.click(screen.getByRole("button", { name: "Activate term" }));
   fireEvent.click(screen.getAllByRole("button", { name: "Activate term" })[1]);

@@ -717,6 +717,7 @@ describe("CourseWorkspacePage activity board moves", () => {
     );
 
     const control = await screen.findByLabelText("Move Probability workshop to");
+    control.focus();
     fireEvent.change(control, { target: { value: "lm-2" } });
 
     await waitFor(() => expect(createLearningModuleVersion).toHaveBeenCalledTimes(2));
@@ -726,6 +727,8 @@ describe("CourseWorkspacePage activity board moves", () => {
       activities: [{ activityVersionId: "av-1", sequence: 1, notes: null }],
       publish: true,
     });
+    await screen.findByText("Moved activity to Module lm-2.");
+    expect(screen.getByLabelText("Move Probability workshop to")).toHaveFocus();
     expect(createLearningModuleVersion.mock.calls[1]?.[1]).toMatchObject({
       expectedCurrentVersionId: "lmv-1",
       activities: [],

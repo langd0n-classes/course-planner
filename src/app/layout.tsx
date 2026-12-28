@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { auth, signOut } from "@/auth";
 import Link from "next/link";
+import SignOutForm from "@/components/SignOutForm";
 import Providers from "@/components/Providers";
 import "./globals.css";
 
@@ -37,19 +38,10 @@ export default async function RootLayout({
             {session?.user?.email ? (
               <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm text-gray-600">
                 <span className="min-w-0 [overflow-wrap:anywhere]">{session.user.email}</span>
-                <form
-                  action={async () => {
-                    "use server";
-                    await signOut({ redirectTo: "/api/auth/signin" });
-                  }}
-                >
-                  <button
-                    type="submit"
-                    className="rounded border border-gray-300 px-3 py-1 text-gray-700 hover:bg-gray-50"
-                  >
-                    Sign out
-                  </button>
-                </form>
+                <SignOutForm signOutAction={async () => {
+                  "use server";
+                  await signOut({ redirectTo: "/api/auth/signin" });
+                }} />
               </div>
             ) : null}
           </div>

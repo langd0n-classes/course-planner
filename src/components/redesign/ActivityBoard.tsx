@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useNarrowWorkspace } from "./useNarrowWorkspace";
 import ActionNotice from "./ActionNotice";
 import ActivityEffortEditor from "./ActivityEffortEditor";
 import EffortSummary from "./EffortSummary";
@@ -10,6 +11,8 @@ import { redesignApi } from "@/lib/redesign-api-client";
 import type { ActivityDto, ActivityVersionDto, ActivityVersionLearningModuleScopeDto, Id, TopicDto, TopicVersionDto } from "@/lib/redesign-contract";
 import { buildActivityBoardColumns, buildTopicFlow, groupTopicFlowByTopic, moveActivityBoardCard, moveScopedToCrossCutting, type ActivityBoardColumn } from "@/lib/redesign-workspace";
 import { checkTopicFlow, describeTopicFlowFinding } from "@/lib/topic-flow-checks";
+
+const actionLabels = { introduced: "Introduce", practiced: "Practice", assessed: "Assess" };
 
 type Props = {
   courseId: Id;
@@ -40,6 +43,7 @@ export default function ActivityBoard(props: Props) {
   const [actions, setActions] = useState(new Map<Id, Awaited<ReturnType<typeof redesignApi.listActivityTopicActions>>>());
   const [scopedVersionIds, setScopedVersionIds] = useState(new Set<Id>());
   const [scopesByVersionId, setScopesByVersionId] = useState(new Map<Id, ActivityVersionLearningModuleScopeDto[]>());
+  const [columnKey, setColumnKey] = useState<Id | null>(null);
   const [selectedVersionId, setSelectedVersionId] = useState<Id | null>(null);
   const [draggedVersionId, setDraggedVersionId] = useState<Id | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -114,13 +118,18 @@ export default function ActivityBoard(props: Props) {
       columns,
     );
   }, [columns, pendingMoves]);
+  const narrow = useNarrowWorkspace();
+  const selected = [...versions.values()].find((version) => version?.id === selectedVersionId) ?? null;
+  const populated = displayColumns.filter(column => column.activityVersionIds.length);
+  const currentColumn = populated.find(column => column.key === columnKey)
+    ?? populated.find(column => selected && column.activityVersionIds.includes(selected.id))
+    ?? populated[0];
   useLayoutEffect(() => {
     const versionId = moveControlToRestoreRef.current;
     if (!versionId) return;
-    moveControlRefs.current.get(versionId)?.focus();
     moveControlToRestoreRef.current = null;
-  }, [displayColumns]);
-  const selected = [...versions.values()].find((version) => version?.id === selectedVersionId) ?? null;
+    moveControlRefs.current.get(versionId)?.focus();
+  }, [pendingMoves]);
   useEffect(() => {
     if (focusDetailOnSelectRef.current && selected) {
       detailHeadingRef.current?.focus();
@@ -139,6 +148,7 @@ export default function ActivityBoard(props: Props) {
   // Selecting a card moves focus to the inspector, which also scrolls it into view.
   function selectActivity(version: ActivityVersionDto) {
     setEditedTopicId(null);
+    setColumnKey(null);
     if (version.id === selectedVersionId) {
       detailHeadingRef.current?.focus();
       return;
@@ -148,7 +158,10 @@ export default function ActivityBoard(props: Props) {
   }
 
   function closeDetail() {
-    if (selected) cardToRestoreRef.current = selected.activityId;
+    if (selected) {
+      cardToRestoreRef.current = selected.activityId;
+      setColumnKey(displayColumns.find(column => column.activityVersionIds.includes(selected.id))?.key ?? null);
+    }
     setEditedTopicId(null);
     setSelectedVersionId(null);
   }
@@ -170,8 +183,9 @@ export default function ActivityBoard(props: Props) {
   const [newScopeNotes, setNewScopeNotes] = useState("");
   const availableScopeModules = props.learningModules.filter((module) => !selectedScopes.some((scope) => scope.learningModuleId === module.id));
 
-  async function move(activityVersionId: Id, destination: ActivityBoardColumn["key"]) {
+  async function move(activityVersionId: Id, destination: ActivityBoardColumn["key"], restoreFocus = false) {
     if (destination === "cross-cutting") {
+      setColumnKey(null);
       if (selectedVersionId === activityVersionId) scopePickerRef.current?.focus();
       else {
         focusScopeOnSelectRef.current = true;
@@ -183,11 +197,13 @@ export default function ActivityBoard(props: Props) {
     const destinationLabel = next.find((column) => column.key === destination)?.label ?? "destination";
     try {
       await props.onMove?.(activityVersionId, destination, activityIdsByVersionId);
+      if (restoreFocus) moveControlToRestoreRef.current = activityVersionId;
       setPendingMoves((current) =>
         current && current.base === columns
           ? { base: columns, entries: [...current.entries, { activityVersionId, destination }] }
           : { base: columns, entries: [{ activityVersionId, destination }] },
       );
+      setColumnKey(destination);
       setAnnouncement(`Moved activity to ${destinationLabel}.`);
     } catch (error) {
       setAnnouncement(error instanceof Error ? error.message : "Unable to move activity.");
@@ -242,8 +258,17 @@ export default function ActivityBoard(props: Props) {
     </div> : null}
     {hasBoard ? <>
     <p aria-live="polite" className="sr-only">{announcement}</p>
+    {narrow && (currentColumn ? (
+      <label className="mt-4 block text-sm font-medium md:hidden">
+        Board column
+        <select value={currentColumn.key} onChange={event => setColumnKey(event.target.value)}
+          className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-2">
+          {populated.map(column => <option key={column.key} value={column.key}>{column.label}</option>)}
+        </select>
+      </label>
+    ) : <p className="mt-4 text-sm text-slate-600 md:hidden">No Activities yet.</p>)}
     <div className="mt-4 flex gap-3 overflow-x-auto pb-2">
-      {displayColumns.map((column) => <div key={column.key} role="region" aria-label={column.label} tabIndex={0} className="max-h-96 w-64 shrink-0 overflow-y-auto rounded-xl bg-slate-50 p-3" onDragOver={(event) => event.preventDefault()} onDrop={() => { if (draggedVersionId) void move(draggedVersionId, column.key); }}>
+      {(narrow ? populated.filter(column => column === currentColumn) : displayColumns).map((column) => <div key={column.key} role="region" aria-label={column.label} tabIndex={0} className="w-full shrink-0 break-words rounded-xl bg-slate-50 p-3 md:max-h-96 md:w-64 md:overflow-y-auto" onDragOver={(event) => event.preventDefault()} onDrop={() => { if (draggedVersionId) void move(draggedVersionId, column.key); }}>
         <p className="text-sm font-semibold text-slate-800">{column.label}</p>
         <div className="mt-2 space-y-2">{column.activityVersionIds.map((versionId) => {
           const version = [...versions.values()].find((candidate) => candidate?.id === versionId);
@@ -251,7 +276,21 @@ export default function ActivityBoard(props: Props) {
           return <article key={versionId} draggable onDragStart={() => setDraggedVersionId(versionId)} className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm focus-within:ring-2 focus-within:ring-sky-500">
             <button type="button" ref={(element) => { if (element) cardButtonRefs.current.set(version.activityId, element); else cardButtonRefs.current.delete(version.activityId); }} onClick={() => selectActivity(version)} className="w-full text-left"><span className="block text-sm font-medium text-slate-900">{version.title}</span><span className="block text-xs text-slate-500">{version.detail.behaviorFamily}</span></button>
             {version.detail.behaviorFamily !== "meeting" ? <EffortSummary range={effectiveEffort(version.detail, null)} sizes={effortSizes} /> : null}
-            <label className="mt-2 block text-xs text-slate-600">Move to<select ref={(element) => { if (element) moveControlRefs.current.set(versionId, element); else moveControlRefs.current.delete(versionId); }} aria-label={`Move ${version.title} to`} className="ml-1 rounded border border-slate-300" value={column.key} onChange={(event) => { moveControlToRestoreRef.current = versionId; void move(versionId, event.target.value as ActivityBoardColumn["key"]); }}>{displayColumns.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
+            <label className="mt-2 block text-xs text-slate-600">
+              Move to
+              <select
+                ref={element => {
+                  if (element) moveControlRefs.current.set(versionId, element);
+                  else moveControlRefs.current.delete(versionId);
+                }}
+                aria-label={`Move ${version.title} to`}
+                className="mt-1 block w-full rounded border border-slate-300 min-h-11 px-2 py-3"
+                value={column.key}
+                onChange={event => void move(versionId, event.target.value, true)}
+              >
+                {displayColumns.map(option => <option key={option.key} value={option.key}>{option.label}</option>)}
+              </select>
+            </label>
           </article>;
         })}</div>
       </div>)}
@@ -260,7 +299,38 @@ export default function ActivityBoard(props: Props) {
       <div className="flex items-start justify-between gap-3"><h3 ref={detailHeadingRef} tabIndex={-1} className="font-semibold text-slate-900">{selected.title}</h3><button type="button" aria-label="Close Activity detail" onClick={closeDetail} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700">Close</button></div><p className="text-sm text-slate-600">Choose where students are introduced to, practice, or are assessed on each Topic.</p>
       <p className="mt-1 text-xs text-slate-600">I = Introduce · P = Practice · A = Assess</p>
       {!editedTopicId ? <div className="mt-2"><label className="block text-sm text-slate-700">Filter Topics<input type="search" role="searchbox" aria-label="Filter Topics" value={topicFilter} onChange={(event) => setTopicFilter(event.target.value)} placeholder="Title, code, or category" className="mt-1 block w-full max-w-sm rounded border border-slate-300 bg-white p-2" /></label>{filterText ? <p role="status" className="mt-1 text-xs text-slate-600">{filteredTopics.length ? `Showing ${filteredTopics.length} of ${actionableTopics.length} Topics` : `No Topic matches “${topicFilter.trim()}”.`}</p> : null}</div> : null}
-      <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">{shownTopics.map((topic) => { const topicVersionId = topic.currentVersionId; if (!topicVersionId) return null; const occurrences = actions.get(selected.id)?.filter((entry) => entry.topicVersionId === topicVersionId) ?? []; return <div key={topic.id} className="flex flex-wrap items-center gap-2 text-sm"><span className="min-w-40 text-slate-800">{topicTitle(topic)}</span>{(["introduced", "practiced", "assessed"] as const).map((action) => <button key={action} type="button" aria-label={`${({ introduced: "Introduce", practiced: "Practice", assessed: "Assess" })[action]} ${topicTitle(topic)}`} title={`${({ introduced: "Introduce", practiced: "Practice", assessed: "Assess" })[action]} ${topicTitle(topic)}`} aria-pressed={occurrences.some((entry) => entry.action === action)} onClick={() => void saveTopicAction(topicVersionId, action)} className="rounded border border-slate-300 px-2 py-1 text-xs aria-pressed:bg-slate-900 aria-pressed:text-white">{action[0]!.toUpperCase()}</button>)}{occurrences.flatMap((entry) => entry.siblings).map((sibling) => <button key={`${sibling.activityVersionId}-${sibling.action}`} type="button" onClick={() => { focusDetailOnSelectRef.current = true; setSelectedVersionId(sibling.activityVersionId); }} className="text-xs text-amber-700 underline">Also {sibling.action}: {sibling.activityStableCode}</button>)}</div>; })}</div>
+      <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">
+        {shownTopics.map(topic => {
+          const topicVersionId = topic.currentVersionId;
+          if (!topicVersionId) return null;
+          const occurrences = actions.get(selected.id)?.filter(entry => entry.topicVersionId === topicVersionId) ?? [];
+          return (
+            <div key={topic.id} className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="min-w-40 text-slate-800">{topicTitle(topic)}</span>
+              {(["introduced", "practiced", "assessed"] as const).map(action => {
+                const label = `${actionLabels[action]} ${topicTitle(topic)}`;
+                return (
+                  <button key={action} type="button" aria-label={label} title={label}
+                    aria-pressed={occurrences.some(entry => entry.action === action)}
+                    onClick={() => void saveTopicAction(topicVersionId, action)}
+                    className="rounded border border-slate-300 min-h-11 px-3 py-3 text-xs aria-pressed:bg-slate-900 aria-pressed:text-white">
+                    {actionLabels[action]}
+                  </button>
+                );
+              })}
+              {occurrences.flatMap(entry => entry.siblings).map(sibling => (
+                <button key={`${sibling.activityVersionId}-${sibling.action}`} type="button" onClick={() => {
+                  focusDetailOnSelectRef.current = true;
+                  setColumnKey(null);
+                  setSelectedVersionId(sibling.activityVersionId);
+                }} className="text-xs text-amber-700 underline">
+                  Also {sibling.action}: {sibling.activityStableCode}
+                </button>
+              ))}
+            </div>
+          );
+        })}
+      </div>
       {editedTopicId ? <button className="mt-2 text-sm underline" type="button" onClick={() => setEditedTopicId(null)}>Show all Topic actions</button> : null}
       <ActivityEffortEditor topicActions={actions.get(selected.id) ?? []} learningModuleScopes={scopesByVersionId.get(selected.id) ?? []} effortSettingsRevision={props.effortSettingsRevision} key={selected.id} courseId={props.courseId} version={selected} onSaved={(saved) => { setActivityIdsByVersionId((prior) => ({ ...prior, [saved.id]: saved.activityId })); setVersions((current) => new Map(current).set(saved.activityId, saved)); setActions((prior) => new Map(prior).set(saved.id, prior.get(selected.id) ?? [])); setScopesByVersionId((prior) => new Map(prior).set(saved.id, prior.get(selected.id) ?? [])); setScopedVersionIds((prior) => { const next = new Set(prior); if (selectedScopes.length) next.add(saved.id); return next; }); setSelectedVersionId(saved.id); setAnnouncement("Effort saved in a new Activity version."); }} />
       <section className="mt-5 border-t border-sky-200 pt-4" aria-labelledby="learning-module-scope-heading">
@@ -298,6 +368,7 @@ export default function ActivityBoard(props: Props) {
               <select ref={focusOnMount} className="mt-1 w-full rounded border border-slate-300 bg-white p-2" value="" onChange={(event) => {
                 if (!event.target.value) return;
                 focusDetailOnSelectRef.current = true;
+                setColumnKey(null);
                 setEditedTopicId(topic.id);
                 setSelectedVersionId(event.target.value);
                 setPlacementTopicId(null);

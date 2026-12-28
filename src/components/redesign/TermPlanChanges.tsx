@@ -261,6 +261,7 @@ export default function TermPlanChanges({ changes, exceptions, calendarSlots, to
                 <>
                   <h4 className="font-semibold">Delivered revision {delivered.revision} · {delivered.title}</h4>
                   <p>Compared with planned revision {planned.revision}.</p>
+                  <p>Each revision is a saved version. The plan records what you intended to teach. The delivered version records what happened.</p>
                   <p>Recorded {formatCalendarDateTime(delivered.createdAt, zone)}.</p>
                   {delivered.changeReason ? <p>{delivered.changeReason}</p> : null}
                   {fields.length ? (
