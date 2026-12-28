@@ -1185,6 +1185,8 @@ export type TermActivityRevisionPreviewResponse = {
   proposedRevision: TermActivityRevisionDto;
   requiresPastConfirmation?: boolean;
   impact: PreviewImpactDto;
+  /** Present on every server response; optional so editors that do not show it need no change. */
+  affects?: TermAffectsDto;
 };
 export type TermActivityRevisionApplyRequest = TermActivityRevisionPreviewRequest & {
   confirmedPast?: boolean;
@@ -1299,6 +1301,25 @@ export type TermCalendarExceptionChange =
   | { operation: "update"; exceptionId: Id; fields: CreateTermCalendarExceptionRequest }
   | { operation: "delete"; exceptionId: Id };
 
+/**
+ * What a proposed change breaks for teaching, computed on the proposed state with the
+ * functions the Term views use. It informs; it never blocks an apply.
+ */
+export type TermAffectsDto = {
+  /** Topics that lose every action of a level (Introduced, Practiced or Assessed) they have now. */
+  lostTopicActions: { topicId: Id; title: string; actions: CoverageLevel[] }[];
+  /** Order findings that the proposed state adds. Findings already present are not listed. */
+  orderFindings: {
+    kind: string;
+    topicId: Id | null;
+    termActivityIds: [Id, Id | null];
+    dates: [IsoDate, IsoDate | null];
+    sentence: string;
+  }[];
+  /** Learning Modules whose meetings or Topic actions change, with live meetings before and after. */
+  modules: { termLearningModuleId: Id; title: string; meetingsBefore: number; meetingsAfter: number }[];
+};
+
 export type TermCalendarExceptionPreviewRequest = {
   change: TermCalendarExceptionChange;
 };
@@ -1321,6 +1342,7 @@ export type TermCalendarExceptionPreviewResponse = {
     after: TermCalendarExceptionOccurrence | null;
   }[];
   deliveredMeetings: (TermCalendarExceptionOccurrence & { label: string })[];
+  affects: TermAffectsDto;
   milestones: {
     label: string;
     activityTitle: string;

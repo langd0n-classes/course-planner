@@ -34,6 +34,7 @@ import { instantToZonedInput, readZonedInput } from "@/lib/zoned-time";
 import TargetedScheduleForm from "./TargetedScheduleForm";
 import { checkTermOrder } from "@/lib/term-order-checks";
 import TermOrderFindingsPanel from "./TermOrderFindingsPanel";
+import TermAffectsSection from "./TermAffectsSection";
 import DateMilestonesPanel from "./DateMilestonesPanel";
 import PlaceMeetingsPanel from "./PlaceMeetingsPanel";
 import EditCalendarPanel from "./EditCalendarPanel";
@@ -86,6 +87,7 @@ function ExceptionImpact({ result, timeZone }: { result: TermCalendarExceptionPr
           <li key={index}>{activityTitle} · {label} · {displayTime(before, timeZone)} → {displayTime(after, timeZone)}</li>
         ))}</ul> : <p>No milestone date changes.</p>}
       </div>
+      <TermAffectsSection affects={result.affects} />
     </>
   );
 }

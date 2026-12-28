@@ -31,7 +31,7 @@ beforeEach(() => {
 });
 
 it("previews as a lookup-only authenticated instructor", async () => {
-  const result = { ...state, classDays: [], meetings: [], deliveredMeetings: [], milestones: [], pastDates: [] };
+  const result = { ...state, classDays: [], meetings: [], deliveredMeetings: [], milestones: [], pastDates: [], affects: { lostTopicActions: [], orderFindings: [], modules: [] } };
   vi.mocked(previewTermCalendarException).mockResolvedValue(result);
   const response = await preview(request({ change, timeZone: "Pacific/Honolulu" }), params);
   expect(response.status).toBe(200);

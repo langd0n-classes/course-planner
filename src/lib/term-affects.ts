@@ -1,0 +1,105 @@
+import type {
+  CalendarSlotDto, CoverageLevel, Id, TermActivityDto, TermActivityRevisionDto, TermAffectsDto, TopicPrerequisiteDto,
+  TopicVersionDto,
+} from "./redesign-contract";
+import type { TermCalendarModel } from "./term-calendar";
+import { buildTermCoverage, contributesTermCoverage, termActivityDates } from "./term-coverage";
+import { buildTermModuleDates, type ModuleDates } from "./term-module-dates";
+import { checkTermOrder } from "./term-order-checks";
+import { effectiveRevision } from "./term-revision-rules";
+
+type RevisionPair = { planned: TermActivityRevisionDto | null; delivered: TermActivityRevisionDto | null };
+
+/** One state of a Term: the current plan, or the plan with a proposed change applied. */
+export type TermAffectsState = {
+  calendar: TermCalendarModel;
+  revisionsByTermActivityId: Record<Id, RevisionPair>;
+  calendarSlots: Pick<CalendarSlotDto, "id" | "date">[];
+};
+export type TermAffectsContext = {
+  termActivities: readonly TermActivityDto[];
+  topicVersions: readonly TopicVersionDto[];
+  prerequisites: readonly TopicPrerequisiteDto[];
+  /** Learning Module title for each Term Learning Module id. */
+  moduleTitles: Readonly<Record<Id, string>>;
+  timeZone: string;
+};
+
+const LEVELS: CoverageLevel[] = ["introduced", "practiced", "assessed"];
+
+export function noTermAffects(): TermAffectsDto {
+  return { lostTopicActions: [], orderFindings: [], modules: [] };
+}
+
+export function hasTermAffects(affects: TermAffectsDto) {
+  return affects.lostTopicActions.length + affects.orderFindings.length + affects.modules.length > 0;
+}
+
+function analyze(context: TermAffectsContext, state: TermAffectsState) {
+  const { calendar, revisionsByTermActivityId: revisions } = state;
+  const { termActivities, topicVersions } = context;
+  const topicIdByVersion = new Map(topicVersions.map(({ id, topicId }) => [id, topicId]));
+  const coverage = buildTermCoverage(calendar, termActivities, revisions, topicVersions, topicIdByVersion);
+  const modules = buildTermModuleDates(
+    calendar, termActivities, revisions, topicVersions, new Map(topicVersions.map((version) => [version.id, version])),
+  );
+  const order = checkTermOrder({
+    termActivities: [...termActivities], revisionsByTermActivityId: revisions, calendarSlots: state.calendarSlots,
+    calendar, topicVersions: [...topicVersions], prerequisites: [...context.prerequisites], timeZone: context.timeZone,
+    topicLabels: Object.fromEntries(topicVersions.map(({ topicId, title }) => [topicId, title])),
+  });
+  const dates = termActivityDates(calendar, revisions);
+  // One entry per Activity: whether it counts, and where it sits. A change to either moves its module.
+  const placement = new Map(termActivities.map((activity) => {
+    const revision = effectiveRevision(revisions[activity.id]);
+    const live = Boolean(revision && contributesTermCoverage(activity, revision, calendar.meetingsByActivityId.get(activity.id)?.state));
+    return [activity.id, `${live}|${dates.get(activity.id) ?? ""}|${revision?.id ?? ""}`] as const;
+  }));
+  return { coverage, modules, order, placement };
+}
+
+const findingKey = (finding: { kind: string; topicId: Id | null; termActivityIds: [Id, Id | null] }) =>
+  [finding.kind, finding.topicId, ...finding.termActivityIds].join("|");
+
+/**
+ * What a proposed change breaks for teaching. Both states go through the functions
+ * the Term views use (coverage, module dates, order checks), so a preview agrees with
+ * the Term once the change is applied. Findings that already exist are not repeated.
+ */
+export function computeTermAffects(args: {
+  context: TermAffectsContext;
+  before: TermAffectsState;
+  after: TermAffectsState;
+}): TermAffectsDto {
+  const { context } = args;
+  const before = analyze(context, args.before);
+  const after = analyze(context, args.after);
+
+  const lostTopicActions = after.coverage.topics.flatMap((topic) => {
+    const prior = before.coverage.topics.find(({ id }) => id === topic.id);
+    const kept = new Set(topic.events.map(({ action }) => action));
+    const lost = LEVELS.filter((level) => !kept.has(level) && prior?.events.some(({ action }) => action === level));
+    return lost.length ? [{ topicId: topic.id, title: topic.title, actions: lost }] : [];
+  }).sort((a, b) => a.title.localeCompare(b.title) || a.topicId.localeCompare(b.topicId));
+
+  const known = new Set(before.order.findings.map(findingKey));
+  const orderFindings = after.order.findings.filter((finding) => !known.has(findingKey(finding))).map(
+    ({ kind, topicId, termActivityIds, dates, sentence }) => ({ kind, topicId, termActivityIds, dates, sentence }),
+  );
+
+  const changedModules = new Set<Id>();
+  for (const activity of context.termActivities) {
+    if (activity.termLearningModuleId && before.placement.get(activity.id) !== after.placement.get(activity.id)) {
+      changedModules.add(activity.termLearningModuleId);
+    }
+  }
+  const liveMeetings = (group: ModuleDates | undefined) => group?.dated.filter((row) => row.meeting && !row.cancelled).length ?? 0;
+  const modules = [...changedModules].map((id) => ({
+    termLearningModuleId: id,
+    title: context.moduleTitles[id] ?? "Learning Module",
+    meetingsBefore: liveMeetings(before.modules.get(id)),
+    meetingsAfter: liveMeetings(after.modules.get(id)),
+  })).sort((a, b) => a.title.localeCompare(b.title) || a.termLearningModuleId.localeCompare(b.termLearningModuleId));
+
+  return { lostTopicActions, orderFindings, modules };
+}

@@ -1,0 +1,148 @@
+import type { TermActivityRevisionDto, TermAffectsDto, TermActivityDto, Id } from "@/lib/redesign-contract";
+import {
+  toCalendarSlotDto, toTermActivityDto, toTermActivityRevisionDto, toTermCalendarExceptionDto, toTermMeetingPatternDto,
+  toTopicPrerequisiteDto,
+} from "@/lib/redesign-serializers";
+import { buildTermCalendarModel, type TermCalendarInput } from "@/lib/term-calendar";
+import { computeTermAffects, type TermAffectsContext, type TermAffectsState } from "@/lib/term-affects";
+import { localDate } from "@/lib/term-revision-rules";
+import { toIsoDate } from "./calendar-day-map";
+import { revisionInclude } from "./term-activity-service";
+import { loadTermTeachingDaySwaps } from "./term-swaps";
+import type { RedesignTx } from "./types";
+
+type RevisionPairs = TermCalendarInput["revisionsByTermActivityId"];
+type TermRow = { id: string; courseId: string; startDate: Date; endDate: Date; institutionId?: string | null;
+  academicCalendarId: string; academicCalendarVersionId: string | null };
+
+/** The first saved meeting-pattern zone, then the Institution zone, then UTC. */
+export async function termZone(tx: RedesignTx, term: Pick<TermRow, "institutionId">, firstPatternZone: string | undefined) {
+  if (firstPatternZone) return firstPatternZone;
+  const institution = term.institutionId
+    ? await tx.institution.findUnique({ where: { id: term.institutionId }, select: { timeZone: true } })
+    : null;
+  return institution?.timeZone ?? "UTC";
+}
+
+/** Topic, prerequisite and Learning Module facts that both states of a Term share. */
+export async function loadTermAffectsContext(
+  tx: RedesignTx, term: Pick<TermRow, "id" | "courseId">,
+  termActivities: TermActivityDto[], revisions: RevisionPairs, timeZone: string,
+  extraTopicVersionIds: Iterable<Id> = [],
+): Promise<TermAffectsContext> {
+  const referenced = new Set<Id>(extraTopicVersionIds);
+  for (const pair of Object.values(revisions)) {
+    for (const revision of [pair.planned, pair.delivered]) {
+      for (const { topicVersionId } of revision?.topicActions ?? []) referenced.add(topicVersionId);
+    }
+  }
+  const [versions, prerequisites, modules]: [
+    { id: string; topicId: string; revision: number; title: string; topic: { currentVersion: { title: string } | null } }[],
+    Parameters<typeof toTopicPrerequisiteDto>[0][],
+    { id: string; learningModuleVersion: { title: string } }[],
+  ] = await Promise.all([
+    referenced.size
+      ? tx.topicVersion.findMany({
+        where: { id: { in: [...referenced] } },
+        include: { topic: { select: { currentVersion: { select: { title: true } } } } },
+        orderBy: { id: "asc" },
+      })
+      : [],
+    tx.topicPrerequisite.findMany({ where: { courseId: term.courseId }, orderBy: [{ topicId: "asc" }, { prerequisiteTopicId: "asc" }] }),
+    tx.termLearningModule.findMany({
+      where: { termId: term.id }, orderBy: { id: "asc" },
+      select: { id: true, learningModuleVersion: { select: { title: true } } },
+    }),
+  ]);
+  return {
+    termActivities,
+    // A Topic carries its current title in every view, however old the referenced version.
+    topicVersions: versions.map((version) => ({
+      id: version.id, topicId: version.topicId, revision: version.revision,
+      title: version.topic.currentVersion?.title ?? version.title,
+      category: null, description: null, changeSummary: null, publishedAt: null,
+    })),
+    prerequisites: prerequisites.map(toTopicPrerequisiteDto),
+    moduleTitles: Object.fromEntries(modules.map((module) => [module.id, module.learningModuleVersion.title])),
+    timeZone,
+  };
+}
+
+/** The calendar model's input for a Term as saved now, in the form the Term views build it. */
+export async function loadTermCalendarState(tx: RedesignTx, term: TermRow, now: Date) {
+  const [exceptions, slots, patterns, activities, swaps] = await Promise.all([
+    tx.termCalendarException.findMany({
+      where: { termId: term.id }, include: { activityTypeVersion: { select: { activityTypeId: true } } },
+      orderBy: { id: "asc" },
+    }),
+    tx.calendarSlot.findMany({
+      where: { termId: term.id }, orderBy: [{ date: "asc" }, { id: "asc" }],
+      include: { academicCalendarEvent: { select: { id: true, eventType: true, label: true, effectiveWeekday: true } } },
+    }),
+    tx.termMeetingPattern.findMany({
+      where: { termId: term.id }, orderBy: [{ startsOn: "asc" }, { id: "asc" }],
+      include: { activityTypeVersion: { select: { activityTypeId: true } } },
+    }),
+    tx.termActivity.findMany({
+      where: { termId: term.id, archivedAt: null }, orderBy: { id: "asc" },
+      include: {
+        activityTypeVersion: { select: { activityTypeId: true } },
+        plannedRevision: { include: revisionInclude }, deliveredRevision: { include: revisionInclude },
+      },
+    }),
+    loadTermTeachingDaySwaps(tx, term),
+  ]);
+  const timeZone = await termZone(tx, term, patterns[0]?.timeZone);
+  const input: TermCalendarInput = {
+    today: localDate(now, timeZone)!, timeZone, termStart: toIsoDate(term.startDate), termEnd: toIsoDate(term.endDate),
+    calendarSlots: slots.map(toCalendarSlotDto),
+    exceptions: exceptions.map(toTermCalendarExceptionDto),
+    termActivities: activities.map(toTermActivityDto),
+    teachingDaySwaps: [...swaps.values()].map((swap) => ({
+      sourceEventId: swap.eventId, actualDate: swap.date, actualWeekday: swap.actualWeekday,
+      effectiveWeekday: swap.effectiveWeekday, label: swap.label,
+    })),
+    meetingPatterns: patterns.map(toTermMeetingPatternDto),
+    revisionsByTermActivityId: Object.fromEntries(activities.map((row: { id: string; plannedRevision: unknown; deliveredRevision: unknown }) => [row.id, {
+      planned: row.plannedRevision ? toTermActivityRevisionDto(row.plannedRevision as Parameters<typeof toTermActivityRevisionDto>[0]) : null,
+      delivered: row.deliveredRevision ? toTermActivityRevisionDto(row.deliveredRevision as Parameters<typeof toTermActivityRevisionDto>[0]) : null,
+    }])),
+  };
+  return { input, timeZone };
+}
+
+export function stateOf(input: TermCalendarInput): TermAffectsState {
+  return {
+    calendar: buildTermCalendarModel(input),
+    revisionsByTermActivityId: input.revisionsByTermActivityId,
+    calendarSlots: input.calendarSlots,
+  };
+}
+
+/** Affects of a calendar change, from the two inputs the exception preview already built. */
+export async function calendarChangeAffects(
+  tx: RedesignTx, term: TermRow, before: TermAffectsState, after: TermAffectsState, input: TermCalendarInput,
+): Promise<TermAffectsDto> {
+  const context = await loadTermAffectsContext(tx, term, input.termActivities, input.revisionsByTermActivityId, input.timeZone);
+  return computeTermAffects({ context, before, after });
+}
+
+/** Affects of recording one revision, with the proposed revision as the Activity's current one. */
+export async function revisionAffects(
+  tx: RedesignTx, term: TermRow, termActivityId: Id, proposed: TermActivityRevisionDto,
+  advancePointer: "planned" | "delivered", now: Date,
+): Promise<TermAffectsDto> {
+  const { input, timeZone } = await loadTermCalendarState(tx, term, now);
+  const pair = input.revisionsByTermActivityId[termActivityId] ?? { planned: null, delivered: null };
+  const next: TermCalendarInput = {
+    ...input,
+    revisionsByTermActivityId: {
+      ...input.revisionsByTermActivityId,
+      [termActivityId]: { ...pair, [advancePointer]: proposed },
+    },
+  };
+  const context = await loadTermAffectsContext(
+    tx, term, input.termActivities, next.revisionsByTermActivityId, timeZone,
+  );
+  return computeTermAffects({ context, before: stateOf(input), after: stateOf(next) });
+}

@@ -1,7 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { effectiveRevision } from "@/lib/term-revision-rules";
+import { toTermActivityRevisionDto } from "@/lib/redesign-serializers";
 import { resolveMeetingZone } from "@/lib/meeting-zone";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
+import { revisionAffects } from "./term-affects-service";
 import { keepEffortOverride } from "@/lib/effort";
 import { assertEffort } from "./effort-service";
 import { Prisma } from "@prisma/client";
@@ -1016,6 +1018,10 @@ export async function previewTermActivityRevision(
       expectedCurrentRevisionId: preview.expectedCurrentRevisionId,
       proposedRevision: preview.proposedRevision,
       impact: emptyImpact(),
+      affects: await revisionAffects(
+        tx, preview.termActivity.term, input.termActivityId, toTermActivityRevisionDto(preview.proposedRevision),
+        input.advancePointer ?? "delivered", new Date(),
+      ),
     };
   });
 }

@@ -17,6 +17,7 @@ import { buildBaseCalendar, fromIsoDate, toIsoDate } from "./calendar-day-map";
 import { ConcurrencyConflictError, DomainInvariantError, NotFoundError } from "./errors";
 import { getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import { revisionInclude } from "./term-activity-service";
+import { calendarChangeAffects } from "./term-affects-service";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
 import type { RedesignDb, RedesignTx } from "./types";
 
@@ -407,6 +408,12 @@ async function computePreview(tx: RedesignTx, input: Input, applying: boolean) {
     ) ? [{ label: title, date, startsAt, endsAt }] : []
   ));
   const milestones = milestoneImpact(before, after, modelInput);
+  const affects = await calendarChangeAffects(
+    tx, term,
+    { calendar: before, revisionsByTermActivityId: modelInput.revisionsByTermActivityId, calendarSlots: slots },
+    { calendar: after, revisionsByTermActivityId: modelInput.revisionsByTermActivityId, calendarSlots: proposedSlots },
+    modelInput,
+  );
   const classDays = classDayImpact(slots, proposedSlots, dates);
   for (const { before, after } of meetings) {
     for (const occurrence of [before, after]) if (occurrence) {
@@ -423,8 +430,8 @@ async function computePreview(tx: RedesignTx, input: Input, applying: boolean) {
   });
   const pastDates = [...pastCandidates].sort();
   const preview: TermCalendarExceptionPreviewResponse = {
-    expectedState, previewToken: hashPreview({ expectedState, change, timeZone, classDays, meetings, deliveredMeetings, milestones, pastDates }),
-    classDays, meetings, deliveredMeetings, milestones, pastDates,
+    expectedState, previewToken: hashPreview({ expectedState, change, timeZone, classDays, meetings, deliveredMeetings, milestones, pastDates, affects }),
+    classDays, meetings, deliveredMeetings, affects, milestones, pastDates,
   };
   return { preview, writes, proposedRow };
 }
