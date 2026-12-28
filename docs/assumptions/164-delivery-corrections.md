@@ -30,6 +30,16 @@
   confirmation is allowed. A target that already plans the same Topic action is refused,
   because a duplicate pair is not stored. Only a delivery correction on an active Term can
   carry, and the action must be marked not covered in the same request.
+- **Carries to one meeting share one revision.** The apply groups carries by target, so a
+  target gets one new planned revision with every action added to it, and the token holds
+  each carry with the target's planned revision id.
+- **An action is carried once.** The server refuses a carry when the current delivered
+  action already has `carriedTo`. To move a carry, remove the action from the old target as
+  a planned edit with its own preview, then carry it again.
+- **The server owns the carry markers.** A draft keeps `carriedTo` and `carriedForward` only
+  when the same Topic action in the current record has them; a client cannot add or change
+  one. Changing a carried action back to "Covered" leaves the planned copy on the target,
+  and the preview warns about it.
 - **A carry already recorded is not repeated.** The editor shows the saved target.
   Sending a carry only when the target changed keeps a second save from failing on the
   target's existing action.

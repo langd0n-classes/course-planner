@@ -1,7 +1,7 @@
 import type { TermActivityCarryForward, TermActivityRevisionDto } from "@/lib/redesign-contract";
 import { toTermActivityRevisionDto } from "@/lib/redesign-serializers";
 import { buildTermCalendarModel } from "@/lib/term-calendar";
-import { carriedProvenance, isNotCovered, withCoverage } from "@/lib/topic-action-delivery";
+import { carriedProvenance, carriedTo, isNotCovered, withCoverage } from "@/lib/topic-action-delivery";
 import { DomainInvariantError } from "./errors";
 import { loadTermCalendarState } from "./term-affects-service";
 import { revisionInclude } from "./term-activity-service";
@@ -11,7 +11,8 @@ type TermRow = Parameters<typeof loadTermCalendarState>[1];
 
 /** A carried Topic action, resolved to the new planned revision the target meeting receives. */
 export type ResolvedCarry = {
-  carry: TermActivityCarryForward;
+  /** Every carried action this target receives; the target gets one new planned revision for all of them. */
+  carries: TermActivityCarryForward[];
   target: {
     id: string;
     title: string;
@@ -41,6 +42,8 @@ export async function resolveCarryForward(tx: RedesignTx, args: {
   advancePointer: "planned" | "delivered";
   carryForward: readonly TermActivityCarryForward[];
   draftTopicActions: readonly DraftAction[];
+  /** The saved record the correction starts from. An action it already carried cannot be carried again. */
+  currentTopicActions: readonly DraftAction[];
   now: Date;
 }): Promise<ResolvedCarry[]> {
   if (!args.carryForward.length) return [];
@@ -53,7 +56,7 @@ export async function resolveCarryForward(tx: RedesignTx, args: {
   if (!source?.date) throw new DomainInvariantError("Give the meeting a date before carrying a Topic action from it");
   const sourceOrder = `${source.date}|${source.startsAt ?? ""}`;
 
-  const resolved: ResolvedCarry[] = [];
+  const byTarget = new Map<string, TermActivityCarryForward[]>();
   const seen = new Set<string>();
   for (const carry of args.carryForward) {
     const key = `${carry.topicVersionId}:${carry.action}`;
@@ -61,6 +64,10 @@ export async function resolveCarryForward(tx: RedesignTx, args: {
     seen.add(key);
     const marked = args.draftTopicActions.find((action) => action.topicVersionId === carry.topicVersionId && action.action === carry.action);
     if (!marked || !isNotCovered(marked)) throw new DomainInvariantError("Mark the Topic action not covered before carrying it");
+    const saved = args.currentTopicActions.find((action) => action.topicVersionId === carry.topicVersionId && action.action === carry.action);
+    if (saved && carriedTo(saved)) {
+      throw new DomainInvariantError("This Topic action was already carried. Remove it from that meeting first, in a planned edit, then carry it again");
+    }
     if (carry.targetTermActivityId === args.sourceActivityId) throw new DomainInvariantError("Carry the Topic action to a later meeting");
     const meeting = model.meetingsByActivityId.get(carry.targetTermActivityId);
     if (!meeting) throw new DomainInvariantError("Choose a meeting in this Term");
@@ -70,29 +77,36 @@ export async function resolveCarryForward(tx: RedesignTx, args: {
     if (!meeting.date || `${meeting.date}|${meeting.startsAt ?? ""}` <= sourceOrder) {
       throw new DomainInvariantError(`Choose a dated meeting after ${source.date}`);
     }
+    byTarget.set(carry.targetTermActivityId, [...(byTarget.get(carry.targetTermActivityId) ?? []), carry]);
+  }
 
+  const resolved: ResolvedCarry[] = [];
+  for (const [targetId, carries] of byTarget) {
+    const meeting = model.meetingsByActivityId.get(targetId)!;
     const row = await tx.termActivity.findFirst({
-      where: { id: carry.targetTermActivityId, termId: args.term.id, archivedAt: null },
+      where: { id: targetId, termId: args.term.id, archivedAt: null },
       include: { plannedRevision: { include: revisionInclude }, revisions: { orderBy: { revision: "desc" }, take: 1 } },
     });
     const planned = row?.plannedRevision;
     if (!row || !planned?.meetingDetail) throw new DomainInvariantError("Choose a meeting in this Term");
-    if (planned.topicActions.some((action: { topicVersionId: string; action: string }) =>
-      action.topicVersionId === carry.topicVersionId && action.action === carry.action)) {
-      throw new DomainInvariantError(`${meeting.title} already plans this Topic action`);
+    for (const carry of carries) {
+      if (planned.topicActions.some((action: { topicVersionId: string; action: string }) =>
+        action.topicVersionId === carry.topicVersionId && action.action === carry.action)) {
+        throw new DomainInvariantError(`${meeting.title} already plans this Topic action`);
+      }
     }
 
     const existing: TermActivityRevisionTopicActionInput[] = planned.topicActions.map((action: { topicVersionId: string; action: TermActivityRevisionTopicActionInput["action"]; notes: string | null; provenance: unknown }) => ({
       topicVersionId: action.topicVersionId, action: action.action, notes: action.notes, provenance: action.provenance,
     }));
-    const added: TermActivityRevisionTopicActionInput = {
+    const added: TermActivityRevisionTopicActionInput[] = carries.map((carry) => ({
       topicVersionId: carry.topicVersionId, action: carry.action, notes: null,
       provenance: carriedProvenance(args.sourceActivityId, null),
-    };
+    }));
     const dto = toTermActivityRevisionDto(planned);
     const detail = planned.meetingDetail;
     resolved.push({
-      carry,
+      carries,
       target: {
         id: row.id,
         title: planned.title,
@@ -104,16 +118,16 @@ export async function resolveCarryForward(tx: RedesignTx, args: {
           behaviorFamily: "meeting", calendarSlotId: detail.calendarSlotId, startsAt: detail.startsAt, endsAt: detail.endsAt,
           status: detail.status, modality: detail.modality, overrideReason: detail.overrideReason, overrideEvidence: detail.overrideEvidence,
         },
-        topicActions: [...existing, added],
+        topicActions: [...existing, ...added],
         milestones: planned.milestones,
       },
       proposed: {
         ...dto,
         id: `preview-carry-${row.id}`,
-        topicActions: [...dto.topicActions, {
-          id: `preview-carry-action-${row.id}`, termActivityRevisionId: `preview-carry-${row.id}`,
-          topicVersionId: added.topicVersionId, action: added.action, notes: null, provenance: added.provenance ?? null,
-        }],
+        topicActions: [...dto.topicActions, ...added.map((action, index) => ({
+          id: `preview-carry-action-${row.id}-${index}`, termActivityRevisionId: `preview-carry-${row.id}`,
+          topicVersionId: action.topicVersionId, action: action.action, notes: null, provenance: action.provenance ?? null,
+        }))],
       },
     });
   }

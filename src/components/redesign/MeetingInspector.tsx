@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type { ArtifactDto, CalendarSlotDto, Id, TermActivityRevisionPreviewRequest, TermAffectsDto } from "@/lib/redesign-contract";
+import { isNotCovered } from "@/lib/topic-action-delivery";
 import { requestFromRevision } from "@/lib/term-activity-request";
 import { localDate } from "@/lib/term-revision-rules";
 import {
@@ -233,6 +234,7 @@ export default function MeetingInspector(props: Props) {
               <li key={action.id}>
                 <span className="font-mono text-xs tabular-nums text-[#50625b]">{ACTION_LABEL[action.action]}</span>{" "}
                 {props.topicLabels.get(action.topicVersionId) ?? "Topic"}
+                {isNotCovered(action) ? <span className="ml-1 text-xs text-[#50625b]">· not covered</span> : null}
               </li>
             ))}
           </ul>

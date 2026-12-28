@@ -5,7 +5,7 @@ import { resolveMeetingZone } from "@/lib/meeting-zone";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
 import { revisionAffects } from "./term-affects-service";
 import { markCarriedActions, resolveCarryForward, type ResolvedCarry } from "./term-carry-forward";
-import { carriedProvenance } from "@/lib/topic-action-delivery";
+import { carriedProvenance, withServerCarryMarkers } from "@/lib/topic-action-delivery";
 import type { TermActivityCarryForward } from "@/lib/redesign-contract";
 import { keepEffortOverride } from "@/lib/effort";
 import { assertEffort } from "./effort-service";
@@ -592,8 +592,14 @@ async function buildRevisionPreview(
     input.advancePointer === "planned"
       ? hydrated.plannedRevision
       : effectiveRevision({ delivered: hydrated.deliveredRevision, planned: hydrated.plannedRevision });
-  const topicActions: TermActivityRevisionTopicActionInput[] =
-    input.draft.topicActions ?? current?.topicActions ?? [];
+  // The server owns the carry markers: a draft keeps one only when the saved record already has it.
+  const topicActions: TermActivityRevisionTopicActionInput[] = (input.draft.topicActions ?? current?.topicActions ?? []).map((action: TermActivityRevisionTopicActionInput) => ({
+    ...action,
+    provenance: withServerCarryMarkers(
+      action.provenance,
+      current?.topicActions.find((saved: { topicVersionId: string; action: string }) => saved.topicVersionId === action.topicVersionId && saved.action === action.action),
+    ),
+  }));
   const milestones: TermActivityMilestoneInput[] =
     input.draft.milestones ?? current?.milestones ?? [];
   const draft = {
@@ -648,7 +654,7 @@ async function buildRevisionPreview(
   await validateTermActivityDraft(tx, input.instructorId, hydrated, draft);
   const carried = await resolveCarryForward(tx, {
     term: hydrated.term, sourceActivityId: hydrated.id, advancePointer: input.advancePointer ?? "delivered",
-    carryForward: input.carryForward ?? [], draftTopicActions: draft.topicActions, now: new Date(),
+    carryForward: input.carryForward ?? [], draftTopicActions: draft.topicActions, currentTopicActions: current?.topicActions ?? [], now: new Date(),
   });
   // The delivered record names the meeting each carried action went to.
   draft.topicActions = markCarriedActions(draft.topicActions, input.carryForward ?? []);
@@ -1097,7 +1103,7 @@ export async function previewTermActivityRevision(
 /** The token covers each target's planned revision, so a target that changed after the preview is stale. */
 function carryTokenFields(carried: readonly ResolvedCarry[]) {
   return carried.length
-    ? { carry: carried.map(({ carry, target }) => ({ ...carry, plannedRevisionId: target.plannedRevisionId })) }
+    ? { carry: carried.flatMap(({ carries, target }) => carries.map((carry) => ({ ...carry, plannedRevisionId: target.plannedRevisionId }))) }
     : {};
 }
 
@@ -1199,7 +1205,7 @@ export async function applyTermActivityRevision(
 
       // Each carried Topic action becomes a new planned action on its target, in this transaction.
       const carriedRevisions = [];
-      for (const { target, carry } of preview.carried) {
+      for (const { target, carries } of preview.carried) {
         const created = await createRevisionSnapshot(tx, {
           termActivityId: target.id,
           baseActivityVersionId: target.baseActivityVersionId,
@@ -1210,7 +1216,7 @@ export async function applyTermActivityRevision(
           createdByInstructorId: input.instructorId,
           detail: target.detail,
           topicActions: target.topicActions.map((action) =>
-            action.topicVersionId === carry.topicVersionId && action.action === carry.action
+            carries.some((carry) => action.topicVersionId === carry.topicVersionId && action.action === carry.action)
               ? { ...action, provenance: carriedProvenance(termActivity.id, revision.id) }
               : action),
           milestones: target.milestones,

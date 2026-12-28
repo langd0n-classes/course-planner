@@ -48,3 +48,27 @@ export function carriedFrom(action: { provenance?: Provenance }): { termActivity
 export function coveredActions<T extends { provenance?: Provenance }>(actions: readonly T[]): T[] {
   return actions.filter((action) => !isNotCovered(action));
 }
+
+/**
+ * Provenance for a draft action with the carry markers the server owns taken from the saved record.
+ * A client cannot name where an action was carried or where it came from; a marker stays only when
+ * the same Topic action in the current record already has it.
+ */
+export function withServerCarryMarkers(
+  draft: unknown,
+  saved: { provenance?: Provenance } | undefined,
+): Provenance {
+  const { carriedForward: _forward, ...rest } = asRecord(draft) ?? {};
+  void _forward;
+  const delivery = asRecord(rest.delivery);
+  const kept: Record<string, unknown> = { ...rest };
+  if (delivery) {
+    const { carriedTo: _to, ...deliveryRest } = delivery;
+    void _to;
+    const savedTo = saved ? carriedTo(saved) : null;
+    kept.delivery = { ...deliveryRest, ...(delivery.coverage === "not_covered" && savedTo ? { carriedTo: savedTo } : {}) };
+  }
+  const savedForward = saved ? asRecord(asRecord(saved.provenance)?.carriedForward) : null;
+  if (savedForward) kept.carriedForward = savedForward;
+  return Object.keys(kept).length ? kept : null;
+}

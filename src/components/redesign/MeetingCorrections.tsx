@@ -6,6 +6,7 @@ import { carriedTo, isNotCovered, withCoverage } from "@/lib/topic-action-delive
 import { localDate } from "@/lib/term-revision-rules";
 import { requestFromRevision } from "@/lib/term-activity-request";
 import { instantToZonedInput, readZonedInput, zoneLabel } from "@/lib/zoned-time";
+import { ACTION_LABEL } from "./MeetingInspector";
 import { CORRECTION_BUTTON, CORRECTION_FIELD, CORRECTION_GROUP, CORRECTION_LEGEND, type CorrectionMeeting } from "./correction-ui";
 
 type Props = {
@@ -121,7 +122,7 @@ export default function MeetingCorrections({ meeting: target, laterMeetings, cal
                 return (
                   <li key={action.id}>
                     <fieldset>
-                      <legend className="text-xs text-slate-700">{label(action.topicVersionId)} · {action.action}</legend>
+                      <legend className="text-xs text-slate-700">{label(action.topicVersionId)} · {ACTION_LABEL[action.action]}</legend>
                       <label className="mr-3 text-sm">
                         <input type="radio" name={`coverage-${action.id}`} checked={row.covered} onChange={() => setRow(action.id, { covered: true })} /> Covered
                       </label>
@@ -130,10 +131,11 @@ export default function MeetingCorrections({ meeting: target, laterMeetings, cal
                       </label>
                       {!row.covered ? (
                         <label className="mt-1 block text-xs text-slate-600">
-                          Carry to
+                          {carriedTo(action) ? "Carried to" : "Carry to"}
                           <select
                             aria-label={`Carry ${label(action.topicVersionId)} to`}
                             value={row.carryTo}
+                            disabled={Boolean(carriedTo(action))}
                             onChange={(event) => setRow(action.id, { carryTo: event.target.value })}
                             className={CORRECTION_FIELD}
                           >

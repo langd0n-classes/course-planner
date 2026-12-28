@@ -39,7 +39,7 @@ test("record a Topic action as not covered and carry it, then confirm the other 
   await expect(chooser).toHaveValue(third.id);
   await chooser.selectOption(first.id);
   await expect(chooser.locator("option:checked")).toContainText("awaiting confirmation");
-  const row = today.getByRole("group", { name: /· (introduced|practiced|assessed)$/ }).first();
+  const row = today.getByRole("group", { name: /· [IPA] · (Introduced|Practiced|Assessed)$/ }).first();
   await row.getByRole("radio", { name: "Not covered" }).check();
   const rowName = (await row.locator("legend").innerText()).split(" · ")[0];
   await today.getByLabel(`Carry ${rowName} to`).selectOption(third.id);

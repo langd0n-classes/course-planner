@@ -101,7 +101,7 @@ describe("recording what was covered", () => {
     setMockBackend({ previewTermActivityRevision });
     renderDriver();
     pick("past");
-    const row = screen.getByRole("group", { name: "Sampling · introduced" });
+    const row = screen.getByRole("group", { name: "Sampling · I · Introduced" });
     fireEvent.click(within(row).getByRole("radio", { name: "Not covered" }));
     if (selectCarry) fireEvent.change(screen.getByLabelText("Carry Sampling to"), { target: { value: "later" } });
     fireEvent.click(screen.getByRole("button", { name: "Preview coverage" }));
@@ -125,7 +125,7 @@ describe("recording what was covered", () => {
     setMockBackend({ previewTermActivityRevision });
     renderDriver();
     pick("past");
-    fireEvent.click(within(screen.getByRole("group", { name: "Sampling · introduced" })).getByRole("radio", { name: "Not covered" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "Sampling · I · Introduced" })).getByRole("radio", { name: "Not covered" }));
     const carry = screen.getByLabelText("Carry Sampling to");
     expect(within(carry).getAllByRole("option").map((option) => option.textContent)).toEqual([
       "Do not carry", "Lecture 02 · 2027-02-11", "Lecture 03 · 2027-02-18",
@@ -134,13 +134,13 @@ describe("recording what was covered", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview coverage" }));
     await screen.findByText("Review delivery correction");
     expect(lastRequest(previewTermActivityRevision)[1].carryForward).toEqual([{ topicVersionId: "topic-a", action: "introduced", targetTermActivityId: "later" }]);
-    expect(screen.getByText("Sampling (introduced) will be planned on Lecture 03 · 2027-02-18.")).toBeVisible();
+    expect(screen.getByText("Sampling (I · Introduced) will be planned on Lecture 03 · 2027-02-18.")).toBeVisible();
   });
 
   it("does not offer a delivered meeting as a carry target", () => {
     renderDriver({ later: {} });
     pick("past");
-    fireEvent.click(within(screen.getByRole("group", { name: "Sampling · introduced" })).getByRole("radio", { name: "Not covered" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "Sampling · I · Introduced" })).getByRole("radio", { name: "Not covered" }));
     expect(within(screen.getByLabelText("Carry Sampling to")).getAllByRole("option").map((option) => option.textContent))
       .toEqual(["Do not carry", "Lecture 02 · 2027-02-11"]);
   });
@@ -150,7 +150,7 @@ describe("recording what was covered", () => {
       createTermActivityRevisionTopicAction({ id: "d-a", topicVersionId: "topic-a", action: "introduced", provenance: { delivery: { coverage: "not_covered", carriedTo: "later" } } }),
     ] } });
     pick("past");
-    const row = screen.getByRole("group", { name: "Sampling · introduced" });
+    const row = screen.getByRole("group", { name: "Sampling · I · Introduced" });
     expect(within(row).getByRole("radio", { name: "Not covered" })).toBeChecked();
     expect((screen.getByLabelText("Carry Sampling to") as HTMLSelectElement).value).toBe("later");
   });
@@ -225,5 +225,48 @@ describe("confirming meetings as planned", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview confirm as planned" }));
     expect(await screen.findByText("No meeting in this range needs confirmation.")).toBeVisible();
     expect(screen.getByRole("button", { name: "Confirm meetings" })).toBeDisabled();
+  });
+});
+
+describe("showing not covered actions", () => {
+  const notCovered = (carriedTo?: string) => [
+    createTermActivityRevisionTopicAction({ id: "n-a", topicVersionId: "topic-a", action: "introduced", provenance: { delivery: { coverage: "not_covered", ...(carriedTo ? { carriedTo } : {}) } } }),
+    createTermActivityRevisionTopicAction({ id: "n-b", topicVersionId: "topic-b", action: "practiced" }),
+  ];
+
+  it("tags a not covered action on Today", () => {
+    renderDriver({ next: { topicActions: notCovered() } });
+    expect(screen.getByText("Sampling · introduced · not covered")).toBeVisible();
+    expect(screen.getByText("Inference · practiced")).toBeVisible();
+  });
+
+  it("says in Changed from plan that an action was not covered and where it went", () => {
+    renderDriver({ next: { topicActions: notCovered("later") } });
+    expect(screen.getByText("Sampling introduction not covered in Lecture next, carried to Lecture 03 · 2027-02-18")).toBeVisible();
+  });
+
+  it("gives the bulk review focus when it opens", async () => {
+    setMockBackend({ previewTermBulkConfirm: vi.fn(async () => ({
+      kind: "preview" as const, previewToken: "t", meetings: [], skipped: [], affects: { lostTopicActions: [], orderFindings: [], modules: [] },
+    })) });
+    renderDriver();
+    fireEvent.change(screen.getByLabelText("Confirm from"), { target: { value: "2027-02-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview confirm as planned" }));
+    const review = await screen.findByRole("group", { name: "Review confirmation" });
+    await waitFor(() => expect(document.activeElement).toBe(review));
+  });
+});
+
+describe("changing a carried action back to covered", () => {
+  it("warns that the planned copy stays on the later meeting", async () => {
+    setMockBackend({ previewTermActivityRevision: vi.fn(async () => previewResult()) });
+    renderDriver({ past: { topicActions: [
+      createTermActivityRevisionTopicAction({ id: "d-a", topicVersionId: "topic-a", action: "introduced", provenance: { delivery: { coverage: "not_covered", carriedTo: "later" } } }),
+    ] } });
+    pick("past");
+    expect(screen.getByLabelText("Carry Sampling to")).toBeDisabled();
+    fireEvent.click(within(screen.getByRole("group", { name: "Sampling · I · Introduced" })).getByRole("radio", { name: "Covered" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview coverage" }));
+    expect(await screen.findByText(/Sampling \(I · Introduced\) was carried to Lecture 03 · 2027-02-18\. This change does not remove the planned copy/)).toBeVisible();
   });
 });

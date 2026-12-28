@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, type RefObject } from "react";
+import { carriedTo, isNotCovered } from "@/lib/topic-action-delivery";
+import { ACTION_LABEL } from "./MeetingInspector";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type {
   Id, TermActivityDto, TermActivityRevisionPreviewRequest, TermAffectsDto,
@@ -125,6 +127,14 @@ export default function DeliveryCorrections(props: Props) {
 
   const labelOf = (id: Id) => meetings.find((meeting) => meeting.activity.id === id)?.label ?? "a later meeting";
   const carries = preview?.request.carryForward ?? [];
+  // A carried action that stops being "not covered" leaves its planned copy on the later meeting.
+  const strandedCarries = preview
+    ? (meetings.find((meeting) => meeting.activity.id === preview.activity.id)?.revision.topicActions ?? []).flatMap((saved) => {
+        const sent = preview.request.topicActions?.find((entry) => entry.topicVersionId === saved.topicVersionId && entry.action === saved.action);
+        const to = carriedTo(saved);
+        return to && (!sent || !isNotCovered(sent)) ? [{ saved, to }] : [];
+      })
+    : [];
 
   if (!target && !nextMilestone && !props.termId) return null;
   return (
@@ -190,7 +200,12 @@ export default function DeliveryCorrections(props: Props) {
           <p className="mt-1 text-sm text-slate-700">{preview.label} will create a new delivered revision; the plan remains unchanged.</p>
           {carries.map((carry) => (
             <p key={`${carry.topicVersionId}:${carry.action}`} className="mt-1 text-sm text-slate-800">
-              {props.topicLabels.get(carry.topicVersionId) ?? "Topic"} ({carry.action}) will be planned on {labelOf(carry.targetTermActivityId)}.
+              {props.topicLabels.get(carry.topicVersionId) ?? "Topic"} ({ACTION_LABEL[carry.action]}) will be planned on {labelOf(carry.targetTermActivityId)}.
+            </p>
+          ))}
+          {strandedCarries.map(({ saved, to }) => (
+            <p key={`${saved.topicVersionId}:${saved.action}`} role="alert" className="mt-1 text-sm text-amber-900">
+              Warning: {props.topicLabels.get(saved.topicVersionId) ?? "Topic"} ({ACTION_LABEL[saved.action]}) was carried to {labelOf(to)}. This change does not remove the planned copy there; remove it from that meeting separately.
             </p>
           ))}
           {preview.issues.map((issue) => <p key={issue} className="mt-1 text-sm text-amber-900">{issue}</p>)}

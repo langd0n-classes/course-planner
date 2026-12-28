@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type { Id, TermBulkConfirmPreviewResponse } from "@/lib/redesign-contract";
 import TermAffectsSection from "./TermAffectsSection";
@@ -53,6 +53,8 @@ export default function BulkConfirmPanel({ termId, today, onApplied, onAnnounce 
   }
 
   const result = preview?.result;
+  const reviewRef = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (result) reviewRef.current?.focus(); }, [result]);
   return (
     <fieldset className={CORRECTION_GROUP}>
       <legend className={CORRECTION_LEGEND}>Confirm as planned</legend>
@@ -70,7 +72,7 @@ export default function BulkConfirmPanel({ termId, today, onApplied, onAnnounce 
       </div>
       {error ? <p role="alert" className="mt-2 text-sm text-rose-700">{error}</p> : null}
       {result ? (
-        <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3" role="group" aria-label="Review confirmation">
+        <div ref={reviewRef} tabIndex={-1} className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3" role="group" aria-label="Review confirmation">
           <h4 className="text-sm font-semibold text-slate-900">Review confirmation</h4>
           {result.meetings.length ? (
             <>

@@ -2,6 +2,7 @@ import type { OverviewAttentionGroup, OverviewTermDetails } from "./redesign-con
 import {
   buildTermWorkspaceModel, meetingSeriesLabel, summarizeTermPlanning, todayOrNextMeetings,
 } from "./term-calendar";
+import { coveredActions } from "./topic-action-delivery";
 import { formatShortDate } from "./calendar-date-format";
 
 function examples<T>(rows: readonly T[], label: (row: T) => string): OverviewAttentionGroup {
@@ -26,7 +27,7 @@ export function toOverviewTermDetails(
       timeZone: meeting.timeZone,
       seriesLabel: meetingSeriesLabel(meeting),
       title: meeting.title,
-      topics: [...new Set(meeting.revision.topicActions.map(({ topicVersionId }) => topicTitles.get(topicVersionId) ?? "Topic"))],
+      topics: [...new Set(coveredActions(meeting.revision.topicActions).map(({ topicVersionId }) => topicTitles.get(topicVersionId) ?? "Topic"))],
     })),
     attention: {
       awaitingConfirmation: examples(planning.awaitingConfirmation, (meeting) => `${meetingSeriesLabel(meeting)} · ${meeting.title}`),

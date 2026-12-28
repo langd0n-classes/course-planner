@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useNarrowWorkspace } from "./useNarrowWorkspace";
 import { Fragment, useImperativeHandle, useMemo, useState, type ReactNode, type Ref } from "react";
+import { isNotCovered } from "@/lib/topic-action-delivery";
 import type {
   CalendarSlotDto,
   CalendarSlotTeachingDaySwapDto,
@@ -133,7 +134,7 @@ function MobileNextMeeting(props: {
           <p className="mt-1 text-sm text-[#404945]">{meeting.revision.summary || "No preparation notes recorded."}</p>
           {meeting.revision.topicActions.length > 0 ? (
             <p className="mt-2 text-sm text-[#404945]">
-              Topics: {meeting.revision.topicActions.map((action) => props.topicLabels.get(action.topicVersionId) ?? "Topic").join(", ")}
+              Topics: {meeting.revision.topicActions.map((action) => `${props.topicLabels.get(action.topicVersionId) ?? "Topic"}${isNotCovered(action) ? " (not covered)" : ""}`).join(", ")}
             </p>
           ) : null}
           {index === 0 && materials.items.length > 0 ? (

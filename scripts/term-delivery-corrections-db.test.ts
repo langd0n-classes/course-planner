@@ -61,7 +61,8 @@ describe.skipIf(process.env.TERM_DELIVERY_CORRECTIONS_DB_TEST !== "1")("Delivery
     },
   });
 
-  function correction(planned: Awaited<ReturnType<typeof activityRow>>["plannedRevision"], notCovered: string) {
+  function correction(planned: Awaited<ReturnType<typeof activityRow>>["plannedRevision"], notCovered: string | string[]) {
+    const missed = new Set([notCovered].flat());
     const revision = planned!;
     return {
       title: revision.title, summary: revision.summary, changeReason: "Not covered.",
@@ -72,7 +73,7 @@ describe.skipIf(process.env.TERM_DELIVERY_CORRECTIONS_DB_TEST !== "1")("Delivery
       },
       topicActions: revision.topicActions.map((action) => ({
         topicVersionId: action.topicVersionId, action: action.action as Level, notes: null,
-        provenance: action.topicVersionId === notCovered ? { delivery: { coverage: "not_covered" } } : null,
+        provenance: (missed.has(action.topicVersionId) ? { delivery: { coverage: "not_covered" } } : null) as unknown,
       })),
     };
   }
@@ -162,6 +163,65 @@ describe.skipIf(process.env.TERM_DELIVERY_CORRECTIONS_DB_TEST !== "1")("Delivery
     // The target's earlier planned revision is kept as it was.
     const old = await db.termActivityRevision.findUniqueOrThrow({ where: { id: targetBefore.plannedRevisionId! }, include: { topicActions: true } });
     expect(old.topicActions).toHaveLength(1);
+  });
+
+  async function applyCorrection(id: string, draft: ReturnType<typeof correction>, carryForward: { topicVersionId: string; action: Level; targetTermActivityId: string }[] = []) {
+    const args = { instructorId: ownerId, termActivityId: id, advancePointer: "delivered" as const, draft, carryForward };
+    const preview = await previewTermActivityRevision(db, args);
+    return applyTermActivityRevision(db, { ...args, confirmedPast: true, previewToken: preview.previewToken, expectedCurrentRevisionId: preview.expectedCurrentRevisionId });
+  }
+
+  it("carries two Topic actions to the same meeting in one apply", async () => {
+    const source = await meeting("two-src", "2020-04-10", { actions: [[topicA, "introduced"], [topicB, "practiced"]] });
+    const target = await meeting("two-tgt", "2099-05-10");
+    const before = await activityRow(target);
+    const carries = [
+      { topicVersionId: topicA, action: "introduced" as const, targetTermActivityId: target },
+      { topicVersionId: topicB, action: "practiced" as const, targetTermActivityId: target },
+    ];
+    const applied = await applyCorrection(source, correction((await activityRow(source)).plannedRevision, [topicA, topicB]), carries);
+    expect(applied.carriedRevisions).toHaveLength(1);
+    const after = await activityRow(target);
+    expect(after.plannedRevision!.topicActions.map((action) => [action.topicVersionId, action.action]).sort())
+      .toEqual([[topicA, "introduced"], [topicB, "practiced"]].sort());
+    expect(after.plannedRevision!.topicActions.every((action) => carriedFrom(action)?.termActivityId === source)).toBe(true);
+    expect(after.plannedRevision!.revision).toBe(before.plannedRevision!.revision + 1);
+  });
+
+  it("refuses to carry an action that was already carried", async () => {
+    const source = await meeting("again-src", "2020-04-11", { actions: [[topicA, "introduced"]] });
+    const first = await meeting("again-1", "2099-06-10");
+    const second = await meeting("again-2", "2099-07-10");
+    await applyCorrection(source, correction((await activityRow(source)).plannedRevision, topicA), [{ topicVersionId: topicA, action: "introduced", targetTermActivityId: first }]);
+    const delivered = (await activityRow(source)).deliveredRevision!;
+    const resend = {
+      ...correction((await activityRow(source)).plannedRevision, topicA),
+      topicActions: delivered.topicActions.map((action) => ({ topicVersionId: action.topicVersionId, action: action.action as Level, notes: null, provenance: action.provenance })),
+    };
+    await expect(previewTermActivityRevision(db, {
+      instructorId: ownerId, termActivityId: source, advancePointer: "delivered", draft: resend,
+      carryForward: [{ topicVersionId: topicA, action: "introduced", targetTermActivityId: second }],
+    })).rejects.toThrow(/already carried/);
+    expect((await activityRow(second)).plannedRevision!.topicActions).toHaveLength(0);
+    expect((await activityRow(first)).plannedRevision!.topicActions).toHaveLength(1);
+  });
+
+  it("ignores carry markers the client sends", async () => {
+    const id = await meeting("forged", "2020-04-12", { actions: [[topicA, "introduced"], [topicB, "practiced"]] });
+    const base = correction((await activityRow(id)).plannedRevision, topicA);
+    const forged = {
+      ...base,
+      topicActions: base.topicActions.map((action) => ({
+        ...action,
+        provenance: action.topicVersionId === topicA
+          ? { delivery: { coverage: "not_covered", carriedTo: randomUUID() } }
+          : { carriedForward: { termActivityId: randomUUID(), revisionId: null } },
+      })),
+    };
+    await applyCorrection(id, forged);
+    const stored = (await activityRow(id)).deliveredRevision!.topicActions;
+    expect(stored.find((action) => action.topicVersionId === topicA)!.provenance).toEqual({ delivery: { coverage: "not_covered" } });
+    expect(stored.find((action) => action.topicVersionId === topicB)!.provenance).toBeNull();
   });
 
   it("does not require past confirmation to confirm a past meeting exactly as recorded", async () => {

@@ -69,6 +69,7 @@ jobs:
       - run: npm run test:demo-db
       - run: npm run test:calendar-exception-db
       - run: npm run test:term-start-db
+      - run: npm run test:delivery-corrections-db
       - name: Create seed test database
         run: createdb -h 127.0.0.1 -U agent cp15
       - name: Migrate seed test database

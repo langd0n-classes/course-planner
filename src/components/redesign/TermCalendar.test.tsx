@@ -335,6 +335,19 @@ describe("TermCalendar", () => {
     await waitFor(() => expect(apply).toHaveBeenCalledWith("l6", expect.objectContaining({ confirmedPast: true, previewToken: "tok" })));
   });
 
+  it("marks a not covered Topic action on the meeting card and in the inspector", async () => {
+    setMockBackend({ listArtifactsForTopicVersion: vi.fn(async () => []) });
+    const meetings = defaultMeetings();
+    meetings[2].pair.planned.topicActions = [createTermActivityRevisionTopicAction({
+      id: "nc", topicVersionId: "topic-a", action: "introduced", provenance: { delivery: { coverage: "not_covered" } },
+    })];
+    await renderCalendar({ today: "2026-02-04", meetings });
+    const next = screen.getByRole("region", { name: "Today or next meeting" });
+    expect(within(next).getByText(/\(not covered\)/)).toBeTruthy();
+    fireEvent.click(within(next).getAllByRole("button")[0]);
+    expect(await screen.findByText("· not covered")).toBeTruthy();
+  });
+
   it("surfaces the next meeting with its notes and controls for phones", async () => {
     await renderCalendar({ today: "2026-02-04" });
     const card = screen.getByRole("region", { name: "Today or next meeting" });

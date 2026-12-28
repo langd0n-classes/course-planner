@@ -15,6 +15,7 @@ import { isUndatedMeeting } from "@/lib/term-revision-rules";
 import { buildTermDailyDriver } from "@/lib/redesign-workspace";
 import { isValidTimeZone } from "@/lib/time-zone";
 
+import { isNotCovered } from "@/lib/topic-action-delivery";
 import DeliveryCorrections from "./DeliveryCorrections";
 import TermPlanChanges from "./TermPlanChanges";
 import type { CorrectionMeeting } from "./correction-ui";
@@ -138,7 +139,7 @@ export default function ActiveTermDailyDriver(props: Props) {
           )}
         </div>
         <TermPlanChanges changes={changes} exceptions={props.exceptions ?? []} calendarSlots={props.calendarSlots ?? []}
-          topicLabels={props.topicLabels} timeZoneFor={(revision) => {
+          topicLabels={props.topicLabels} meetingLabels={new Map(correctionMeetings.map((entry) => [entry.activity.id, entry.label]))} timeZoneFor={(revision) => {
           const activity = props.termActivities.find(({ id }) => id === revision.termActivityId);
           if (!activity || revision.detail.behaviorFamily !== "meeting") return fallbackZone;
           const detail = revision.detail;
@@ -178,9 +179,9 @@ export default function ActiveTermDailyDriver(props: Props) {
           </p>
           {meeting?.revision.topicActions.length ? (
             <ul className="mt-1 space-y-1 text-sm text-slate-700">
-              {meeting.revision.topicActions.map(({ id, topicVersionId, action }) => (
-                <li key={id}><p>{props.topicLabels.get(topicVersionId) ?? topicVersionId} · {action}</p></li>
-              ))}
+              {meeting.revision.topicActions.map((topicAction) => { const { id, topicVersionId, action } = topicAction; return (
+                <li key={id}><p>{props.topicLabels.get(topicVersionId) ?? topicVersionId} · {action}{isNotCovered(topicAction) ? " · not covered" : ""}</p></li>
+              ); })}
             </ul>
           ) : <p className="mt-1 text-sm text-slate-700">No Topic actions recorded.</p>}
         </div>
