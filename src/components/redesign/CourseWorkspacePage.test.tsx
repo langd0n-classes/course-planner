@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMockBackend } from "@/lib/redesign-api-client";
 import type {
@@ -280,7 +280,7 @@ function buildCourseWorkspaceBackend(options?: {
     listTopicPrerequisites: vi.fn(async () => []),
     replaceTopicPrerequisites: vi.fn(async () => []),
     listCourseActivities: vi.fn(async () => []),
-    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {} })),
+    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} })),
     listActivityTypes: vi.fn(async () => activityTypes.map((entry) => entry.activityType)),
     listActivityTypeVersions: vi.fn(async (activityTypeId: string) => {
       const entry = activityTypes.find((candidate) => candidate.activityType.id === activityTypeId);
@@ -331,6 +331,46 @@ describe("CourseWorkspacePage", () => {
     expect(screen.queryByText("Unassigned topics")).not.toBeInTheDocument();
     expect(screen.queryByText(/Modules group related topics/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Topic description")).not.toBeInTheDocument();
+  });
+
+  it("puts Topic and Activity type entry points in the Course header, before Terms and the board", async () => {
+    const { backend } = buildCourseWorkspaceBackend();
+    setMockBackend(backend);
+    render(<CourseWorkspacePage courseId="course-1" />);
+    const shortcuts = await screen.findByRole("navigation", { name: "Course shortcuts" });
+    const board = screen.getByRole("region", { name: "Activity board" });
+    expect(shortcuts.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(shortcuts.compareDocumentPosition(screen.getByRole("heading", { name: "Terms" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(shortcuts).getByRole("link", { name: "Activity board" })).toHaveAttribute("href", "#activity-board");
+
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Go to Topics" }));
+    expect(screen.getByText("Browse topics").closest("details")).toHaveAttribute("open");
+
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Add a Topic" }));
+    expect(await screen.findByLabelText("Topic title")).toHaveFocus();
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Add an Activity type" }));
+    expect(await screen.findByLabelText("Activity type label")).toHaveFocus();
+  });
+
+  it("moves focus to the Topic title when the shortcut reopens the form while Browse topics is collapsed", async () => {
+    const { backend } = buildCourseWorkspaceBackend();
+    setMockBackend(backend);
+    render(<CourseWorkspacePage courseId="course-1" />);
+    const shortcuts = await screen.findByRole("navigation", { name: "Course shortcuts" });
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Add a Topic" }));
+    expect(await screen.findByLabelText("Topic title")).toHaveFocus();
+    const details = screen.getByText("Browse topics").closest("details")!;
+    details.open = false;
+    fireEvent(details, new Event("toggle"));
+    const title = screen.getByLabelText("Topic title");
+    title.blur();
+    // A browser cannot focus inside a closed disclosure, so record when focus is requested.
+    const openAtFocus: boolean[] = [];
+    const realFocus = title.focus.bind(title);
+    vi.spyOn(title, "focus").mockImplementation((options) => { openAtFocus.push(details.open); realFocus(options); });
+    fireEvent.click(within(shortcuts).getByRole("button", { name: "Add a Topic" }));
+    await waitFor(() => expect(title).toHaveFocus());
+    expect(openAtFocus.at(-1)).toBe(true);
   });
 
   it("opens and focuses meeting Activity Type creation from the calendar link", async () => {
@@ -663,7 +703,7 @@ describe("CourseWorkspacePage activity board moves", () => {
       getCourseActivityBoard: vi.fn(async () => ({
         activities: [{ activity, currentVersion: activityVersion, topicActions: [], learningModuleScopes: [] }],
         effortSizes: [],
-        topicIdsByVersionId: {},
+        topicIdsByVersionId: {}, activityIdsByVersionId: {},
       })),
       createLearningModuleVersion,
     });

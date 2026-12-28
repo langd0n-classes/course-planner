@@ -8,16 +8,19 @@ import { effectiveEffort } from "@/lib/effort";
 import type { CourseEffortSizeDto } from "@/lib/redesign-contract";
 import { redesignApi } from "@/lib/redesign-api-client";
 import type { ActivityDto, ActivityVersionDto, ActivityVersionLearningModuleScopeDto, Id, TopicDto, TopicVersionDto } from "@/lib/redesign-contract";
-import { buildActivityBoardColumns, buildTopicFlow, moveActivityBoardCard, type ActivityBoardColumn } from "@/lib/redesign-workspace";
+import { buildActivityBoardColumns, buildTopicFlow, groupTopicFlowByTopic, moveActivityBoardCard, moveScopedToCrossCutting, type ActivityBoardColumn } from "@/lib/redesign-workspace";
+import { checkTopicFlow, describeTopicFlowFinding } from "@/lib/topic-flow-checks";
 
 type Props = {
   courseId: Id;
   effortSettingsRevision?: number;
+  /** Activity to open once the board loads, e.g. from a link on a Topic page. */
+  initialActivityId?: Id;
   learningModules: Parameters<typeof buildActivityBoardColumns>[0]["learningModules"];
   currentVersionsByLearningModuleId: Parameters<typeof buildActivityBoardColumns>[0]["currentVersionsByLearningModuleId"];
   topics: TopicDto[];
   currentVersionsByTopicId: Map<Id, TopicVersionDto | null>;
-  onMove?: (activityVersionId: Id, destination: ActivityBoardColumn["key"]) => Promise<void>;
+  onMove?: (activityVersionId: Id, destination: ActivityBoardColumn["key"], activityIdsByVersionId: Record<Id, Id>) => Promise<void>;
 };
 
 export default function ActivityBoard(props: Props) {
@@ -28,6 +31,7 @@ export default function ActivityBoard(props: Props) {
   const hasBoard = loadedCourseId === props.courseId;
   const loadFailed = failedLoadKey === loadKey;
   const [topicIdsByVersionId, setTopicIdsByVersionId] = useState<Record<Id, Id>>({});
+  const [activityIdsByVersionId, setActivityIdsByVersionId] = useState<Record<Id, Id>>({});
   const [placementTopicId, setPlacementTopicId] = useState<Id | null>(null);
   const [editedTopicId, setEditedTopicId] = useState<Id | null>(null);
   const [effortSizes, setEffortSizes] = useState<CourseEffortSizeDto[]>([]);
@@ -45,6 +49,10 @@ export default function ActivityBoard(props: Props) {
   const focusDetailOnSelectRef = useRef(false);
   const moveControlRefs = useRef(new Map<Id, HTMLSelectElement>());
   const moveControlToRestoreRef = useRef<Id | null>(null);
+  const cardButtonRefs = useRef(new Map<Id, HTMLButtonElement>());
+  const cardToRestoreRef = useRef<Id | null>(null);
+  const initialActivityAppliedRef = useRef<Id | null>(null);
+  const [topicFilter, setTopicFilter] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -62,6 +70,15 @@ export default function ActivityBoard(props: Props) {
         setScopedVersionIds(new Set(board.activities.flatMap(({ currentVersion, learningModuleScopes }) =>
           currentVersion && learningModuleScopes.length > 0 ? [currentVersion.id] : [])));
         setTopicIdsByVersionId(board.topicIdsByVersionId);
+        setActivityIdsByVersionId(board.activityIdsByVersionId ?? {});
+        const initial = props.initialActivityId && initialActivityAppliedRef.current !== props.initialActivityId
+          ? board.activities.find(({ activity }) => activity.id === props.initialActivityId)?.currentVersion
+          : null;
+        if (initial) {
+          initialActivityAppliedRef.current = props.initialActivityId!;
+          focusDetailOnSelectRef.current = true;
+          setSelectedVersionId(initial.id);
+        }
         setLoadedCourseId(props.courseId);
         setFailedLoadKey(null);
       } catch {
@@ -70,6 +87,7 @@ export default function ActivityBoard(props: Props) {
     }
     void load();
     return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadKey, props.courseId]);
 
   const columns = useMemo(() => {
@@ -78,12 +96,10 @@ export default function ActivityBoard(props: Props) {
     currentVersionsByLearningModuleId: props.currentVersionsByLearningModuleId,
     activities,
     currentVersionsByActivityId: versions,
+    activityIdsByVersionId,
     });
-    const unassigned = built.find((column) => column.key === "unassigned")!;
-    const crossCutting = built.find((column) => column.key === "cross-cutting")!;
-    const scopedUnassigned = unassigned.activityVersionIds.filter((id) => scopedVersionIds.has(id));
-    return built.map((column) => column.key === "unassigned" ? { ...column, activityVersionIds: column.activityVersionIds.filter((id) => !scopedVersionIds.has(id)) } : column.key === "cross-cutting" ? { ...column, activityVersionIds: [...crossCutting.activityVersionIds, ...scopedUnassigned] } : column);
-  }, [activities, props.currentVersionsByLearningModuleId, props.learningModules, scopedVersionIds, versions]);
+    return moveScopedToCrossCutting(built, scopedVersionIds);
+  }, [activities, activityIdsByVersionId, props.currentVersionsByLearningModuleId, props.learningModules, scopedVersionIds, versions]);
   // The optimistic overlay is keyed to the columns snapshot it was applied on:
   // once an authoritative reload rebuilds the columns, stale moves are ignored
   // rather than replayed over fresh server state (which could misorder cards).
@@ -114,17 +130,39 @@ export default function ActivityBoard(props: Props) {
       scopePickerRef.current?.focus();
       focusScopeOnSelectRef.current = false;
     }
+    if (!selected && cardToRestoreRef.current) {
+      cardButtonRefs.current.get(cardToRestoreRef.current)?.focus();
+      cardToRestoreRef.current = null;
+    }
   }, [editedTopicId, selected]);
+
+  // Selecting a card moves focus to the inspector, which also scrolls it into view.
+  function selectActivity(version: ActivityVersionDto) {
+    setEditedTopicId(null);
+    if (version.id === selectedVersionId) {
+      detailHeadingRef.current?.focus();
+      return;
+    }
+    focusDetailOnSelectRef.current = true;
+    setSelectedVersionId(version.id);
+  }
+
+  function closeDetail() {
+    if (selected) cardToRestoreRef.current = selected.activityId;
+    setEditedTopicId(null);
+    setSelectedVersionId(null);
+  }
   const topicTitle = (topic: TopicDto) => props.currentVersionsByTopicId.get(topic.id)?.title ?? topic.stableCode;
   const flow = buildTopicFlow({ columns: displayColumns, activities, versionsByActivityId: versions, actionsByActivityVersionId: actions });
-  const flowByTopic = Map.groupBy(
-    [...flow].flatMap(([versionId, occurrences]) => {
-      const topicId = topicIdsByVersionId[versionId] ?? props.topics.find((topic) => topic.currentVersionId === versionId)?.id;
-      return topicId ? occurrences.map((occurrence) => ({ topicId, ...occurrence })) : [];
-    }),
-    (occurrence) => occurrence.topicId,
-  );
+  const flowByTopic = groupTopicFlowByTopic(flow, (versionId) =>
+    topicIdsByVersionId[versionId] ?? props.topics.find((topic) => topic.currentVersionId === versionId)?.id);
+  const findingsByTopic = new Map(props.topics.map((topic) => [topic.id, checkTopicFlow(flowByTopic.get(topic.id) ?? [])]));
+  const findingCount = [...findingsByTopic.values()].reduce((total, findings) => total + findings.length, 0);
   const editableActivities = [...versions.values()].filter((version): version is ActivityVersionDto => version !== null);
+  const filterText = topicFilter.trim().toLowerCase();
+  const actionableTopics = props.topics.filter((topic) => topic.currentVersionId);
+  const filteredTopics = actionableTopics.filter((topic) => !filterText || [topicTitle(topic), topic.stableCode, props.currentVersionsByTopicId.get(topic.id)?.category ?? ""].some((text) => text.toLowerCase().includes(filterText)));
+  const shownTopics = editedTopicId ? props.topics.filter((topic) => topic.id === editedTopicId) : filteredTopics;
   const placementTopic = props.topics.find((topic) => topic.id === placementTopicId);
   const selectedScopes = selected ? scopesByVersionId.get(selected.id) ?? [] : [];
   const [newScopeLearningModuleId, setNewScopeLearningModuleId] = useState("");
@@ -144,7 +182,7 @@ export default function ActivityBoard(props: Props) {
     const next = moveActivityBoardCard({ columns: displayColumns, activityVersionId, destinationKey: destination });
     const destinationLabel = next.find((column) => column.key === destination)?.label ?? "destination";
     try {
-      await props.onMove?.(activityVersionId, destination);
+      await props.onMove?.(activityVersionId, destination, activityIdsByVersionId);
       setPendingMoves((current) =>
         current && current.base === columns
           ? { base: columns, entries: [...current.entries, { activityVersionId, destination }] }
@@ -211,7 +249,7 @@ export default function ActivityBoard(props: Props) {
           const version = [...versions.values()].find((candidate) => candidate?.id === versionId);
           if (!version) return null;
           return <article key={versionId} draggable onDragStart={() => setDraggedVersionId(versionId)} className="rounded-lg border border-slate-200 bg-white p-3 shadow-sm focus-within:ring-2 focus-within:ring-sky-500">
-            <button type="button" onClick={() => { setEditedTopicId(null); setSelectedVersionId(versionId); }} className="w-full text-left"><span className="block text-sm font-medium text-slate-900">{version.title}</span><span className="block text-xs text-slate-500">{version.detail.behaviorFamily}</span></button>
+            <button type="button" ref={(element) => { if (element) cardButtonRefs.current.set(version.activityId, element); else cardButtonRefs.current.delete(version.activityId); }} onClick={() => selectActivity(version)} className="w-full text-left"><span className="block text-sm font-medium text-slate-900">{version.title}</span><span className="block text-xs text-slate-500">{version.detail.behaviorFamily}</span></button>
             {version.detail.behaviorFamily !== "meeting" ? <EffortSummary range={effectiveEffort(version.detail, null)} sizes={effortSizes} /> : null}
             <label className="mt-2 block text-xs text-slate-600">Move to<select ref={(element) => { if (element) moveControlRefs.current.set(versionId, element); else moveControlRefs.current.delete(versionId); }} aria-label={`Move ${version.title} to`} className="ml-1 rounded border border-slate-300" value={column.key} onChange={(event) => { moveControlToRestoreRef.current = versionId; void move(versionId, event.target.value as ActivityBoardColumn["key"]); }}>{displayColumns.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}</select></label>
           </article>;
@@ -219,10 +257,12 @@ export default function ActivityBoard(props: Props) {
       </div>)}
     </div>
     {selected ? <aside className="mt-5 rounded-xl border border-sky-200 bg-sky-50 p-4" aria-label="Activity detail">
-      <h3 ref={detailHeadingRef} tabIndex={-1} className="font-semibold text-slate-900">{selected.title}</h3><p className="text-sm text-slate-600">Choose where students are introduced to, practice, or are assessed on each Topic.</p>
-      <div className="mt-3 space-y-2">{props.topics.filter((topic) => !editedTopicId || topic.id === editedTopicId).map((topic) => { const topicVersionId = topic.currentVersionId; if (!topicVersionId) return null; const occurrences = actions.get(selected.id)?.filter((entry) => entry.topicVersionId === topicVersionId) ?? []; return <div key={topic.id} className="flex flex-wrap items-center gap-2 text-sm"><span className="min-w-40 text-slate-800">{topicTitle(topic)}</span>{(["introduced", "practiced", "assessed"] as const).map((action) => <button key={action} type="button" aria-label={`${({ introduced: "Introduce", practiced: "Practice", assessed: "Assess" })[action]} ${topicTitle(topic)}`} aria-pressed={occurrences.some((entry) => entry.action === action)} onClick={() => void saveTopicAction(topicVersionId, action)} className="rounded border border-slate-300 px-2 py-1 text-xs aria-pressed:bg-slate-900 aria-pressed:text-white">{action[0]!.toUpperCase()}</button>)}{occurrences.flatMap((entry) => entry.siblings).map((sibling) => <button key={`${sibling.activityVersionId}-${sibling.action}`} type="button" onClick={() => { focusDetailOnSelectRef.current = true; setSelectedVersionId(sibling.activityVersionId); }} className="text-xs text-amber-700 underline">Also {sibling.action}: {sibling.activityStableCode}</button>)}</div>; })}</div>
+      <div className="flex items-start justify-between gap-3"><h3 ref={detailHeadingRef} tabIndex={-1} className="font-semibold text-slate-900">{selected.title}</h3><button type="button" aria-label="Close Activity detail" onClick={closeDetail} className="rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-700">Close</button></div><p className="text-sm text-slate-600">Choose where students are introduced to, practice, or are assessed on each Topic.</p>
+      <p className="mt-1 text-xs text-slate-600">I = Introduce · P = Practice · A = Assess</p>
+      {!editedTopicId ? <div className="mt-2"><label className="block text-sm text-slate-700">Filter Topics<input type="search" role="searchbox" aria-label="Filter Topics" value={topicFilter} onChange={(event) => setTopicFilter(event.target.value)} placeholder="Title, code, or category" className="mt-1 block w-full max-w-sm rounded border border-slate-300 bg-white p-2" /></label>{filterText ? <p role="status" className="mt-1 text-xs text-slate-600">{filteredTopics.length ? `Showing ${filteredTopics.length} of ${actionableTopics.length} Topics` : `No Topic matches “${topicFilter.trim()}”.`}</p> : null}</div> : null}
+      <div className="mt-3 max-h-96 space-y-2 overflow-y-auto">{shownTopics.map((topic) => { const topicVersionId = topic.currentVersionId; if (!topicVersionId) return null; const occurrences = actions.get(selected.id)?.filter((entry) => entry.topicVersionId === topicVersionId) ?? []; return <div key={topic.id} className="flex flex-wrap items-center gap-2 text-sm"><span className="min-w-40 text-slate-800">{topicTitle(topic)}</span>{(["introduced", "practiced", "assessed"] as const).map((action) => <button key={action} type="button" aria-label={`${({ introduced: "Introduce", practiced: "Practice", assessed: "Assess" })[action]} ${topicTitle(topic)}`} title={`${({ introduced: "Introduce", practiced: "Practice", assessed: "Assess" })[action]} ${topicTitle(topic)}`} aria-pressed={occurrences.some((entry) => entry.action === action)} onClick={() => void saveTopicAction(topicVersionId, action)} className="rounded border border-slate-300 px-2 py-1 text-xs aria-pressed:bg-slate-900 aria-pressed:text-white">{action[0]!.toUpperCase()}</button>)}{occurrences.flatMap((entry) => entry.siblings).map((sibling) => <button key={`${sibling.activityVersionId}-${sibling.action}`} type="button" onClick={() => { focusDetailOnSelectRef.current = true; setSelectedVersionId(sibling.activityVersionId); }} className="text-xs text-amber-700 underline">Also {sibling.action}: {sibling.activityStableCode}</button>)}</div>; })}</div>
       {editedTopicId ? <button className="mt-2 text-sm underline" type="button" onClick={() => setEditedTopicId(null)}>Show all Topic actions</button> : null}
-      <ActivityEffortEditor topicActions={actions.get(selected.id) ?? []} learningModuleScopes={scopesByVersionId.get(selected.id) ?? []} effortSettingsRevision={props.effortSettingsRevision} key={selected.id} courseId={props.courseId} version={selected} onSaved={(saved) => { setVersions((current) => new Map(current).set(saved.activityId, saved)); setActions((prior) => new Map(prior).set(saved.id, prior.get(selected.id) ?? [])); setScopesByVersionId((prior) => new Map(prior).set(saved.id, prior.get(selected.id) ?? [])); setScopedVersionIds((prior) => { const next = new Set(prior); if (selectedScopes.length) next.add(saved.id); return next; }); setSelectedVersionId(saved.id); setAnnouncement("Effort saved in a new Activity version."); }} />
+      <ActivityEffortEditor topicActions={actions.get(selected.id) ?? []} learningModuleScopes={scopesByVersionId.get(selected.id) ?? []} effortSettingsRevision={props.effortSettingsRevision} key={selected.id} courseId={props.courseId} version={selected} onSaved={(saved) => { setActivityIdsByVersionId((prior) => ({ ...prior, [saved.id]: saved.activityId })); setVersions((current) => new Map(current).set(saved.activityId, saved)); setActions((prior) => new Map(prior).set(saved.id, prior.get(selected.id) ?? [])); setScopesByVersionId((prior) => new Map(prior).set(saved.id, prior.get(selected.id) ?? [])); setScopedVersionIds((prior) => { const next = new Set(prior); if (selectedScopes.length) next.add(saved.id); return next; }); setSelectedVersionId(saved.id); setAnnouncement("Effort saved in a new Activity version."); }} />
       <section className="mt-5 border-t border-sky-200 pt-4" aria-labelledby="learning-module-scope-heading">
         <h4 id="learning-module-scope-heading" className="font-semibold text-slate-900">Learning-module scope</h4>
         <p className="mt-1 text-sm text-slate-600">Scopes make an activity cross-cutting across learning modules.</p>
@@ -233,14 +273,19 @@ export default function ActivityBoard(props: Props) {
     </aside> : null}
     <div className="mt-5 border-t border-slate-200 pt-4">
       <h3 className="font-semibold text-slate-900">Topic flow</h3>
-      <div className="mt-2 grid gap-x-6 gap-y-1 xl:grid-cols-2">
+      <p className="mt-1 text-xs text-slate-600">Ordered by Learning Module sequence, then Activity sequence. Findings are advisory and never block edits.</p>
+      <p role="status" className="mt-1 text-sm text-slate-700">{findingCount === 0 ? "No flow findings." : `${findingCount} flow ${findingCount === 1 ? "finding" : "findings"}`}</p>
+      <ul className="mt-2 grid gap-x-6 gap-y-1 xl:grid-cols-2">
         {props.topics.map((topic) => {
           const occurrences = flowByTopic.get(topic.id) ?? [];
           const title = topicTitle(topic);
-          return <div key={topic.id} className="min-w-0 border-b border-slate-100 py-2 text-sm sm:grid sm:grid-cols-[minmax(8rem,1fr)_2fr] sm:gap-3">
+          return <li key={topic.id} aria-label={title} className="min-w-0 border-b border-slate-100 py-2 text-sm sm:grid sm:grid-cols-[minmax(8rem,1fr)_2fr] sm:gap-3">
             <span className="block font-medium text-slate-800">{title}</span>
-            {occurrences.length ? <span className="text-slate-700">{occurrences.map((item) =>
-              `${item.activityTitle} (${item.action[0]!.toUpperCase()})`).join(" → ")}</span> :
+            {occurrences.length ? <div className="text-slate-700">
+              <ol className="flex flex-wrap gap-x-1">{occurrences.map((item) =>
+                <li key={`${item.columnKey}-${item.activityVersionId}-${item.action}`} className="[&:not(:first-child)]:before:mr-1 [&:not(:first-child)]:before:content-['→']">{`${item.columnLabel}: ${item.activityTitle} (${item.action[0]!.toUpperCase()})`}</li>)}</ol>
+              {findingsByTopic.get(topic.id)?.map((finding) => <p key={finding.kind} className="mt-1 text-amber-800">{describeTopicFlowFinding(finding, title)}</p>)}
+            </div> :
               editableActivities.length && topic.currentVersionId ? <ActionNotice action={{
                 label: "No activity placement",
                 expanded: placementTopicId === topic.id,
@@ -261,9 +306,9 @@ export default function ActivityBoard(props: Props) {
                 {editableActivities.map((version) => <option key={version.id} value={version.id}>{version.title}</option>)}
               </select>
             </label> : null}
-          </div>;
+          </li>;
         })}
-      </div>
+      </ul>
     </div>
     </> : null}
   </section>;

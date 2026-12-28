@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setMockBackend } from "@/lib/redesign-api-client";
 import type { TopicDto, TopicVersionDto } from "@/lib/redesign-contract";
@@ -44,6 +44,9 @@ function backend() {
     setServerCode: (stableCode: string) => {
       savedTopic = { ...savedTopic, stableCode };
     },
+    listLearningModules: vi.fn(async () => []),
+    getLearningModule: vi.fn(),
+    getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} })),
     listTopics: vi.fn(async () => [savedTopic, other]),
     listTopicPrerequisites: vi.fn(async () =>
       savedPrerequisites.map((prerequisiteTopicId) => ({
@@ -555,5 +558,118 @@ describe("TopicWorkspacePage", () => {
     );
     expect(screen.getByRole("button", { name: "Save topic" })).toBeDisabled();
     expect(api.createTopicVersion).not.toHaveBeenCalled();
+  });
+});
+
+describe("TopicWorkspacePage placements", () => {
+  const mkVersion = (id: string, title: string) => ({ id: `av-${id}`, activityId: `a-${id}`, revision: 1, title, summary: null, activityTypeVersionId: "x", changeSummary: null, publishedAt: null, detail: { behaviorFamily: "meeting" as const, defaultDurationMinutes: null, modality: null, preparationNotes: null, authoringNotes: null }, milestoneTemplates: [] });
+  const mkActivity = (id: string) => ({ id: `a-${id}`, courseId: "c1", stableCode: id.toUpperCase(), currentVersionId: `av-${id}`, archivedAt: null });
+  const act = (activity: string, kind: "introduced" | "practiced" | "assessed") => ({ id: `ta-${activity}-${kind}`, activityVersionId: `av-${activity}`, topicVersionId: "v1", action: kind, notes: null, provenance: null, siblings: [] });
+  const modules = [
+    { id: "lm-1", courseId: "c1", stableCode: "M1", currentVersionId: "lmv-1", archivedAt: null },
+    { id: "lm-2", courseId: "c1", stableCode: "M2", currentVersionId: "lmv-2", archivedAt: null },
+  ];
+  const lmVersion = (id: string, title: string, sequence: number, activityIds: string[]) => ({ id: `lmv-${id}`, learningModuleId: `lm-${id}`, revision: 1, title, description: null, studentDescription: null, learningObjectives: [], notes: null, defaultSequence: sequence, changeSummary: null, publishedAt: null, topics: [], activities: activityIds.map((a, index) => ({ activityVersionId: `av-${a}`, sequence: index + 1, notes: null })) });
+  function withPlacements(overrides: Record<string, unknown> = {}) {
+    const api = backend();
+    setMockBackend({
+      ...api,
+      listLearningModules: vi.fn(async () => modules),
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: modules.find((m) => m.id === id)!, currentVersion: id === "lm-1" ? lmVersion("1", "Foundations", 1, ["quiz"]) : lmVersion("2", "Advanced", 2, ["lecture"]) })),
+      getCourseActivityBoard: vi.fn(async () => ({
+        activities: [
+          { activity: mkActivity("lecture"), currentVersion: mkVersion("lecture", "Probability lecture"), topicActions: [act("lecture", "introduced")], learningModuleScopes: [] },
+          { activity: mkActivity("quiz"), currentVersion: mkVersion("quiz", "Probability quiz"), topicActions: [act("quiz", "assessed"), act("quiz", "practiced")], learningModuleScopes: [] },
+        ],
+        effortSizes: [], topicIdsByVersionId: { v1: "t1" },
+      })),
+      ...overrides,
+    } as never);
+  }
+
+  it("lists where the Topic is introduced, practiced and assessed, by Module order, each linking to its Activity", async () => {
+    withPlacements();
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    const items = within(section).getAllByRole("listitem");
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Probability quiz — Practiced, Assessed · Foundations",
+      "Probability lecture — Introduced · Advanced",
+    ]);
+    expect(within(section).getByRole("link", { name: "Probability quiz" })).toHaveAttribute("href", "/courses/c1?activity=a-quiz#activity-board");
+    expect(within(section).getByText("Probability is assessed in Probability quiz (Foundations) before it is introduced in Probability lecture (Advanced).")).toBeInTheDocument();
+  });
+
+  const board = (activities: unknown[], extra: Record<string, unknown> = {}) => vi.fn(async () => ({ activities, effortSizes: [], topicIdsByVersionId: { v1: "t1" }, activityIdsByVersionId: {}, ...extra }));
+  const entry = (id: string, title: string, actions: unknown[]) => ({ activity: mkActivity(id), currentVersion: mkVersion(id, title), topicActions: actions, learningModuleScopes: [] });
+
+  it("keeps the Module placement and the order warning after an effort-only Activity version", async () => {
+    withPlacements({
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: modules.find((m) => m.id === id)!, currentVersion: id === "lm-1" ? lmVersion("1", "Foundations", 1, ["quiz-old"]) : lmVersion("2", "Advanced", 2, ["lecture"]) })),
+      getCourseActivityBoard: board(
+        [entry("lecture", "Probability lecture", [act("lecture", "introduced")]), entry("quiz", "Probability quiz", [act("quiz", "assessed")])],
+        { activityIdsByVersionId: { "av-quiz-old": "a-quiz", "av-quiz": "a-quiz", "av-lecture": "a-lecture" } },
+      ),
+    });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    await waitFor(() => expect(within(section).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Probability quiz — Assessed · Foundations",
+      "Probability lecture — Introduced · Advanced",
+    ]));
+    expect(within(section).getByText("Probability is assessed in Probability quiz (Foundations) before it is introduced in Probability lecture (Advanced).")).toBeInTheDocument();
+  });
+
+  it("lists every Module that holds an Activity and still reports the inversion", async () => {
+    const three = [...modules, { id: "lm-3", courseId: "c1", stableCode: "M3", currentVersionId: "lmv-3", archivedAt: null }];
+    withPlacements({
+      listLearningModules: vi.fn(async () => three),
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: three.find((m) => m.id === id)!, currentVersion: ({ "lm-1": lmVersion("1", "Foundations", 1, ["quiz"]), "lm-2": lmVersion("2", "Advanced", 2, ["lecture"]), "lm-3": lmVersion("3", "Capstone", 3, ["quiz"]) } as Record<string, unknown>)[id] })),
+      getCourseActivityBoard: board([entry("lecture", "Probability lecture", [act("lecture", "introduced")]), entry("quiz", "Probability quiz", [act("quiz", "assessed")])]),
+    });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    await waitFor(() => expect(within(section).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Probability quiz — Assessed · Foundations, Capstone",
+      "Probability lecture — Introduced · Advanced",
+    ]));
+    expect(within(section).getByText(/is assessed in Probability quiz \(Foundations\) before it is introduced/)).toBeInTheDocument();
+  });
+
+  it("orders placements by Module across Topic versions", async () => {
+    const actV1b = (activity: string, kind: "introduced" | "practiced" | "assessed") => ({ ...act(activity, kind), topicVersionId: "v1b" });
+    withPlacements({
+      getCourseActivityBoard: board(
+        [entry("quiz", "Probability quiz", [actV1b("quiz", "assessed")]), entry("lecture", "Probability lecture", [act("lecture", "introduced")])],
+        { topicIdsByVersionId: { v1: "t1", v1b: "t1" } },
+      ),
+      getLearningModule: vi.fn(async (id: string) => ({ learningModule: modules.find((m) => m.id === id)!, currentVersion: id === "lm-1" ? lmVersion("1", "Foundations", 1, ["lecture"]) : lmVersion("2", "Advanced", 2, ["quiz"]) })),
+    });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    await waitFor(() => expect(within(section).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Probability lecture — Introduced · Foundations",
+      "Probability quiz — Assessed · Advanced",
+    ]));
+    expect(within(section).queryByText(/before it is introduced/)).not.toBeInTheDocument();
+  });
+
+  it("says plainly when the Topic is not placed and points to the board", async () => {
+    withPlacements({ getCourseActivityBoard: vi.fn(async () => ({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} })) });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    expect(within(section).getByText("No Activity introduces, practices or assesses this Topic yet.")).toBeInTheDocument();
+    expect(within(section).getByRole("link", { name: "Place it on the Activity board" })).toHaveAttribute("href", "/courses/c1#activity-board");
+  });
+
+  it("keeps the editor usable and offers a retry when placements fail to load", async () => {
+    const board = vi.fn().mockRejectedValueOnce(new Error("Board down")).mockResolvedValue({ activities: [], effortSizes: [], topicIdsByVersionId: {}, activityIdsByVersionId: {} });
+    withPlacements({ getCourseActivityBoard: board });
+    render(<TopicWorkspacePage courseId="c1" topicId="t1" />);
+    expect(await screen.findByDisplayValue("Probability")).toBeInTheDocument();
+    const section = await screen.findByRole("region", { name: "Where this Topic is used" });
+    expect(await within(section).findByRole("alert")).toHaveTextContent("Unable to load placements. Board down");
+    fireEvent.click(within(section).getByRole("button", { name: "Retry placements" }));
+    expect(await within(section).findByText("No Activity introduces, practices or assesses this Topic yet.")).toBeInTheDocument();
   });
 });

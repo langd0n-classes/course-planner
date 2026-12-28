@@ -28,6 +28,8 @@ import LearningModuleEditor from "./LearningModuleEditor";
 
 type Props = {
   courseId: string;
+  /** Activity to open on the board, e.g. from a link on a Topic page. */
+  initialActivityId?: string;
 };
 
 type InstitutionFormState =
@@ -110,12 +112,17 @@ export function meetingTypeOptions(
   });
 }
 
-export default function CourseWorkspacePage({ courseId }: Props) {
+export default function CourseWorkspacePage({ courseId, initialActivityId }: Props) {
   const [showEffortSettings, setShowEffortSettings] = useState(false);
   const [showCreateTerm, setShowCreateTerm] = useState(false);
   const [courseEdit, setCourseEdit] = useState<{ title: string; number: string; description: string; saving: boolean; error?: string } | null>(null);
   const [effortSettingsRevision, setEffortSettingsRevision] = useState(0);
   const [showTopicBrowser, setShowTopicBrowser] = useState(false);
+  // Focus waits for the disclosure to be open: a browser cannot focus inside a closed one.
+  const [topicTitleFocusRequest, setTopicTitleFocusRequest] = useState(0);
+  useEffect(() => {
+    if (topicTitleFocusRequest > 0 && showTopicBrowser) document.getElementById("new-topic-title")?.focus();
+  }, [topicTitleFocusRequest, showTopicBrowser]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [course, setCourse] = useState<Awaited<ReturnType<typeof redesignApi.getCourse>> | null>(null);
@@ -279,7 +286,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
     await loadWorkspace();
   }
 
-  async function handleMoveActivity(activityVersionId: Id, destination: Id | "unassigned" | "cross-cutting") {
+  async function handleMoveActivity(activityVersionId: Id, destination: Id | "unassigned" | "cross-cutting", activityIdsByVersionId?: Record<Id, Id>) {
     if (destination === "cross-cutting") {
       throw new Error("Choose the learning-module scope in the activity detail before making an activity cross-cutting.");
     }
@@ -288,6 +295,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
       currentVersionsByLearningModuleId,
       activityVersionId,
       destinationLearningModuleId: destination === "unassigned" ? null : destination,
+      activityIdsByVersionId,
     });
     try {
       // Sequential and destination-first (see planActivityMove): a failure part
@@ -531,8 +539,15 @@ export default function CourseWorkspacePage({ courseId }: Props) {
 
   function openTopicForm() {
     setShowTopicBrowser(true);
-    if (createTopicState.open) document.getElementById("new-topic-title")?.focus();
+    if (createTopicState.open) setTopicTitleFocusRequest((request) => request + 1);
     else setCreateTopicState({ open: true, stableCode: "", title: "", category: "", codeOverridden: false, submitting: false, error: null });
+  }
+
+  function goToTopics() {
+    setShowTopicBrowser(true);
+    const browser = document.getElementById("topics");
+    browser?.scrollIntoView?.();
+    browser?.querySelector<HTMLElement>("summary")?.focus();
   }
 
   function openActivityTypeForm() {
@@ -581,6 +596,12 @@ export default function CourseWorkspacePage({ courseId }: Props) {
             <button type="button" aria-expanded={showEffortSettings} aria-controls="course-effort-settings" onClick={() => setShowEffortSettings((current) => !current)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-medium">Student effort settings</button>
           </div>
         </div>
+        <nav aria-label="Course shortcuts" className="mt-3 flex flex-wrap gap-2 text-sm font-medium">
+          <a href="#activity-board" className="rounded-lg border border-slate-300 px-3 py-2 text-slate-800">Activity board</a>
+          <button type="button" onClick={goToTopics} className="rounded-lg border border-slate-300 px-3 py-2">Go to Topics</button>
+          <button type="button" onClick={openTopicForm} className="rounded-lg border border-slate-300 px-3 py-2">Add a Topic</button>
+          <button type="button" onClick={openActivityTypeForm} className="rounded-lg border border-slate-300 px-3 py-2">Add an Activity type</button>
+        </nav>
         <div className="mt-3 flex flex-wrap gap-2">
           {course.numberIsPlaceholder ? <ActionNotice action={{ label: "Placeholder number", onClick: openCourseEdit }} /> : null}
           {course.description ? <p className="max-w-prose text-sm text-slate-600">{course.description}</p>
@@ -1025,6 +1046,7 @@ export default function CourseWorkspacePage({ courseId }: Props) {
       ) : null}
 
       <ActivityBoard
+        initialActivityId={initialActivityId}
         effortSettingsRevision={effortSettingsRevision}
         courseId={courseId}
         learningModules={learningModules}

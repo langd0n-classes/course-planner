@@ -4,6 +4,7 @@ import { buildTermWorkspaceModel } from "./term-calendar";
 import {
   buildActivityBoardColumns,
   buildTopicFlow,
+  groupTopicFlowByTopic,
   buildTermCalendarTimeline,
   buildTermDailyDriver,
   compareLearningModuleVersions,
@@ -11,6 +12,7 @@ import {
   suggestTopicStableCode,
   moveActivityBoardCard,
   planActivityMove,
+  moveScopedToCrossCutting,
 } from "./redesign-workspace";
 
 function lmVersion(id: string, learningModuleId: string, activities: Array<{ activityVersionId: string; sequence: number; notes: string | null }>) {
@@ -773,4 +775,107 @@ it("reports between_class_days on a mid-flight weekend", () => {
   const driver = buildTermDailyDriver(fixture);
   expect(driver.nextMeeting?.meetingOrdinal).toBe(21);
   expect(driver.nextMeeting?.revision.detail).toMatchObject({ startsAt: "2025-02-10T14:00:00Z" });
+});
+
+describe("buildTopicFlow order", () => {
+  const mk = (id: string, title: string) => ({ id: `v-${id}`, activityId: id, revision: 1, title, summary: null, activityTypeVersionId: "t", changeSummary: null, publishedAt: null, detail: { behaviorFamily: "meeting" as const, defaultDurationMinutes: null, modality: null, preparationNotes: null, authoringNotes: null }, milestoneTemplates: [] });
+  const act = (id: string) => ({ id, courseId: "c", stableCode: id.toUpperCase(), currentVersionId: `v-${id}`, archivedAt: null });
+  const action = (id: string, kind: "introduced" | "practiced" | "assessed") => ({ id: `ta-${id}-${kind}`, activityVersionId: `v-${id}`, topicVersionId: "tv", action: kind, notes: null, provenance: null, siblings: [] });
+
+  it("orders by Module sequence then Activity sequence, not list position, and names the Module", () => {
+    const columns = [
+      { key: "unassigned" as const, label: "Unassigned", activityVersionIds: ["v-loose"] },
+      { key: "lm-1", label: "Basics", activityVersionIds: ["v-b1", "v-b2"] },
+      { key: "lm-2", label: "Advanced", activityVersionIds: ["v-c1"] },
+      { key: "cross-cutting" as const, label: "Cross-cutting", activityVersionIds: ["v-proj"] },
+    ];
+    // Map order is deliberately the reverse of the design order.
+    const versions = new Map(["loose", "proj", "c1", "b2", "b1"].map((id) => [id, mk(id, id)] as const));
+    const flow = buildTopicFlow({
+      columns, activities: [...versions.keys()].map(act), versionsByActivityId: versions,
+      actionsByActivityVersionId: new Map([...versions.keys()].map((id) => [`v-${id}`, [action(id, id === "c1" ? "introduced" : id === "b2" ? "assessed" : "practiced")]] as const)),
+    });
+    const items = flow.get("tv")!;
+    expect(items.map((item) => item.activityTitle)).toEqual(["b1", "b2", "c1", "proj", "loose"]);
+    expect(items.map((item) => [item.columnLabel, item.moduleSequence, item.activitySequence])).toEqual([
+      ["Basics", 1, 1], ["Basics", 1, 2], ["Advanced", 2, 1], ["Cross-cutting", null, null], ["Unassigned", null, null],
+    ]);
+  });
+});
+
+describe("moveScopedToCrossCutting", () => {
+  it("moves scoped unassigned cards to Cross-cutting and leaves the rest", () => {
+    const columns = [
+      { key: "unassigned" as const, label: "Unassigned", activityVersionIds: ["a", "b"] },
+      { key: "lm-1", label: "One", activityVersionIds: ["c"] },
+      { key: "cross-cutting" as const, label: "Cross-cutting", activityVersionIds: ["d"] },
+    ];
+    expect(moveScopedToCrossCutting(columns, new Set(["b", "c"])).map((column) => column.activityVersionIds)).toEqual([["a"], ["c"], ["d", "b"]]);
+  });
+});
+
+describe("Topic flow across Activity versions, Topic versions and repeated Modules (#166 review)", () => {
+  const mod = (id: string, sequence: number, versionIds: string[]) => ({
+    learningModule: { id, courseId: "c", stableCode: id, currentVersionId: `${id}-v`, archivedAt: null },
+    version: lmVersion(`${id}-v`, id, versionIds.map((activityVersionId, index) => ({ activityVersionId, sequence: index + 1, notes: null }))),
+    sequence,
+  });
+  const activity = (id: string, currentVersionId: string) => ({ id, courseId: "c", stableCode: id.toUpperCase(), currentVersionId, archivedAt: null });
+  const version = (id: string, activityId: string) => ({ id, activityId, revision: 1, title: activityId, summary: null, activityTypeVersionId: "t", changeSummary: null, publishedAt: null, detail: { behaviorFamily: "meeting" as const, defaultDurationMinutes: null, modality: null, preparationNotes: null, authoringNotes: null }, milestoneTemplates: [] });
+  const action = (activityVersionId: string, topicVersionId: string, kind: "introduced" | "practiced" | "assessed") => ({ id: `${activityVersionId}-${topicVersionId}-${kind}`, activityVersionId, topicVersionId, action: kind, notes: null, provenance: null, siblings: [] });
+  const columnsFor = (modules: ReturnType<typeof mod>[], activities: ReturnType<typeof activity>[], versions: Map<string, ReturnType<typeof version>>, activityIdsByVersionId?: Record<string, string>) =>
+    buildActivityBoardColumns({
+      learningModules: modules.map((m) => m.learningModule),
+      currentVersionsByLearningModuleId: new Map(modules.map((m) => [m.learningModule.id, { ...m.version, defaultSequence: m.sequence }])),
+      activities, currentVersionsByActivityId: versions, activityIdsByVersionId,
+    });
+
+  it("keeps an Activity in its Module after a new Activity version, using the stable Activity ID", () => {
+    const modules = [mod("lm-1", 1, ["av-old"])];
+    const versions = new Map([["a-1", version("av-new", "a-1")]]);
+    const columns = columnsFor(modules, [activity("a-1", "av-new")], versions, { "av-old": "a-1", "av-new": "a-1" });
+    expect(columns.find((column) => column.key === "lm-1")?.activityVersionIds).toEqual(["av-new"]);
+    expect(columns.find((column) => column.key === "unassigned")?.activityVersionIds).toEqual([]);
+  });
+
+  it("plans a move of a card whose Module pins an older Activity version", () => {
+    const steps = planActivityMove({
+      learningModules: [lm("lm-a"), lm("lm-b")],
+      currentVersionsByLearningModuleId: new Map([
+        ["lm-a", lmVersion("lmv-a", "lm-a", [{ activityVersionId: "av-old", sequence: 1, notes: null }])],
+        ["lm-b", lmVersion("lmv-b", "lm-b", [])],
+      ]),
+      activityVersionId: "av-new", destinationLearningModuleId: "lm-b",
+      activityIdsByVersionId: { "av-old": "a-1", "av-new": "a-1" },
+    });
+    expect(steps.map((step) => [step.learningModuleId, step.activities.map((entry) => entry.activityVersionId)])).toEqual([["lm-b", ["av-new"]], ["lm-a", []]]);
+  });
+
+  it("keeps every Module an Activity sits in, so an inversion is not hidden", () => {
+    const modules = [mod("lm-1", 1, ["av-quiz"]), mod("lm-2", 2, ["av-lecture"]), mod("lm-3", 3, ["av-quiz"])];
+    const versions = new Map([["a-quiz", version("av-quiz", "a-quiz")], ["a-lecture", version("av-lecture", "a-lecture")]]);
+    const flow = buildTopicFlow({
+      columns: columnsFor(modules, [activity("a-quiz", "av-quiz"), activity("a-lecture", "av-lecture")], versions), activities: [activity("a-quiz", "av-quiz"), activity("a-lecture", "av-lecture")], versionsByActivityId: versions,
+      actionsByActivityVersionId: new Map([["av-quiz", [action("av-quiz", "tv-1", "assessed")]], ["av-lecture", [action("av-lecture", "tv-1", "introduced")]]]),
+    });
+    expect(flow.get("tv-1")?.map((item) => `${item.moduleSequence}:${item.activityId}:${item.action}`)).toEqual(["1:a-quiz:assessed", "2:a-lecture:introduced", "3:a-quiz:assessed"]);
+  });
+
+  it("orders one Topic by Module across Topic versions, then Cross-cutting before Unassigned", () => {
+    const modules = [mod("lm-1", 1, ["av-intro"]), mod("lm-2", 2, ["av-quiz"])];
+    const acts = [activity("a-intro", "av-intro"), activity("a-quiz", "av-quiz"), activity("a-cross", "av-cross"), activity("a-free", "av-free")];
+    const versions = new Map(acts.map((a) => [a.id, version(a.currentVersionId, a.id)]));
+    const columns = moveScopedToCrossCutting(columnsFor(modules, acts, versions), new Set(["av-cross"]));
+    const flow = buildTopicFlow({
+      columns, activities: acts, versionsByActivityId: versions,
+      actionsByActivityVersionId: new Map([
+        ["av-quiz", [action("av-quiz", "tv-2", "assessed")]],
+        ["av-free", [action("av-free", "tv-2", "practiced")]],
+        ["av-cross", [action("av-cross", "tv-2", "practiced")]],
+        ["av-intro", [action("av-intro", "tv-1", "introduced")]],
+      ]),
+    });
+    const grouped = groupTopicFlowByTopic(flow, (versionId) => ({ "tv-1": "t", "tv-2": "t" })[versionId]);
+    expect(grouped.get("t")?.map((item) => item.activityId)).toEqual(["a-intro", "a-quiz", "a-cross", "a-free"]);
+  });
 });
