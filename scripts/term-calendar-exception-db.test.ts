@@ -197,4 +197,70 @@ describe.skipIf(process.env.TERM_CALENDAR_EXCEPTION_DB_TEST !== "1")("Term calen
     expect(response.affects.lostTopicActions).toEqual([expect.objectContaining({ title: "Sampling", actions: ["practiced"] })]);
     expect(response.affects.modules).toEqual([expect.objectContaining({ title: "Foundations", meetingsBefore: 1, meetingsAfter: 0 })]);
   });
+
+  async function taughtMeeting(code: string, args: {
+    day: string; status: string | null; lifecycle?: string; action?: "introduced"; delivered?: boolean;
+  }) {
+    const { ownerId, courseId, typeVersionId } = setup;
+    const topic = await db.topic.create({ data: { courseId, stableCode: `${code}-topic` } });
+    const topicVersion = await db.topicVersion.create({
+      data: { topicId: topic.id, revision: 1, title: `Topic ${code}`, createdByInstructorId: ownerId },
+    });
+    await db.topic.update({ where: { id: topic.id }, data: { currentVersionId: topicVersion.id } });
+    const learningModule = await db.learningModule.create({ data: { courseId, stableCode: `${code}-module` } });
+    const moduleVersion = await db.learningModuleVersion.create({
+      data: { learningModuleId: learningModule.id, revision: 1, title: `Module ${code}`, createdByInstructorId: ownerId },
+    });
+    await db.learningModule.update({ where: { id: learningModule.id }, data: { currentVersionId: moduleVersion.id } });
+    const termModule = await db.termLearningModule.create({ data: {
+      termId, learningModuleId: learningModule.id, learningModuleVersionId: moduleVersion.id, courseId,
+      sequence: 10 + (await db.termLearningModule.count({ where: { termId } })),
+    } });
+    const activity = await db.activity.create({ data: { courseId, stableCode: code } });
+    const base = await db.activityVersion.create({ data: {
+      activityId: activity.id, revision: 1, title: code, activityTypeVersionId: typeVersionId,
+      createdByInstructorId: ownerId, meetingDetail: { create: {} },
+    } });
+    const adopted = await db.termActivity.create({ data: {
+      termId, courseId, activityId: activity.id, plannedActivityVersionId: base.id, activityTypeVersionId: typeVersionId,
+      adoptedLabel: code, termLearningModuleId: termModule.id, ordinal: 1, lifecycleState: args.lifecycle ?? null,
+    } });
+    // A delivered meeting keeps the slot it was taught in.
+    const slot = args.delivered
+      ? await db.calendarSlot.create({ data: { termId, date: new Date(args.day), slotType: "class_day" } }) : null;
+    const revision = await db.termActivityRevision.create({ data: {
+      termActivityId: adopted.id, revision: 1, baseActivityVersionId: base.id, title: code,
+      meetingDetail: { create: {
+        calendarSlotId: slot?.id, status: args.status, startsAt: `${args.day}T15:00:00.000Z`, endsAt: `${args.day}T16:00:00.000Z`,
+      } },
+      topicActions: { create: { topicVersionId: topicVersion.id, action: "introduced" } },
+    } });
+    await db.termActivity.update({ where: { id: adopted.id }, data: args.delivered
+      ? { deliveredRevisionId: revision.id } : { plannedRevisionId: revision.id } });
+    return { id: adopted.id, topic, termModule, slotId: slot?.id ?? null };
+  }
+  const correction = (day: string, status: string | null, calendarSlotId: string | null = null) => ({
+    title: "Correction", detail: {
+      behaviorFamily: "meeting" as const, status, calendarSlotId,
+      startsAt: new Date(`${day}T15:00:00.000Z`), endsAt: new Date(`${day}T16:00:00.000Z`),
+    },
+  });
+
+  it("names a Topic whose only action was on the delivered revision that the correction removes", async () => {
+    const meeting = await taughtMeeting("removed-action", { day: "2020-02-24", status: "delivered", delivered: true });
+    const response = await previewTermActivityRevision(db, {
+      instructorId: setup.ownerId, termActivityId: meeting.id, advancePointer: "delivered", draft: { ...correction("2020-02-24", "delivered", meeting.slotId), topicActions: [] },
+    });
+    expect(response.affects.lostTopicActions).toEqual([{ topicId: meeting.topic.id, title: "Topic removed-action", actions: ["introduced"] }]);
+  });
+
+  it("projects the lifecycle the correction writes when it restores a cancelled meeting", async () => {
+    const meeting = await taughtMeeting("restored", { day: "2020-02-25", status: "cancelled", lifecycle: "cancelled", delivered: true });
+    const response = await previewTermActivityRevision(db, {
+      instructorId: setup.ownerId, termActivityId: meeting.id, advancePointer: "delivered",
+      draft: { ...correction("2020-02-25", "delivered", meeting.slotId), topicActions: [{ topicVersionId: (await db.topicVersion.findFirstOrThrow({ where: { topicId: meeting.topic.id } })).id, action: "introduced" }] },
+    });
+    expect(response.affects.modules).toEqual([{ termLearningModuleId: meeting.termModule.id, title: "Module restored", meetingsBefore: 0, meetingsAfter: 1 }]);
+    expect(response.affects.lostTopicActions).toEqual([]);
+  });
 });

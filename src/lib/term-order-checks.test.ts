@@ -472,4 +472,33 @@ describe("review regressions", () => {
       unmappedActionCount: 2,
     });
   });
+
+  it("compares a moved meeting with the projected date of the deadline that follows it", () => {
+    const linked = meeting("linked", "2026-02-03");
+    const work = meeting("work", null);
+    linked.revision.topicActions = [];
+    work.revision.topicActions = [];
+    work.revision.detail = { behaviorFamily: "coursework", lifecycleState: null, deliveryNotes: null };
+    work.revision.milestones = [
+      { ...milestone("2026-02-05"), linkedTermActivityId: "linked", anchorPolicy: "follow_activity" },
+    ];
+    const input = args(linked, work);
+    // The Term calendar moved the meeting to 10 February and its following deadline to 12 February.
+    input.calendar = {
+      meetingsByActivityId: new Map([["linked", { date: "2026-02-10", state: "scheduled" }]]),
+      entriesByDate: new Map([["2026-02-12", [{ kind: "milestone", key: "milestone:work:0", occursAt: "2026-02-12T15:00:00Z" }]]]),
+      undatedMilestones: [],
+    } as unknown as CheckTermOrderArgs["calendar"];
+    input.timeZone = "UTC";
+    expect(checkTermOrder(input).findings).toEqual([]);
+    // A projected deadline that really precedes its meeting is still reported, and names the milestone.
+    input.calendar = {
+      meetingsByActivityId: new Map([["linked", { date: "2026-02-10", state: "scheduled" }]]),
+      entriesByDate: new Map([["2026-02-08", [{ kind: "milestone", key: "milestone:work:0", occursAt: "2026-02-08T15:00:00Z" }]]]),
+      undatedMilestones: [],
+    } as unknown as CheckTermOrderArgs["calendar"];
+    expect(checkTermOrder(input).findings).toEqual([
+      expect.objectContaining({ kind: "due_before_linked_meeting", milestoneId: "milestone", dates: ["2026-02-08", "2026-02-10"] }),
+    ]);
+  });
 });

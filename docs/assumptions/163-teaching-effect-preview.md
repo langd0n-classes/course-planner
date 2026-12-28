@@ -66,3 +66,22 @@
   extra round of reads per preview.
 - `TermAffectsSection` renders the result for both previews. The contract
   type is `TermAffectsDto`. No schema change, migration or dependency.
+
+## Review fixes
+
+- **Both Topic version sets load.** A correction preview loads the Topic
+  versions of the saved revisions and of the proposed one, so a Topic whose
+  only action was on the replaced revision still appears in the current state.
+- **The proposed state carries the lifecycle Apply writes.** With the delivered
+  pointer, or the planned pointer while nothing is delivered, the Activity's
+  lifecycle becomes the proposed revision's status. Each state holds its own
+  Term Activities.
+- **One exception order and one Term zone.** Previews and the workspace read
+  exceptions by target date, start, creation time and id. The single-Term read
+  returns `timeZone` (first meeting-pattern zone, Institution zone, then UTC),
+  and the workspace uses it before any browser zone.
+- **Order checks read projected deadlines.** A deadline that follows a moved
+  meeting is compared at its projected instant. A milestone finding carries the
+  milestone id, which also keys the rendered list.
+- **The revision preview looks the Instructor up.** It no longer provisions a
+  row for an account that has none; it answers 401, as the exception preview does.

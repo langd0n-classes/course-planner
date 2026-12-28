@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
 import {
   createMeetingRevisionDetail, createTermActivity, createTermActivityRevision,
-  createTermActivityRevisionTopicAction, createTermCalendarException,
+  createTermActivityRevisionTopicAction, createTermCalendarException, createTermActivityMilestone,
 } from "./redesign-fixtures";
 import { buildTermWorkspaceModel } from "./term-calendar";
+import type { TermActivityDto } from "./redesign-contract";
 import { computeTermAffects, noTermAffects } from "./term-affects";
 
 const topic = (id: string, topicId: string, title: string) => ({
@@ -97,4 +98,53 @@ it("does not repeat an order finding that already exists", () => {
     before: withBroken([]), after: withBroken([cancelIntro]),
   });
   expect(result.orderFindings.map(({ topicId }) => topicId)).toEqual(["sampling"]);
+});
+
+it("counts a meeting again when the proposed state clears its cancelled lifecycle", () => {
+  const cancelledIntro = meetings.map(({ activity }) => activity.id === "intro" ? { ...activity, lifecycleState: "cancelled" } : activity) as TermActivityDto[];
+  const stateWith = (activities: TermActivityDto[]) => ({
+    calendar: buildTermWorkspaceModel({
+      term: { startDate: "2026-02-02", endDate: "2026-02-06" }, today: "2026-02-01", timeZone: "America/New_York",
+      calendarSlots: [], exceptions: [], termActivities: activities, revisionsByTermActivityId,
+    }),
+    revisionsByTermActivityId, calendarSlots: [], termActivities: activities,
+  });
+  const result = computeTermAffects({ context: { ...context, termActivities: cancelledIntro }, before: stateWith(cancelledIntro), after: stateWith(termActivities) });
+  expect(result.modules).toEqual([{ termLearningModuleId: "module", title: "Foundations", meetingsBefore: 2, meetingsAfter: 3 }]);
+  expect(result.lostTopicActions).toEqual([]);
+});
+
+it("lists a new deadline warning even when another deadline on the same coursework and meeting already warns", () => {
+  const talk = meeting("talk", "2026-02-05", []);
+  const deadlines = (second: string) => {
+    const work = {
+      activity: createTermActivity({ id: "work", termLearningModuleId: "module", activityTypeId: "hw", activityTypeVersionId: "hw-v" }),
+      revision: createTermActivityRevision({
+        termActivityId: "work", title: "Work",
+        detail: { behaviorFamily: "coursework", lifecycleState: null, deliveryNotes: null, effortMinMinutes: null, effortMaxMinutes: null } as never,
+        topicActions: [],
+        milestones: [
+          createTermActivityMilestone({ id: "d1", role: "due", label: "First", occursAt: "2026-02-03T15:00:00Z", linkedTermActivityId: "talk" }),
+          createTermActivityMilestone({ id: "d2", role: "due", label: "Second", occursAt: second, linkedTermActivityId: "talk" }),
+        ],
+      }),
+    };
+    const revisions = {
+      talk: { planned: talk.revision, delivered: null }, work: { planned: work.revision, delivered: null },
+    };
+    const activities = [talk.activity, work.activity];
+    return {
+      activities, calendar: buildTermWorkspaceModel({
+        term: { startDate: "2026-02-02", endDate: "2026-02-10" }, today: "2026-02-01", timeZone: "America/New_York",
+        calendarSlots: [], exceptions: [], termActivities: activities, revisionsByTermActivityId: revisions,
+      }),
+      revisionsByTermActivityId: revisions, calendarSlots: [],
+    };
+  };
+  const before = deadlines("2026-02-08T15:00:00Z");
+  const after = deadlines("2026-02-04T15:00:00Z");
+  const result = computeTermAffects({
+    context: { ...context, termActivities: before.activities, topicVersions: [] }, before, after,
+  });
+  expect(result.orderFindings).toMatchObject([{ kind: "due_before_linked_meeting", milestoneId: "d2" }]);
 });

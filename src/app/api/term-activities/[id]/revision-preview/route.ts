@@ -2,7 +2,7 @@ import { ConcurrencyConflictError, NotFoundError } from "@/services/redesign/err
 import { NextRequest } from "next/server";
 import prisma from "@/lib/prisma";
 import { conflict, badRequest, notFound, ok, unauthorized } from "@/lib/api-helpers";
-import { getAuthenticatedInstructor } from "@/lib/redesign-auth";
+import { findAuthenticatedInstructor } from "@/lib/redesign-auth";
 import { toTermActivityRevisionDto } from "@/lib/redesign-serializers";
 import { termActivityRevisionPreviewRequestSchema } from "@/lib/redesign-schemas";
 import { DomainInvariantError, previewTermActivityRevision } from "@/services/redesign";
@@ -50,7 +50,7 @@ function toDraftDetail(
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const instructor = await getAuthenticatedInstructor(prisma);
+  const instructor = await findAuthenticatedInstructor(prisma);
   if (!instructor) return unauthorized();
 
   const body = await request.json();

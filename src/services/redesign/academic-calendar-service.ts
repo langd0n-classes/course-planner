@@ -11,6 +11,7 @@ import {
   termKey,
   validateVersionNamedTerms,
 } from "./institution-term-rules";
+import { TERM_EXCEPTION_ORDER } from "./term-exception-order";
 import { assertMeetingPatternTypeVersion, getOwnedTermForInstructor, lockTermRow } from "./ownership-service";
 import {
   addDays,
@@ -605,7 +606,7 @@ export async function listTermCalendarExceptions(db: RedesignDb, instructorId: s
     return tx.termCalendarException.findMany({
       where: { termId },
       include: { activityTypeVersion: { select: { activityTypeId: true } } },
-      orderBy: [{ targetDate: "asc" }, { startsAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+      orderBy: TERM_EXCEPTION_ORDER,
     });
   });
 }

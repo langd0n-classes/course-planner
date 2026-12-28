@@ -694,6 +694,8 @@ export type TermDto = {
   endDate: IsoDate;
   meetingPattern: unknown | null;
   meetingPatterns?: TermMeetingPatternDto[];
+  /** Zone the Term's dates are read in. Present on single-Term reads. */
+  timeZone?: string;
   status: TermStatus;
   closedAt: IsoDateTime | null;
   clonedFromId: Id | null;
@@ -1313,6 +1315,8 @@ export type TermAffectsDto = {
     kind: string;
     topicId: Id | null;
     termActivityIds: [Id, Id | null];
+    /** Set when the finding is about one milestone, so two deadlines on the same Activities stay apart. */
+    milestoneId?: Id;
     dates: [IsoDate, IsoDate | null];
     sentence: string;
   }[];

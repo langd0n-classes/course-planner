@@ -8,6 +8,7 @@ import { computeTermAffects, type TermAffectsContext, type TermAffectsState } fr
 import { localDate } from "@/lib/term-revision-rules";
 import { toIsoDate } from "./calendar-day-map";
 import { revisionInclude } from "./term-activity-service";
+import { TERM_EXCEPTION_ORDER } from "./term-exception-order";
 import { loadTermTeachingDaySwaps } from "./term-swaps";
 import type { RedesignTx } from "./types";
 
@@ -73,7 +74,7 @@ export async function loadTermCalendarState(tx: RedesignTx, term: TermRow, now: 
   const [exceptions, slots, patterns, activities, swaps] = await Promise.all([
     tx.termCalendarException.findMany({
       where: { termId: term.id }, include: { activityTypeVersion: { select: { activityTypeId: true } } },
-      orderBy: { id: "asc" },
+      orderBy: TERM_EXCEPTION_ORDER,
     }),
     tx.calendarSlot.findMany({
       where: { termId: term.id }, orderBy: [{ date: "asc" }, { id: "asc" }],
@@ -116,6 +117,7 @@ export function stateOf(input: TermCalendarInput): TermAffectsState {
     calendar: buildTermCalendarModel(input),
     revisionsByTermActivityId: input.revisionsByTermActivityId,
     calendarSlots: input.calendarSlots,
+    termActivities: input.termActivities,
   };
 }
 
@@ -134,15 +136,26 @@ export async function revisionAffects(
 ): Promise<TermAffectsDto> {
   const { input, timeZone } = await loadTermCalendarState(tx, term, now);
   const pair = input.revisionsByTermActivityId[termActivityId] ?? { planned: null, delivered: null };
+  // Apply writes the Activity's lifecycle with the delivered pointer, or with the planned
+  // pointer while nothing is delivered. The preview projects the same write.
+  const writesLifecycle = advancePointer === "delivered" || !pair.delivered;
+  const proposedLifecycle = proposed.detail.behaviorFamily === "meeting"
+    ? proposed.detail.status : proposed.detail.lifecycleState;
   const next: TermCalendarInput = {
     ...input,
+    termActivities: writesLifecycle
+      ? input.termActivities.map((activity) => activity.id === termActivityId
+        ? { ...activity, lifecycleState: proposedLifecycle ?? null } : activity)
+      : input.termActivities,
     revisionsByTermActivityId: {
       ...input.revisionsByTermActivityId,
       [termActivityId]: { ...pair, [advancePointer]: proposed },
     },
   };
+  // A Topic version that only the replaced revision carries still names a Topic in the current state.
   const context = await loadTermAffectsContext(
-    tx, term, input.termActivities, next.revisionsByTermActivityId, timeZone,
+    tx, term, input.termActivities, input.revisionsByTermActivityId, timeZone,
+    (proposed.topicActions ?? []).map(({ topicVersionId }) => topicVersionId),
   );
   return computeTermAffects({ context, before: stateOf(input), after: stateOf(next) });
 }

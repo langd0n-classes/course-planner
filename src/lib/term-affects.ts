@@ -15,6 +15,8 @@ export type TermAffectsState = {
   calendar: TermCalendarModel;
   revisionsByTermActivityId: Record<Id, RevisionPair>;
   calendarSlots: Pick<CalendarSlotDto, "id" | "date">[];
+  /** The Term Activities as this state has them (lifecycle included). Defaults to the context's. */
+  termActivities?: readonly TermActivityDto[];
 };
 export type TermAffectsContext = {
   termActivities: readonly TermActivityDto[];
@@ -37,7 +39,8 @@ export function hasTermAffects(affects: TermAffectsDto) {
 
 function analyze(context: TermAffectsContext, state: TermAffectsState) {
   const { calendar, revisionsByTermActivityId: revisions } = state;
-  const { termActivities, topicVersions } = context;
+  const { topicVersions } = context;
+  const termActivities = state.termActivities ?? context.termActivities;
   const topicIdByVersion = new Map(topicVersions.map(({ id, topicId }) => [id, topicId]));
   const coverage = buildTermCoverage(calendar, termActivities, revisions, topicVersions, topicIdByVersion);
   const modules = buildTermModuleDates(
@@ -58,8 +61,8 @@ function analyze(context: TermAffectsContext, state: TermAffectsState) {
   return { coverage, modules, order, placement };
 }
 
-const findingKey = (finding: { kind: string; topicId: Id | null; termActivityIds: [Id, Id | null] }) =>
-  [finding.kind, finding.topicId, ...finding.termActivityIds].join("|");
+const findingKey = (finding: { kind: string; topicId: Id | null; termActivityIds: [Id, Id | null]; milestoneId?: Id }) =>
+  [finding.kind, finding.topicId, ...finding.termActivityIds, finding.milestoneId ?? ""].join("|");
 
 /**
  * What a proposed change breaks for teaching. Both states go through the functions
@@ -84,7 +87,9 @@ export function computeTermAffects(args: {
 
   const known = new Set(before.order.findings.map(findingKey));
   const orderFindings = after.order.findings.filter((finding) => !known.has(findingKey(finding))).map(
-    ({ kind, topicId, termActivityIds, dates, sentence }) => ({ kind, topicId, termActivityIds, dates, sentence }),
+    ({ kind, topicId, termActivityIds, milestoneId, dates, sentence }) => ({
+      kind, topicId, termActivityIds, ...(milestoneId ? { milestoneId } : {}), dates, sentence,
+    }),
   );
 
   const changedModules = new Set<Id>();
